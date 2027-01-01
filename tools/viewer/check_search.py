@@ -666,23 +666,29 @@ def query_aids(page: Page, viewer: Viewer) -> None:
     visit(page, viewer)
     settled(page)
 
-    suggestion = "target => Array.from(document.querySelector('#q').list.options, o => o.value).includes(target)"
+    def option(name: str) -> Locator:
+        return page.get_by_role("option", name=name, exact=True)
+
     box(page).focus()
     page.keyboard.type("kettle sn")
-    until(page, suggestion, arg="kettle snr>=")
+    expect(option("snr>=")).to_be_visible()
     expect(box(page)).to_be_focused()
+    box(page).fill("kettle snr>")
+    expect(option("snr>=")).to_be_visible()
     box(page).fill("kettle field.opc")
-    until(page, suggestion, arg="kettle field.opcode=")
+    expect(option("field.opcode=")).to_be_visible()
     box(page).fill('text:"kettle sn')
-    assert not page.evaluate("document.querySelector('#q').list.options.length")
+    expect(page.get_by_role("listbox", name="Query suggestions")).to_be_hidden()
     box(page).fill("kettle tag:sa")
     completed = 'kettle tag:"sample marker"'
-    until(page, suggestion, arg=completed)
-    assert not page.evaluate(suggestion, 'kettle tag:"other marker"')
+    expect(option('tag:"sample marker"')).to_be_visible()
+    expect(option('tag:"other marker"')).to_have_count(0)
     box(page).fill(completed + ' tag:"other m')
-    until(page, suggestion, arg=completed + ' tag:"other marker"')
-    # Chromium's native popup is not in the page DOM. Submit its offered value the usual way.
-    search(page, completed)
+    expect(option('tag:"other marker"')).to_be_visible()
+    box(page).fill("kettle tag:sa")
+    option('tag:"sample marker"').click()
+    expect(box(page)).to_have_value(completed)
+    box(page).press("Enter")
     expect(page.get_by_role("button", name="Remove the filter Tag: sample marker")).to_be_visible()
     expect(page.get_by_role("heading", name="Nothing matched")).to_be_visible()
 
@@ -1449,16 +1455,16 @@ def keyboard(page: Page, viewer: Viewer) -> None:
 
 
 def quoted_terms(page: Page) -> None:
-    from tools.viewer.check_player import until
-
     box(page).focus()
     for prefix in ('tag:"sample marker" ', '"blue kettle" '):
         page.keyboard.type(prefix + "sn")
-        until(
-            page,
-            "value => [...document.querySelector('#q').list.options].some(o => o.value === value)",
-            arg=prefix + "snr>=",
-        )
+        choice = page.get_by_role("option", name="snr>=", exact=True)
+        expect(choice).to_be_visible()
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        expect(choice).to_have_attribute("aria-selected", "true")
+        page.keyboard.press("Enter")
+        expect(box(page)).to_have_value(prefix + "snr>=")
         expect(box(page)).to_be_focused()
         page.keyboard.press("Control+a")
         page.keyboard.press("Backspace")

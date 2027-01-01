@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from airsweeper.harvest import decode, events, parse, slices
-from tests.test_harvest_replay_rate import CENTRE, WIDTH, _args, _direct, _gen2, _replay
+from tests.test_harvest_replay_rate import CENTRE, GEN2_FACTS, WIDTH, _args, _direct, _gen2, _replay
 
 
 def _unexpected_quantisation(channel):
@@ -30,7 +30,7 @@ def test_zero_cache_replays_reader_samples(tmp_path, monkeypatch):
     work, direct = _direct(tmp_path, path, reader, WIDTH)
     replay = _replay(work, reader, WIDTH, _args(reader, "original"))
     assert replay.output == direct.output
-    assert direct.output[0][1]["facts"] == {"queries": 100}
+    assert direct.output[0][1]["facts"] == GEN2_FACTS
     fresh, restored = seen
     np.testing.assert_array_equal(restored, fresh)
     (cut,) = direct.cuts

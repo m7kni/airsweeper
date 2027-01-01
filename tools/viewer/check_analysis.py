@@ -183,9 +183,7 @@ def aligned_comparison(page: Page, viewer: Viewer) -> None:
     page.go_back()
     query = page.get_by_label("Search both periods", exact=True)
     query.fill("kin")
-    expect(page.locator("#analysis-query-suggestions > option").first).to_have_attribute(
-        "value", "kind:"
-    )
+    expect(page.get_by_role("option", name="kind:", exact=True)).to_be_visible()
 
 
 def correct_invalid_query(page: Page, viewer: Viewer) -> None:

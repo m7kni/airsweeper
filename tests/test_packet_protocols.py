@@ -157,3 +157,32 @@ def test_reject_ambiguous_or_unreachable_packet_modes():
         registration((PacketProtocol("example", "one", narrow=False),))
     with pytest.raises(ValueError, match="invalid device rate for example"):
         registration((PacketProtocol("example", "one", narrow=False, device_rate=0),))
+
+
+def test_clear_broadcast_registration(capsys):
+    from airsweeper.harvest import readers
+
+    expected = {
+        "ble-adv": ("ble", 4_000_000, "pdu_type"),
+        "ieee802154": ("802154", 4_000_000, "mac.source_pan"),
+        "dect": ("dect", 4_608_000, "physical_mac_capabilities"),
+        "ermes": ("ermes", 50_000, "country_code"),
+    }
+    assert cli.main(["listen", "modes"]) == 0
+    words = capsys.readouterr().out.split()
+    assert all(words.count(mode) == 1 for mode in expected), (
+        "Clear broadcast modes missing from listen"
+    )
+    sources = {f"listen_{family}.py" for family, _, _ in expected.values()}
+    for mode, (family, rate, field) in expected.items():
+        name = f"packet-{mode}"
+        assert listen_devices.DEVICES[mode] == (family, rate)
+        assert decode.reader_minimum_rate(name, rate) == rate
+        assert readers.BY_TYPE[mode] == (name,)
+        assert decode.reader_version(name) == listen_readers.reader(mode).VERSION
+        assert mode in registration().decoder_labels
+        assert field in fields.NAMED[mode] and field in fields.KNOWN
+        assert mode in devices._PACKET_TYPES
+        assert decode.reader_inputs(name, sources) & sources == {f"listen_{family}.py"}
+    assert not decode.reader_inputs("packet-ax25", sources) & sources
+    assert not decode.reader_inputs("packet-pocsag", sources) & sources

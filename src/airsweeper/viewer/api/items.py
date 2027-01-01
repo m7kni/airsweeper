@@ -565,7 +565,8 @@ _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e
     e.bandwidth_hz,e.snr_db,e.level_db,p.name AS protocol,p.title,d.name AS decoder,d.version,
     e.kind::text AS kind,e.checked::text AS checked,{encrypted} AS encrypted,e.frame_type,e.fields,
     encode(e.raw,'hex') AS raw,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
-    r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,c.restricted,c.historical_reason,
+    r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,c.restricted,
+    c.historical_reason,c.observed_available,c.observed_encrypted,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,o.altitude_m,
     o.speed_kmh,o.course_deg,o.format,g.label AS group_label,g.note AS group_note,s.modulation,
     s.symbol_rate,s.deviation_hz,s.sync,s.frame_bits,s.repeat_seconds,s.detail,
@@ -841,6 +842,18 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         reply["unconfirmed"] = True
     if encrypted:
         reply = content.without(reply)
+    if item.kind == "call" and row["restricted"] is not None:
+        if metadata := content.call_metadata(row, row["protocol"]):
+            reply["call_metadata"] = metadata
+        reply["call_observation"] = {
+            name: row[name]
+            for name in (
+                "observed_encrypted",
+                "observed_available",
+                "restricted",
+                "historical_reason",
+            )
+        }
     if item.partial:
         reply["partial_decode"] = item.partial
     rest, checks = item.fields()

@@ -68,6 +68,10 @@ def parse(channels: Sequence[str]) -> tuple[Request, ...]:
             raise ValueError("beacon readers require one tuned channel up to 2000 Hz wide")
         if name.startswith("listen-") and name[7:] in amateur.FUTURE and tune.width > 25000:
             raise ValueError("long slots require a narrow channel up to 25000 Hz")
+        if name == "listen-wefax" and not 2000 <= tune.width <= 6000:
+            raise ValueError(
+                "weather fax needs a 2000 to 6000 Hz channel centred 1900 Hz above the dial"
+            )
         is_amateur = name.startswith("listen-") and name[7:] in amateur.AMATEUR
         if why and (not is_amateur or len(why) != 1 or why[0] not in amateur_policy.REASONS):
             raise ValueError("expected an amateur admission reason")

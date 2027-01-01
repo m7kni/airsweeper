@@ -5,8 +5,9 @@
 // calls preventDefault(), as core/player.js does. If that did not load, the plain player of the browser
 // plays them here.
 import { get, send } from "../core/api.js";
+import { confirm } from "../core/dialog.js";
 import { h, styles } from "../core/dom.js";
-import { askName } from "../core/editing.js";
+import { apply, askName, publicItem } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
@@ -199,6 +200,61 @@ export default {
     const broken = new Map(); // why the sound of a call did not play, by key
     let queue = [];
     let at = -1;
+    let changing = false;
+    let firstOriginal, lastOriginal;
+
+    async function boundary(work) {
+      if (changing || signal.aborted) return;
+      changing = true;
+      status.textContent = "";
+      try {
+        await work();
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      } finally {
+        changing = false;
+      }
+    }
+
+    function saveBoundary(call, value, confirmed) {
+      return apply({ kind: "boundary", items: [publicItem(call)], was: call.boundary ?? null, value, ...(confirmed && { confirm: true }) });
+    }
+
+    async function merge(call) {
+      const last = found.calls.at(-1);
+      const edge = [last.t, last.key, last.recording].join(" ");
+      // Find the next call on this channel, not the next card in a possibly filtered or ranked list.
+      const filter = question({ kind: "call", call_visibility: "all", type: call.type, freq: call.freq_hz, from: last.t });
+      let after;
+      for (let page = 0; page < 4; page++) {
+        const reply = await get("/search", { ...filter, sort: "oldest", after, limit: 25 }, signal);
+        const next = reply.items.find((row) => [row.t, row.key, row.recording].join(" ") > edge);
+        if (next) {
+          const group = await get(path(next, "conversation"), { recording: next.recording }, signal);
+          if (signal.aborted) return;
+          const target = group.calls?.find((row) => same(itemOf(row), itemOf(next)));
+          if (!target) throw new Error("The next call changed. Reload the conversation and try again.");
+          confirm({ title: "Merge with next conversation?", action: "Merge",
+            text: `Join the conversation at ${full(target.t)} to this one? This joins the two conversations even across different talkgroups or a long pause.`,
+            onConfirm: () => boundary(() => saveBoundary(target, publicItem(call), true)),
+          });
+          return;
+        }
+        after = reply.after;
+        if (!after) throw new Error("No later call of this type was found on this channel.");
+      }
+      throw new Error("The next call could not be found in time. Try again.");
+    }
+
+    function boundaryControls(call) {
+      const state = call.boundary && badge(call.boundary === "start" ? "Starts a conversation by hand" : "Manually joined");
+      if (call.copy_of || !editable?.writable) return state;
+      const split = call.boundary !== "start" && (call !== firstOriginal || found.earlier > 0);
+      const join = call === lastOriginal && !found.later && call.type && call.freq_hz != null;
+      return [state, (split || join) && h("div", { class: "acts" },
+        split && button("Split conversation here", () => boundary(() => saveBoundary(call, "start")), { cls: "link small", name: `split ${identity(call)}` }),
+        join && button("Merge with next", () => boundary(() => merge(call)), { cls: "link small" }))];
+    }
 
     const ask = (call, side) => get(path(call, "conversation"), { ...about, recording: call.recording, side }, signal);
 
@@ -435,7 +491,7 @@ export default {
           button(words, () => openItem(itemOf(call)), { cls: speaker ? `link speaker voice-${colours.get(speaker)}` : "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
           call.key === mine && h("b", { class: "small" }, "This call"),
           call.voice_matching_off && h("small", {}, "Voice matching is off for this call."),
-          (call.turns || []).map(voice), text,
+          (call.turns || []).map(voice), text, boundaryControls(call),
           call.key === mine && typeof correction === "string" && h("p", {}, h("b", {}, "Corrected: "), correction),
           editable?.writable && h("div", { class: "acts" },
             call.speaker?.id && button("Rename", () => askName(call.speaker), { cls: "link small", tip: `Rename ${called(call.speaker)}` }),
@@ -463,6 +519,8 @@ export default {
     function renderRows() {
       segments.clear();
       active = undefined;
+      firstOriginal = found.calls.find((call) => !call.copy_of);
+      lastOriginal = found.calls.findLast((call) => !call.copy_of);
       const rows = [];
       let before;
       // A preferred copy can come after another tuning, or on the next page.

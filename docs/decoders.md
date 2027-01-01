@@ -161,6 +161,30 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | THROBX keyboard modem | `throbx1`, `throbx2`, `throbx4` (48 kS/s) | `listen-throbx1`, `listen-throbx2`, `listen-throbx4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Weak Signal Propagation Reporter | `wspr` (48 kS/s) | `listen-wspr` | Built-in USB audio and slot extraction; external weak-signal decoder; output is an observation here | `wsprd` | Yes | Slot, text, offsets, power and drift | No confirmed positive recording here |
 
+### Bluetooth LE
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | Advertisement type and service fields; no advertiser address, name or frame bytes | Synthetic |
+
+### IEEE 802.15.4
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| IEEE 802.15.4 2.4 GHz beacons | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK symbol recovery and FCS on clear legacy beacons | None | Built in | Frame type, sequence and PAN; no device addresses or frame bytes | Synthetic |
+
+### DECT
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice | Synthetic |
+
+### ERMES
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ERMES system information | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH checks on public system words | None | Built in | Network and batch data; no pager addresses or messages | Synthetic |
+
 ### Sondes
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
@@ -332,7 +356,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Weather fax | `wefax` (12 kS/s) | None | Built-in start, phasing and line timing; no picture integrity check | None | Built in | Private PPM and stop-tone observation | Synthetic |
+| Weather fax | `wefax` (12 kS/s) | `listen-wefax` | Built-in start, phasing and line timing; no picture integrity check | None | Built in | Private PPM and stop-tone observation | Synthetic |
 
 ### Offline decoders
 
@@ -404,14 +428,14 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | LoRa | None | `lora` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Weather satellite picture (LRPT) | None | `lrpt` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | myenergi mains energy link | None | `mains-energy` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
-| DAB metadata | None | `metadata-dab` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
-| GSM metadata | None | `metadata-gsm` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
+| DAB metadata | None | `metadata-dab` | Built-in Mode I synchronisation and FIB CRC | None | Built in | Checked ensemble, service and other public FIC fields, not programme audio | Synthetic |
+| GSM and GSM-R metadata | None | `metadata-gsm` | Built-in FCCH acquisition, SCH parity and SI3 Fire code | None | Built in | Checked cell broadcast fields, not subscriber or traffic data | Synthetic |
 | LTE metadata | None | `metadata-lte` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
 | NR metadata | None | `metadata-nr` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
-| FM Radio Data System | None | `metadata-rds` | Built-in FM multiplex and RDS block checks | None | Built in | Service fields; RadioText only with explicit permission | Synthetic |
+| FM Radio Data System | None | `metadata-rds` | Built-in FM multiplex and RDS block checks | None | Built in | Checked public service fields, including station name and RadioText by default | Synthetic |
 | UMTS metadata | None | `metadata-umts` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
 | WCDMA metadata | None | `metadata-wcdma` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
-| FM broadcast metadata | None | `metadata-wfm` | Built-in synchronisation, broadcast checks or measurements | None | Built in | Measured broadcast facts, not user traffic, audio or message text | See recognition evidence |
+| FM broadcast metadata | None | `metadata-wfm` | Built-in FM multiplex and RDS block checks | None | Built in | Checked public RDS observations, not programme audio | Synthetic |
 | NAVTEX | None | `navtex` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Narrow FM voice | None | `nfm-voice` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Unclassified channel observation | None | `observe` | Built-in power and timing measurements | None | Built in | Measurements only | Synthetic |

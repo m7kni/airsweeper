@@ -40,7 +40,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     "dmr": _names(
         """kind colour variant service protected slot feature_set opcode site model network
             destination group source system version response manufacturer status action
-            priority channel emergency"""
+            priority channel emergency privacy_evidence"""
     ),
     "tetra": _names(
         """variant slot air_interface_encryption location_area main_carrier colour_code
@@ -149,7 +149,7 @@ OTHER = frozenset(
     access_code_1 access_code_2 access_label access_parameter access_restricted acknowledgement activity
     additional_info
     address_corrected address_mode addresses advanced_link alternatives announcement
-    application arguments asynchronous attempts backoff band bandwidth_hz base_length_1
+    application arguments asynchronous attempts audio_peak_dbfs backoff band bandwidth_hz base_length_1
     base_length_2 block_check blocks bn body_length broadcast_address broadcast_parameters_1
     broadcast_parameters_2 bt button cc_option cell_load_ca centrifugal_acc check circuit_data
     circulate code coded coding_rate common_slot_counter complete composite_control confirmed
