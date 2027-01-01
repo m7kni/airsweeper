@@ -269,11 +269,33 @@ OPERATIONS = {
             "after": AFTER,
             "limit": _LIMIT,
             "coverage": enum("1"),
+            "q": S
+            | {
+                "maxLength": 100,
+                "description": "Part of a receiver or stage name, a recording UUID, a UTC date "
+                "(YYYY-MM-DD), or an exact centre frequency in MHz (default) or Hz.",
+            },
+            "sort": enum("newest", "oldest", "frequency", "longest")
+            | {
+                "default": "newest",
+                "description": "Frequency sorts low to high and longest sorts by descending duration. "
+                "Recordings without that field come last.",
+            },
+            "has_spectrum": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) a selected available catalogue spectrum.",
+            },
+            "has_clips": enum("0", "1")
+            | {
+                "description": "Match recordings with (1) or without (0) available clips in the selected catalogue set.",
+            },
         },
         description=(
             "Recordings overlapping [from, to). Duration and centre frequency bounds are inclusive. "
-            "Use Hz for low, high and rate. With media_missing, unchecked counts storage failures. "
-            "An empty page can still have a next page. Give coverage=1 for catalogued media."
+            "Use Hz for low, high and rate. Search, sort and catalogue media filters apply before paging. "
+            "Keep them unchanged when passing after. Media filters do not open stored files. "
+            "With media_missing, unchecked counts storage failures. An empty page can still have a "
+            "next page. Give coverage=1 for catalogued media."
         ),
     ),
     "GET /recordings/latest-night": op(
