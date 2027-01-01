@@ -264,7 +264,9 @@ def _asked(term: matching.Term) -> str:
     return term.asked.text if isinstance(term.asked, Word) else term.asked.id or term.asked.value
 
 
-async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list[dict[str, Any]]:
+async def _items(
+    conn: AsyncConnection, match: Match, events: list[int], *, previews: bool = True
+) -> list[dict[str, Any]]:
     """The rows of a page. "matched" says for each part of the search where it was found."""
     if not events:
         return []
@@ -277,15 +279,20 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
         f"EXISTS(SELECT FROM viewer.item v WHERE v.recording=r.uid AND v.key=e.event_key AND {sql})"
         for sql in match.corrected
     ]
+    transcript, text, index = "NULL", "NULL", ""
+    if previews:
+        transcript = f"CASE WHEN e.kind='call' THEN {await matching.transcript(conn, match)} END"
+        text = f"""CASE WHEN e.kind='call' AND {content.SHORT_CALL} AND s.heard IS NOT NULL
+            THEN %(_short_warning)s ELSE coalesce(s.text,s.transcript) END"""
+        index = """LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
+            AND s.event=e.id AND s.t=e.t"""
     rows = await _dicts(
         conn,
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             coalesce(p.name,'') AS type,p.title,e.freq_hz,{ordered.LENGTH} AS seconds,
             e.snr_db,e.checked::text AS checked,
             {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
-            CASE WHEN e.kind='call' THEN {await matching.transcript(conn, match)} END AS transcript,
-            CASE WHEN e.kind='call' AND {content.SHORT_CALL} AND s.heard IS NOT NULL
-                THEN %(_short_warning)s ELSE coalesce(s.text,s.transcript) END AS text,
+            {transcript} AS transcript,{text} AS text,
             r.path,c.mp3,e.fields,
             ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
                 WHERE g.key=e.event_key AND g.recording=r.uid ORDER BY 1) AS tags,
@@ -297,8 +304,7 @@ async def _items(conn: AsyncConnection, match: Match, events: list[int]) -> list
                 WHERE x.event_id=e.id) AS who
         FROM event e JOIN recording r ON r.id=e.recording_id LEFT JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN call c ON c.event_id=e.id
-        LEFT JOIN viewer_derived.search_item s ON s.recording=r.uid AND s.uid=e.uid
-            AND s.event=e.id AND s.t=e.t
+        {index}
         WHERE {"e.kind='call' AND" if match.kinds == ("call",) else ""}
             e.id=ANY(%(_events)s) ORDER BY array_position(%(_events)s::bigint[],e.id)""",
         match.params

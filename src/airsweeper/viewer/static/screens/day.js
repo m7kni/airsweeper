@@ -1,4 +1,4 @@
-// A date always names the same London day, even when the reader changes the display clock.
+// A calendar date is read in the header zone. Links into Search use exact instants.
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { inform } from "../core/dialog.js";
@@ -9,7 +9,7 @@ import { schemeName } from "../core/names.js";
 import { anchor, button, field, note } from "../core/parts.js";
 import { rememberFilters } from "../core/router.js";
 import { message } from "../core/states.js";
-import { full, time } from "../core/time.js";
+import { full, time, zone, zoneLabel } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { playButton } from "../panel/conversation.js";
 import { length } from "./recordings.js";
@@ -158,7 +158,7 @@ function listen(data, ctx) {
     if (!words) return matches.replaceChildren();
     matches.replaceChildren("Looking in transcripts…");
     try {
-      const result = await get("/day", { date: data.date, words }, ctx.signal);
+      const result = await get("/day", { date: data.date, words, zone: zone() }, ctx.signal);
       if (id !== request || ctx.signal.aborted) return;
       const rows = result.page?.matches;
       matches.replaceChildren(h("h3", {}, `Calls containing “${words}”`),
@@ -223,12 +223,12 @@ function draw(output, data, ctx) {
 
 async function render(view, ctx) {
   const output = h("div", { class: "day-report" }, message("loading"));
-  view.append(...ctx.head("Midnight to midnight in London. Times on individual items use the clock above.",
+  view.append(...ctx.head(`Midnight to midnight in ${zoneLabel()}.`,
     anchor("Latest day", link("day"), { cls: "btn small" })), output);
   let date = ctx.filters.date?.[0];
   async function open(attempt) {
     try {
-      const data = await get("/day", { date }, ctx.signal);
+      const data = await get("/day", { date, zone: zone() }, ctx.signal);
       if (ctx.signal.aborted) return;
       date = data.date;
       rememberFilters(ctx, { date });

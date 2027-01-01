@@ -16,14 +16,13 @@ import { anchor, button, exactIdentity, facts, field, note } from "../core/parts
 import { identityParts, kindCount, KINDS, many, resultList } from "../core/results.js";
 import { message, region } from "../core/states.js";
 import { beside } from "../core/suggestions.js";
-import { full } from "../core/time.js";
+import { full, zone, zoneLabel } from "../core/time.js";
 import { times } from "./search.js";
 
 const FEW = 20; // others in the table before "Show all"
 const MOST = 1000;
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HOURS = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:00`);
-const HOURLY = "Items by weekday and hour (UTC)";
 const PARTS = {
   __proto__: null, text: "Texts", "text with position": "Texts with a position", position: "Positions",
   registration: "Registrations", status: "Status", reading: "Readings", control: "Control frames",
@@ -107,6 +106,7 @@ function overview(ctx, open) {
 
   function draw(found) {
     const { identity } = found;
+    const hourly = `Items by weekday and hour (${zoneLabel()})`;
     const ordinary = found.events - found.routine;
     const dated = filters.from || filters.to;
     const parts = [
@@ -123,7 +123,7 @@ function overview(ctx, open) {
       found.same_number.length > 0 && h("p", { class: "same" }, "The same number on another system is counted apart: ",
         found.same_number.flatMap((one, i) => [i > 0 && ", ", anchor(`${called(one)} on ${schemeName(one.scheme)}`, page(one, filters), { cls: "" })]), "."),
       found.events > 0 && [
-        h("section", { class: "card" }, h("h2", {}, HOURLY), heat({ label: HOURLY, columns: HOURS, x: "Day",
+        h("section", { class: "card" }, h("h2", {}, hourly), heat({ label: hourly, columns: HOURS, x: "Day",
           rows: found.hourly.map((values, day) => ({ label: WEEKDAYS[day], values })) })),
         h("h2", {}, "What it did"), activity(found, open), h("h2", {}, "Heard with"), company(found, filters, () => { most = MOST; ask(); })],
     ];
@@ -139,7 +139,7 @@ function overview(ctx, open) {
     const { id, from, to } = filters;
     try {
       let found;
-      do found = await get("/identities/one", { id, from, to, most, marker }, signal);
+      do found = await get("/identities/one", { id, from, to, most, marker, zone: zone() }, signal);
       while (marker && found.marker !== marker); // the list came meanwhile
       if (signal.aborted) return;
       shown = found;

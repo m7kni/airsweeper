@@ -9,15 +9,20 @@ from airsweeper import taxonomy
 
 # Types that the list of signal types does not have under the decoder's own name.
 _TITLES = {
+    "airband-am": "Airband AM",
     "am": "AM voice",
     "dcs": "Digital squelch code (DCS)",
     "dmr-lrrp": "DMR location report",
     "fm": "FM voice",
+    "marine-fm": "Marine FM",
     "mpt": "MPT 1327 signalling",
     "nfm": "Narrow FM voice",
     "nxdn-data": "NXDN data",
+    "nxdn48": "NXDN 4800",
+    "nxdn96": "NXDN 9600",
     "pocsag-512-batch": "POCSAG pager batch",
     "sensor-rtl433": "Sensor",
+    "short-fm": "Short FM",
     "tetra": "TETRA",
     "tyre-rtl433": "Tyre pressure sensor",
     "unknown": "Unknown signal",

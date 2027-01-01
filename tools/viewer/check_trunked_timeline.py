@@ -126,6 +126,7 @@ def check(page: Page, viewer: Viewer) -> None:
 def keyboard(page: Page, viewer: Viewer) -> None:
     rows = fixture(viewer)
     home(page, viewer)
+    page.get_by_label("Times in").select_option("UTC")
     timeline = mount(page, rows)
     bar = chart(timeline).get_by_role("link", name="Call: EX-Two")
     viewer.tab_to(page, bar)
