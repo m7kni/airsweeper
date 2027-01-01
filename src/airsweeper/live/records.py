@@ -155,6 +155,8 @@ class Records:
         if "rfgr" in facts:
             stages = {name: facts[name] for name in ("rfgr", "ifgr") if facts[name] is not None}
             one.rf_chain = {"gains": stages, "agc": facts["ifgr"] is None}
+        elif driver == "airspy" and facts.get("bias_t") is False:
+            one.rf_chain = {"bias_t": False}
         # Only recordings requested while the loader is enabled may be published.
         one.publish = bool(os.environ.get("AIRSWEEPER_LIVE_DSN_FILE"))
         self.save(one)
