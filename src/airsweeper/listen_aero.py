@@ -190,8 +190,18 @@ def _odd_parity(byte: int) -> bool:
     return byte.bit_count() % 2 == 1
 
 
-def _acars(payload: bytes) -> tuple[dict, bool] | None:
-    """Parse one complete Aero ACARS payload, returning fields and opacity."""
+_BLOCK_IDS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _next_block_id(block_id: str) -> str | None:
+    if len(block_id) != 1 or block_id.upper() not in _BLOCK_IDS:
+        return None
+    following = _BLOCK_IDS[(_BLOCK_IDS.index(block_id.upper()) + 1) % len(_BLOCK_IDS)]
+    return following.lower() if block_id.islower() else following
+
+
+def _parse_acars(payload: bytes) -> dict | None:
+    """Parse one checked Aero ACARS block without decoding its application."""
     if len(payload) <= 16 or payload[:2] != b"\xff\xff":
         return None
     size = len(payload)
@@ -227,19 +237,48 @@ def _acars(payload: bytes) -> tuple[dict, bool] | None:
     }
     if text:
         fields["text"] = text
-        from airsweeper import listen_acars_apps
+    return fields
 
-        app, opaque = listen_acars_apps.packet_application(fields)
-        if opaque:
-            fields.pop("text", None)
-            return fields, True
-        if app is not None:
-            fields.update(app)
-            if app["application"] == "adsc" and (
-                fix := listen_acars_apps.adsc_fix(app["arinc622"])
-            ):
-                fields.update(fix, position_format="aero")
+
+def _decode_acars(fields: dict) -> tuple[dict, bool]:
+    """Decode a checked ACARS application from a complete block or chain."""
+    if not fields.get("text"):
+        return fields, False
+    from airsweeper import listen_acars_apps
+
+    app, opaque = listen_acars_apps.packet_application(fields)
+    if opaque:
+        fields.pop("text", None)
+        return fields, True
+    if app is not None:
+        fields.update(app)
+        if app["application"] == "adsc" and (fix := listen_acars_apps.adsc_fix(app["arinc622"])):
+            fields.update(fix, position_format="aero")
     return fields, False
+
+
+def _acars(payload: bytes) -> tuple[dict, bool] | None:
+    """Parse one complete Aero ACARS payload, returning fields and opacity."""
+    fields = _parse_acars(payload)
+    if fields is None:
+        return None
+    return _decode_acars(fields)
+
+
+class _AcarsChain:
+    """Consecutive ACARS blocks of one message, held until the ETX block."""
+
+    def __init__(self, fields: dict, context: _Message) -> None:
+        self.block_id = fields["block_id"]
+        self.text = fields.get("text", "")
+        self.rows = list(context.rows)
+        self.contexts = [context]
+
+    def append(self, fields: dict, context: _Message) -> None:
+        self.block_id = fields["block_id"]
+        self.text += fields.get("text", "")
+        self.rows.extend(context.rows)
+        self.contexts.append(context)
 
 
 class _Message:
@@ -258,6 +297,7 @@ class Parser:
 
     def __init__(self) -> None:
         self._contexts: dict[tuple[int, int, int, int], _Message] = {}
+        self._acars: dict[tuple[str, str, str, str], _AcarsChain] = {}
         self._last: _Message | None = None
 
     def _forget(self, key: tuple[int, int, int, int], context: _Message) -> None:
@@ -293,18 +333,47 @@ class Parser:
         if context.invalid:
             return self._flush_context(context)
         payload = self._final_payload(context)
-        acars = _acars(payload)
-        if acars is None:
+        fields = _parse_acars(payload)
+        if fields is None:
             final_row["payload_hex"] = payload.hex()
-        else:
-            acars_fields, opaque = acars
+            return context.rows
+        final_row["payload_hex"] = payload.hex()
+        key = (
+            fields["direction"],
+            fields["registration"],
+            fields["label"],
+            fields["mode"],
+        )
+        out: list[dict] = []
+        pending = self._acars.get(key)
+        if pending is not None and fields["block_id"] != _next_block_id(pending.block_id):
+            self._acars.pop(key)
+            out.extend(pending.rows)
+            pending = None
+        if fields["more"]:
+            final_row.update(fields)
+            if pending is None:
+                self._acars[key] = _AcarsChain(fields, context)
+            else:
+                pending.append(fields, context)
+            return out
+        if pending is None:
+            fields, opaque = _decode_acars(fields)
             if opaque:
                 self._withhold_context(context)
-                final_row.update(acars_fields)
-            else:
-                final_row["payload_hex"] = payload.hex()
-                final_row.update(acars_fields)
-        return context.rows
+            final_row.update(fields)
+            return out + context.rows
+        self._acars.pop(key)
+        combined = pending.text + fields.get("text", "")
+        if combined:
+            fields["text"] = combined
+        fields, opaque = _decode_acars(fields)
+        if opaque:
+            for earlier in pending.contexts:
+                self._withhold_context(earlier)
+            self._withhold_context(context)
+        final_row.update(fields)
+        return out + pending.rows + context.rows
 
     def _find(
         self, q_no: int, ref_no: int, seq_no: int
@@ -437,7 +506,10 @@ class Parser:
         rows: list[dict] = []
         for context in self._contexts.values():
             rows.extend(self._flush_context(context))
+        for chain in self._acars.values():
+            rows.extend(chain.rows)
         self._contexts.clear()
+        self._acars.clear()
         self._last = None
         return rows
 
