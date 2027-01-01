@@ -359,7 +359,9 @@ def check(page: Page, viewer: Viewer) -> None:
     path_column = rows.get_by_role("columnheader", name="Path", exact=True).evaluate(
         "th => th.cellIndex"
     )
-    expect(disclosed.get_by_role("cell").nth(path_column)).to_have_text("Not shown")
+    path = disclosed.get_by_role("cell").nth(path_column)
+    expect(path).to_be_visible()
+    expect(path).to_have_text("Not shown")
     expect(disclosed.get_by_text("4800 Bd", exact=True)).to_be_visible()
     for words in (
         "No payload check",
