@@ -3,6 +3,7 @@
 import ctypes as c
 import subprocess
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from airsweeper.sigmf import Reader, export_pair, read_meta
 from airsweeper.sources import SourceError, airspy, base, rtlsdr, soapy
 from airsweeper.sources.recording_session import RecordingSession
 from airsweeper.sources.session import SessionConfig
+from airsweeper.sources.stay import Stay
 from airsweeper.storage import Folder
 from airsweeper.supervise import Supervisor
 from airsweeper.synth.scene import mix
@@ -230,6 +232,40 @@ def test_bad_stream_is_not_a_clean_recording(
         ),
     ):
         source.capture(50_050_000, 2_000_000, 0.1, 12, tmp_path / "iq")
+
+
+def test_consecutive_files_hold_what_one_file_would(library: c.CDLL, tmp_path: Path) -> None:
+    rate = 2_000_000
+    paths = [tmp_path / "first", tmp_path / "second"]
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        assert source.stays
+        source.capture(50_050_000, rate, 0.1, 12, tmp_path / "one")
+        offset = c.c_size_t.in_dll(library, "offset")
+        offset.value = 0
+        files = Stay(paths, [80_000, 120_000], rate, 8)
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(source.capture, 50_050_000, rate, 0.1, 12, paths[0], stay=files)
+            first, second = files.captures(job)
+    assert b"".join(path.read_bytes() for path in paths) == (tmp_path / "one").read_bytes()
+    assert (first.samples, second.samples) == (80_000, 120_000)
+    assert first.gain == second.gain and first.rf_chain == second.rf_chain
+    assert first.gain is not None and first.rf_chain
+
+
+def test_an_error_after_the_last_sample_rejects_a_whole_file(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "overflow")
+    rate = 2_000_000
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        files = Stay([tmp_path / "one"], [rate // 10], rate, 8)
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(
+                source.capture, 50_050_000, rate, 0.1, 12, tmp_path / "one", stay=files
+            )
+            with pytest.raises(SourceError, match="overflow"):
+                next(files.captures(job))
+    assert (tmp_path / "one").stat().st_size == rate // 10 * 8
 
 
 def test_clock_reports_a_persistent_gap(

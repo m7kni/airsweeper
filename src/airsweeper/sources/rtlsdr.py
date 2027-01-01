@@ -29,6 +29,7 @@ import numpy as np
 from airsweeper import diagnostics
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig, SourceSession
+from airsweeper.sources.stay import Stay
 
 PROGRAM = [sys.executable, str(Path(__file__).with_name("rtl_receiver.py"))]
 PATIENCE_S = 15.0
@@ -194,8 +195,20 @@ class RtlSdr:
         argv += [*self._args, *(("-d", self.serial) if self.serial else ()), "-"]
         return _Session(config, argv, self._mode, self._ppm, self._power)
 
+    @property
+    def stays(self) -> bool:
+        """With antenna power on, only the end of the program proves that the power is off again."""
+        return not self._power
+
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         wanted = round(seconds * rate_hz)
         skip = 2 * round(SETTLE_S * rate_hz)
@@ -218,15 +231,23 @@ class RtlSdr:
             pending = b""
             eof = False
             try:
-                with path.open("wb") as out, closing(Writer(out)) as writer:
+                if stay:
+                    stay.pace = pace
+                with stay or path.open("wb") as out, closing(Writer(out)) as writer:
                     while left > 0 and (patience := limit - time.monotonic()) > 0:
                         if writer.problem:
                             break
                         if writer.full():
                             time.sleep(0.01)  # the radio then loses samples, which the clock shows
                             continue
+                        if stay:
+                            if stay.over():
+                                break
+                            patience = min(patience, 1.0)
                         # The program can stay alive without giving samples.
                         if not select.select([process.stdout], [], [], patience)[0]:
+                            if stay:
+                                continue
                             break
                         data = process.stdout.read(262_144)
                         if not data:
@@ -243,7 +264,13 @@ class RtlSdr:
                         data = data[: min(paired, left)]
                         if not data:
                             continue
-                        first = first or time.time()
+                        if first is None:
+                            first = time.time()
+                            if stay:
+                                # pread leaves the place where the program writes alone.
+                                said = os.pread(stderr.fileno(), 65536, 0).splitlines()
+                                chain = _controls(said, self._mode, self._ppm)
+                                stay.facts = {"rf_chain": chain or None}
                         writer.put(data)
                         left -= len(data)
                         pace.add(len(data) // 2)

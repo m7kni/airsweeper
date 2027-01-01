@@ -99,7 +99,7 @@ class PulseRule:
         mask = power > low + 0.31 * (top - low)
         edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
         edges = edges[edges[:, 1] - edges[:, 0] >= 0.30 * self.high * fs * 1e-6]
-        for a, b in _rows(*edges.T, fs, self):
+        for a, b, _ in _rows(*edges.T, fs, self):
             offset = round(float(np.angle(np.vdot(x[a : b - 1], x[a + 1 : b])) * fs / (2 * np.pi)))
             if abs(offset) <= min(_PPM_MAX_OFFSET_HZ + 1_000, 0.44 * fs):
                 yield a, self.bits, offset
@@ -120,7 +120,9 @@ _PPM_CARRIER_SEP_HZ = 6_000
 _PPM_MAX_CARRIERS = 3
 
 
-def _rows(starts: NDArray, ends: NDArray, fs: float, fmt: PulseRule) -> Iterator[tuple[int, int]]:
+def _rows(
+    starts: NDArray, ends: NDArray, fs: float, fmt: PulseRule
+) -> Iterator[tuple[int, int, NDArray[np.bool_]]]:
     if starts.size < fmt.bits + 1:
         return
     high = (ends - starts) * (1e6 / fs)
@@ -156,14 +158,14 @@ def _rows(starts: NDArray, ends: NDArray, fs: float, fmt: PulseRule) -> Iterator
             copies += 1
         else:
             if copies >= fmt.repeats:
-                yield int(starts[first]), int(ends[end_index])
+                yield int(starts[first]), int(ends[end_index]), previous.copy()
             first = i
             copies = 1
         previous = bits
         end_index = j
         last = j if is_sep else None
     if copies >= fmt.repeats:
-        yield int(starts[first]), int(ends[end_index])
+        yield int(starts[first]), int(ends[end_index]), previous.copy()
 
 
 def _ppm_taps(fs: int) -> NDArray[np.float32]:
@@ -269,7 +271,7 @@ def _ppm_detect(
     leakage_min: float,
     max_offset: float,
     formats: tuple[PulseRule, ...],
-) -> list[tuple[int, int, int, int]]:
+) -> list[tuple[int, int, int, int, NDArray[np.bool_]]]:
     # At 25 kS/s 52 us rounds to one sample, which leaves single noise peaks in the
     # envelope. Two samples average most of them out. Three would widen the 240 us pulses too much.
     size = max(2, round(52e-6 * fs_y))
@@ -284,9 +286,9 @@ def _ppm_detect(
     if not edges.size:
         return []
     starts, ends = edges.T
-    found: list[tuple[int, int, int, int]] = []
+    found: list[tuple[int, int, int, int, NDArray[np.bool_]]] = []
     for fmt in formats:
-        for a, b in _rows(starts, ends, fs_y, fmt):
+        for a, b, word in _rows(starts, ends, fs_y, fmt):
             z = y[a:b]
             a_x, b_x = a * dec, min(x.size, b * dec)
             # Reject traces that survive the filter only through leakage.
@@ -297,11 +299,11 @@ def _ppm_detect(
             offset = round(shift_hz + float(np.angle(np.vdot(z[:-1], z[1:])) * fs_y / (2 * np.pi)))
             if abs(offset) > max_offset:
                 continue
-            found.append((a_x, b_x, fmt.bits, offset))
+            found.append((a_x, b_x, fmt.bits, offset, word))
     return found
 
 
-def _ppm_bursts(
+def _ppm_word_bursts(
     x: IQ,
     fs: int,
     taps: NDArray[np.float32],
@@ -309,8 +311,8 @@ def _ppm_bursts(
     first_per_format: bool = False,
     formats: tuple[PulseRule, ...] = _FORMATS,
     minimum_s: float = 0.035,
-) -> Iterator[tuple[int, int, int]]:
-    """Yield sample starts, row sizes and carrier offsets in Hz, grouped by format."""
+) -> Iterator[tuple[int, int, int, NDArray[np.bool_]]]:
+    """Yield sample starts, row sizes, carrier offsets in Hz and repeated words, grouped by format."""
     if x.size < minimum_s * fs:
         return
     carriers = _ppm_carriers(x, fs, taps)
@@ -320,7 +322,7 @@ def _ppm_bursts(
     n_fft = dec * fft.next_fast_len((x.size + dec - 1) // dec)
     spectrum = np.asarray(fft.fft(x, n=n_fft), dtype=np.complex64)
     max_offset = min(_PPM_MAX_OFFSET_HZ + 1_000, 0.44 * fs)
-    hits: list[tuple[int, int, int, int]] = []
+    hits: list[tuple[int, int, int, int, NDArray[np.bool_]]] = []
     # Each carrier first, then the wide passband for bursts that drift past 5 kHz.
     # A train in one passband must not hide a different one in another.
     passes = [(carrier, float(_PPM_CUTOFF_HZ), 1e-5) for carrier in carriers]
@@ -334,13 +336,34 @@ def _ppm_bursts(
         for hit in _ppm_detect(x, y, fs_y, used_dec, shift, leakage, max_offset, remaining):
             if not any(old[2] == hit[2] and hit[0] < old[1] and hit[1] > old[0] for old in hits):
                 hits.append(hit)
-    hits.sort()
+    hits.sort(key=lambda hit: hit[0])
     for fmt in formats:
-        for start, _, bits, offset in hits:
+        for start, _, bits, offset, word in hits:
             if bits == fmt.bits:
-                yield start, bits, offset
+                yield start, bits, offset, word
                 if first_per_format:
                     break
+
+
+def _ppm_bursts(
+    x: IQ,
+    fs: int,
+    taps: NDArray[np.float32],
+    *,
+    first_per_format: bool = False,
+    formats: tuple[PulseRule, ...] = _FORMATS,
+    minimum_s: float = 0.035,
+) -> Iterator[tuple[int, int, int]]:
+    """Yield sample starts, row sizes and carrier offsets in Hz, grouped by format."""
+    for start, bits, offset, _ in _ppm_word_bursts(
+        x,
+        fs,
+        taps,
+        first_per_format=first_per_format,
+        formats=formats,
+        minimum_s=minimum_s,
+    ):
+        yield start, bits, offset
 
 
 LENGTH_FORMAT = "fsk-length-30k"

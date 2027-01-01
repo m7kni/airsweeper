@@ -55,7 +55,7 @@ def result(shelf, clip, folder, rows, version="1", *, single=False):
                 "duration_s": 0.1,
                 "decoder": "packet-" + protocol,
             }
-            if kind == "messages":
+            if kind == "messages" and not ({"passed", "check"} & fields.keys()):
                 row.update(passed=True, check="example")
             found.append((kind, row | fields))
         listen_store.insert(db, run, data.AUDIO, found, source)
@@ -89,7 +89,27 @@ def test_witness_tracks_clip_load_replacement_and_removal(shelf: Shelf):
         folder,
         [
             checked,
-            (2, "observations", "polled-20000", measured | {"width_hz": 40000}),
+            (
+                2,
+                "messages",
+                "polled-20000",
+                measured
+                | {
+                    "width_hz": 40000,
+                    "passed": None,
+                    "partial_decode": {
+                        "reason": "repeat_only",
+                        "corrected": 0,
+                        "fields": ["symbol_rate"],
+                    },
+                    "decoded": {
+                        "frame_hex": "00aa",
+                        "frame_bits": 114,
+                        "symbol_rate": 20000,
+                        "blank": True,
+                    },
+                },
+            ),
             (3, "observations", "qam-10000", measured),
             (4, "observations", "qam-10000", {"timing": "window"}),
         ],

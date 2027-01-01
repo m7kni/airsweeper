@@ -671,14 +671,14 @@ MODE_NOTES = {
     ),
     "repeated-block-fsk": Detail(
         "Repeated-block FSK bursts",
-        "Built-in repeat and timing comparison",
-        "Partial report with repeat agreement; not checked payload",
+        "Built-in repeat and timing comparison; weekly heating programme schedule",
+        "Partial report with repeat agreement, header fields and parsed schedule",
         SYNTH,
     ),
     "slotted-fsk": Detail(
         "Slotted FSK bursts",
         "Built-in burst and slot search with supported frame checks",
-        "Frame and slot fields or partial observations",
+        "Checked light fields and frame bytes, or partial slot observations with raw bits",
         SYNTH,
     ),
     "short-sync-fsk": Detail(
@@ -695,26 +695,38 @@ MODE_NOTES = {
     ),
     "fsk-30000": Detail(
         "30 kbaud FSK bursts",
-        "Built-in sync and length checks; no payload checksum",
-        "Length, rate and offset observations",
+        "Built-in sync, length and CRC-8/MAXIM-DOW checks",
+        "Checked frame and protected payload bytes, or measured length and offset",
         SYNTH,
+    ),
+    "fsk-2504": Detail(
+        "FSK telemetry with 2504 prefix",
+        "Built-in preamble, sync and field relationship checks; no checksum",
+        "Partial codewords with frame bytes and repeated fields",
+        "See recognition evidence",
     ),
     "polled-20000": Detail(
         "20 kbaud polled FSK",
         "Built-in framing; no payload checksum",
-        "Length, blank indicator and timing",
+        "Partial repeated codewords with frame bytes and timing, or measurements",
         "See recognition evidence",
     ),
     "repeated-ppm": Detail(
         "Repeated pulse-position modulation",
         "Built-in repeated-row comparison; not a checksum",
-        "Row lengths, repetition and offset observations",
+        "Partial repeated words with frame bytes and offset, or measurements",
         SYNTH,
+    ),
+    "pulse-12": Detail(
+        "Repeated twelve-cell signalling",
+        "Built-in waveform or frame measurements; no checksum",
+        "Partial corroborated codewords with frame bytes and timing, or measurements",
+        "See recognition evidence",
     ),
     "qam-10000": Detail(
         "10 kbaud QAM packet radio",
-        "Built-in training and demodulation; check on supported QPSK frames",
-        "Lengths, frame measurements and checked QPSK frame bytes",
+        "Built-in training and demodulation; BCH(127,71) and CRC-16/X-25 checks",
+        "Checked QPSK, 16QAM and 64QAM frame bytes, lengths and measurements",
         SYNTH,
     ),
     "ffsk-3b28": Detail(
@@ -725,8 +737,8 @@ MODE_NOTES = {
     ),
     "manchester-7812": Detail(
         "7812.5 bit/s Manchester packets",
-        "Built-in framing and repeated-row comparison",
-        "Frame measurements, not payload bytes",
+        "Built-in framing and CRC-8 check",
+        "Checked frame and payload bytes, or measured frame fields",
         SYNTH,
     ),
 }

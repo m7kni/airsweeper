@@ -91,7 +91,9 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
     clean_wave = qam_synth.frame(np.random.default_rng(11), data=40)
     repaired_wave = qam_synth.frame(np.random.default_rng(11), data=40, errors=4, fault="crc")
     damaged_wave = qam_synth.frame(np.random.default_rng(11), data=40, errors=5, fault="crc")
-    near_miss_qam = qam_synth.frame(np.random.default_rng(11), data=40, qam=16)
+    qam16_wave = qam_synth.frame(np.random.default_rng(11), data=40, qam=16)
+    qam64_wave = qam_synth.frame(np.random.default_rng(11), data=40, qam=True)
+    damaged_qam = qam_synth.frame(np.random.default_rng(11), data=40, qam=16, fault="crc")
     filler_wave = qam_synth.frame(np.random.default_rng(11), filler=True)
 
     pad = np.zeros(qam_synth.RATE // 10, np.complex64)
@@ -104,7 +106,11 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
             pad,
             damaged_wave,
             pad,
-            near_miss_qam,
+            qam16_wave,
+            pad,
+            qam64_wave,
+            pad,
+            damaged_qam,
             pad,
             filler_wave,
             pad,
@@ -112,13 +118,24 @@ def test_qam_10000_frame_hex_positive_damaged_near_miss_and_noise():
     ).astype(np.complex64)
 
     rows = list(listen_fields.packets(iq, qam_synth.RATE, "qam-10000"))
-    assert [check for _, check, _ in rows] == ["BCH(127,71)", "BCH(127,71)", None, None, None]
+    assert [check for _, check, _ in rows] == [
+        "BCH(127,71)",
+        "BCH(127,71)",
+        None,
+        "CRC-16/X-25",
+        "CRC-16/X-25",
+        None,
+        None,
+    ]
     for _, _, row in rows[:2]:
         assert row.get("frame_hex") == expected_wire.hex(), (
             "checked QAM frame bytes are missing or changed"
         )
         assert row["data_bytes"] == 40
-    for _, _, row in rows[2:]:
+    for row in (rows[3][2], rows[4][2]):
+        assert row.get("frame_hex") == expected_body.hex(), "uncoded CRC frame bytes changed"
+        assert row["data_bytes"] == 40
+    for _, _, row in (rows[2], rows[5], rows[6]):
         assert "frame_hex" not in row
 
     assert not list(listen_fields.packets(_noise(qam_synth.RATE, 0.5), qam_synth.RATE, "qam-10000"))
@@ -257,6 +274,23 @@ def test_knx_rf_clear_and_data_secure_frame_hex():
     assert not list(listen_meters.read(np.pad(srd_synth.knx(bad=True), 6000), 524288, "knx-rf"))
     assert listen_knx.link(secure_data[:-1]) is None
     assert not list(listen_meters.read(_noise(524288, 0.05), 524288, "knx-rf"))
+
+
+def test_sun_fsk_6lowpan_first_fragment_retains_frame_hex():
+    # RFC 4944 section 5.3 first fragment of a 306-byte IPv6 datagram: FRAG1
+    # dispatch 0xC1 with datagram_size 306 (0x132) starts c1 32.
+    mac = (
+        (0xA801).to_bytes(2, "little")
+        + b"\x37\x34\x12\x78\x56\xcd\xab\x34\x12"
+        + bytes.fromhex("c1 32 34 12")
+        + bytes(79)
+    )
+    assert len(mac) == 94
+    wave = srd_synth.zigbee_burst(np.random.default_rng(15), 35000, 0x904E, checked=True, mac=mac)
+    [(_, check, row)] = listen_meters.read(np.pad(wave, 8000), 800000, "zigbee-subghz")
+    assert check == "PSDU CRC-16/KERMIT"
+    assert {"nwk", "aps", "transport_key", "key_source"}.isdisjoint(row)
+    assert row["frame_hex"] == mac.hex()
 
 
 def test_sun_fsk_clear_and_secured_frame_hex():

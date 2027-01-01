@@ -46,6 +46,29 @@ MESHTASTIC_PRESETS = {
     (125_000, 12),
 }
 MESHCORE = (869_618_000, 62_500, 8, 0x12)  # channel, bandwidth, factor, sync word
+# Community regional presets from https://api.meshcore.nz/api/v1/config (Oct 2025).
+MESHCORE_PRESETS = (
+    (869618000, 62500, 8, 18),
+    (915800000, 250000, 10, 18),
+    (916575000, 62500, 7, 18),
+    (915075000, 125000, 9, 18),
+    (923125000, 62500, 8, 18),
+    (910525000, 62500, 7, 18),
+    (910525000, 125000, 11, 18),
+    (869525000, 250000, 11, 18),
+    (869432000, 62500, 7, 18),
+    (433650000, 250000, 11, 18),
+    (433650000, 62500, 8, 18),
+    (869618000, 62500, 7, 18),
+    (917375000, 62500, 7, 18),
+    (917375000, 250000, 11, 18),
+    (433375000, 62500, 9, 18),
+    (921000000, 62500, 7, 18),
+    (927875000, 62500, 7, 18),
+    (920250000, 62500, 8, 18),
+    (920250000, 250000, 11, 18),
+)
+MESHCORE_PRESET_SET = {(bw, sf) for _, bw, sf, _ in MESHCORE_PRESETS}
 LORAWAN_SYNC = 0x34
 LORAWAN_HZ = (
     *(868_100_000, 868_300_000, 868_500_000, 869_525_000),
@@ -257,9 +280,14 @@ def _preamble(chips: NDArray[np.complex64], bandwidth_hz: int, factor: int) -> _
 
 def _network(hz: int, bandwidth_hz: int, factor: int, syncs: set[int]) -> str | None:
     """The network that these settings belong to. Other people may use them too, so this proves nothing."""
-    channel, *settings, sync = MESHCORE
-    if abs(hz - channel) <= OFF_HZ and [bandwidth_hz, factor] == settings and syncs == {sync}:
-        return "meshcore"
+    for channel, bandwidth, spread, sync in MESHCORE_PRESETS:
+        if (
+            abs(hz - channel) <= OFF_HZ
+            and bandwidth_hz == bandwidth
+            and factor == spread
+            and syncs == {sync}
+        ):
+            return "meshcore"
     on_channel = any(abs(hz - channel) <= OFF_HZ for channel in LORAWAN_HZ)
     if on_channel and bandwidth_hz == 125_000 and factor >= 7 and syncs == {LORAWAN_SYNC}:
         return "lorawan"

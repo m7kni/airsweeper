@@ -808,7 +808,7 @@ length rule only.
     tone spacing and centre to reject shifted copies that wrap around the sampling band.
 *   The 7812.5 bit/s Manchester reader needs an alternating lead, a mark that breaks the pair rule and
     thirteen fixed bits. The end of the pairs gives the length, so the CRC-8 gets one trial. The
-    octets look like the changing code of a key: the private reader keeps their number only.
+    private reader keeps the checked frame and payload bytes; the sweep keeps their number only.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
@@ -886,9 +886,9 @@ The QAM packet reader finds a burst by the changes between its known training sy
 error does not hide it. It then fits the carrier and requires the sync word on its own, because most
 of the training is a steady carrier that other keyed signals share. A QPSK frame counts as decoded
 only if every codeword passes its BCH(127,71) check with at most four repairs, fewer than the nine
-that the code allows. 16QAM and 64QAM frames have no known check. At least three bursts without a
-passing frame give a measurement. The sweep drops frame bytes by default; the private reader keeps
-BCH-verified QPSK bytes in `frame_hex` without assigning them a meaning.
+that the code allows. Uncoded 16QAM and 64QAM frames count as decoded when CRC-16/X-25 passes. At
+least three bursts without a passing frame give a measurement. The sweep drops frame bytes by
+default; the private reader keeps verified bytes in `frame_hex` without assigning them a meaning.
 
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general
@@ -920,7 +920,7 @@ we measure whether the names are right.
 Words used throughout:
 
 *   **IQ samples**: the raw output of an SDR, pairs of numbers that describe the radio signal around a centre frequency.
-*   **Recording**: IQ samples from one radio, at one centre frequency, over one stretch of time (60 seconds or less).
+*   **Recording**: IQ samples from one radio, at one centre frequency, over one stretch of time (60 seconds or less when a pass records it).
 *   **Slice**: the part of the spectrum one recording covers, for example 8 MHz.
 *   **Candidate**: a patch of frequency and time in a recording where there is more energy than the noise.
 *   **Detector**: a plug-in that looks at a candidate, or at a whole slice, and reports evidence about what it is.
@@ -1440,6 +1440,17 @@ It warns if even the low final estimate plus that allowance exceeds the availabl
 When the reserve or the size limit is reached, recording pauses, and starts again when 5% more space
 is free. `airsweeper remove` deletes chosen recordings and keeps their results. Automatic deletion of the oldest samples
 exists only as an explicit setting.
+
+**Long visits.** A visit longer than 60 seconds becomes several recordings, so that each one fits the memory limits
+of the analysis and a crash costs at most the file in progress. The radio keeps running while the writer starts the next file, so no sample is
+lost between them. `airsweeper:follows` in the metadata names the recording that a file continues from the very next
+sample. A clock time cannot show this, because it is rounded to a millisecond.
+The recorder saves a file about two seconds after it is whole, once the clock can tell a late block from a lost one.
+It notes losses inside a long visit instead of recording that file again, because a second try would stop the radio.
+A visit in progress does not wait for the analysis to catch up. It ends early only when the disk is nearly full.
+The link is then missing from the next file. SDRplay runs in a service of its own and still restarts for each file, as does an
+RTL-SDR with antenna power on, which has to prove that the power is off again.
+`airsweeper join` writes linked recordings as one file for a reader that needs a whole message.
 
 **Continuing a pass.** `record` looks for an unfinished pass with the same name and settings, and adds one if there is
 none. The recorder omits the default `aviation = false` from the saved settings so older passes still match.
@@ -2179,7 +2190,7 @@ source = "Ofcom IR 2009"
 
 A recording is named `<UTC start as YYYYMMDDTHHMMSSmmmZ>_<centre in kHz>_<radio label>`. Its metadata has the standard
 SigMF fields plus `airsweeper:gain`, `airsweeper:scale` (stored = round(original × scale)), `airsweeper:scale_reason`,
-`airsweeper:dropped`, `airsweeper:gaps` (place in the file and samples missing there), `airsweeper:pass`, `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
+`airsweeper:dropped`, `airsweeper:gaps` (place in the file and samples missing there), `airsweeper:pass`, `airsweeper:follows` (the recording before it, when no sample is missing between them), `airsweeper:file` (the sample file's name), `airsweeper:synthetic` and
 `airsweeper:removed`. The archive is a series of zstd frames of one second each; `airsweeper:frames` lists their byte
 offsets. `spectra/<name>.npz` stores `version`, `numbers`, `mean_db`, `floor_db`, `max_db` and
 `waterfall`. The reader reconstructs frequencies and unpacks the waterfall at 1.5 steps per dB.

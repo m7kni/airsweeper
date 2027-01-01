@@ -47,7 +47,12 @@ def test_each_burst_has_its_own_time_and_length(rate):
     assert [row["duration_s"] for *_, row in rows] == pytest.approx(
         [length for _, length in sent], abs=0.0008
     )
-    assert [check for _, check, _ in rows] == ["BCH(127,71)", None, None, "BCH(127,71)"]
+    assert [check for _, check, _ in rows] == [
+        "BCH(127,71)",
+        "CRC-16/X-25",
+        None,
+        "BCH(127,71)",
+    ]
 
 
 def test_the_length_is_measured_and_not_taken_from_the_header():
@@ -68,7 +73,9 @@ def test_only_checked_bursts_keep_frame_bytes():
     measured = {"modulation", "symbol_rate", "duration_s", "offset_hz", "length", "crc_ok"}
     assert set(rows[0]) == measured | {"data_bytes", "frame_hex"} and rows[0]["data_bytes"] == 64
     assert len(bytes.fromhex(rows[0]["frame_hex"])) == 64
-    assert set(rows[1]) == measured | {"certainty"} and rows[1]["certainty"] == "measured"
+    assert set(rows[1]) == measured | {"data_bytes", "frame_hex"} and rows[1]["data_bytes"] == 64
+    assert len(bytes.fromhex(rows[1]["frame_hex"])) == 64
+    assert set(rows[2]) == measured | {"certainty"} and rows[2]["certainty"] == "measured"
 
 
 def test_packet_fields_keep_checked_qam():
@@ -76,13 +83,16 @@ def test_packet_fields_keep_checked_qam():
 
     iq, _ = _scene()
     rows = list(packet_fields(iq, RATE, MODE))
-    assert [check for _, check, _ in rows] == ["BCH(127,71)", None, None, "BCH(127,71)"], (
-        "listen_fields dropped checked QAM packets"
-    )
-    assert [row.get("data_bytes") for _, _, row in rows] == [64, None, None, 100]
+    assert [check for _, check, _ in rows] == [
+        "BCH(127,71)",
+        "CRC-16/X-25",
+        None,
+        "BCH(127,71)",
+    ], "listen_fields dropped checked QAM packets"
+    assert [row.get("data_bytes") for _, _, row in rows] == [64, 64, None, 100]
     assert [
         len(bytes.fromhex(row["frame_hex"])) if "frame_hex" in row else None for _, _, row in rows
-    ] == [64, None, None, 100]
+    ] == [64, 64, None, 100]
 
 
 def test_packet_fields_keep_other_measurement_readers_checked_rows(monkeypatch):
@@ -167,12 +177,15 @@ def test_listen_keeps_checked_and_measured_bursts_apart(tmp_path, rate):
     args += ["--out", str(tmp_path / "out"), "--database", str(store), "--save-data"]
     assert main(args) == 0
     checked, measured = _stored(store)
-    assert [row["decoded"]["data_bytes"] for row in checked] == [64, 100]
-    assert [row["decoded"]["certainty"] for row in measured] == ["measured"] * 2
+    assert [row["decoded"]["data_bytes"] for row in checked] == [64, 64, 100]
+    assert [row["decoded"]["certainty"] for row in measured] == ["measured"]
     assert all("frame_hex" not in row["decoded"] for row in measured)
     with closing(sqlite3.connect(store)) as db:
-        raw = db.execute("SELECT raw FROM messages WHERE passed=1 ORDER BY utc").fetchall()
-    assert [frame.hex() for (frame,) in raw] == [row["decoded"]["frame_hex"] for row in checked]
+        raw = db.execute(
+            "SELECT raw, check_kind FROM messages WHERE passed=1 ORDER BY utc"
+        ).fetchall()
+    assert [frame.hex() for frame, _ in raw] == [row["decoded"]["frame_hex"] for row in checked]
+    assert [check for _, check in raw] == ["BCH(127,71)", "CRC-16/X-25", "BCH(127,71)"]
 
 
 def test_harvest_gives_every_row_the_length_of_its_burst(tmp_path):
@@ -182,11 +195,11 @@ def test_harvest_gives_every_row_the_length_of_its_burst(tmp_path):
     args = ["harvest", "--data", str(tmp_path), "--jobs", "1", "--retain", "--channel", channel]
     assert main([*args, str(tmp_path / "recordings")]) == 0
     checked, measured = _stored(tmp_path / "harvest.db")
-    assert len(checked) == len(measured) == 2
+    assert len(checked) == 3 and len(measured) == 1
     # Without a length of its own a row would last until the end of the cut.
-    assert [row["duration_s"] for row in (checked[0], *measured, checked[1])] == pytest.approx(
-        [length for _, length in sent], abs=0.0008
-    )
+    assert [
+        row["duration_s"] for row in (checked[0], checked[1], *measured, checked[2])
+    ] == pytest.approx([length for _, length in sent], abs=0.0008)
 
 
 def test_an_edit_of_the_reader_leaves_other_readers_alone(monkeypatch):
@@ -223,11 +236,15 @@ def test_outer_check_controls_extra_repairs(errors, damaged, passed):
 
 
 @pytest.mark.parametrize("qam", [16, 64])
-def test_uncoded_crc_is_measured_without_trying_bit_flips(qam):
+def test_uncoded_crc_keeps_the_verified_frame(qam):
     iq, _ = _scene([(0.1, {"qam": qam}), (0.3, {"qam": qam, "errors": 1})], 0.5)
     rows = list(read(iq, RATE, MODE))
     assert [row["crc_ok"] for _, _, row in rows] == [True, False]
-    assert all(check is None and row["certainty"] == "measured" for _, check, row in rows)
+    assert rows[0][1] == "CRC-16/X-25"
+    assert len(bytes.fromhex(rows[0][2]["frame_hex"])) == 64
+    assert rows[0][2]["data_bytes"] == 64
+    assert rows[1][1] is None and rows[1][2]["certainty"] == "measured"
+    assert "frame_hex" not in rows[1][2]
 
 
 def test_filler_has_no_byte_count_or_check():
@@ -256,4 +273,5 @@ def test_uncoded_frame_between_carrier_search_steps():
     iq = resample(np.pad(wave, 4000), RATE, 32_000)
     shifted = iq * np.exp(2j * np.pi * 300 * np.arange(iq.size) / 32_000)
     ((_, check, row),) = read(shifted, 32_000, MODE)
-    assert check is None and row["crc_ok"] and row["length"] == 47
+    assert check == "CRC-16/X-25" and row["crc_ok"] and row["length"] == 47
+    assert len(bytes.fromhex(row["frame_hex"])) == 47

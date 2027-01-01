@@ -101,7 +101,10 @@ class Cc50:
     scope: Literal["channel"] = "channel"
     needs = ()
     # At most one candidate per symbol in 32 ranges shorter than 45 ms.
-    facts: Mapping[str, Fact] = {"frames": Fact(unit="frames", low=1, high=32 * 2250)}
+    facts: Mapping[str, Fact] = {
+        "frames": Fact(unit="frames", low=1, high=32 * 2250),
+        "sync_word": Fact("", 0, 0xFFFF),
+    }
 
     def wants(self, candidate: Candidate) -> bool:
         return (
@@ -113,19 +116,26 @@ class Cc50:
         if fs < MIN_RATE_HZ:
             return
         checked = tried = 0
+        sync_word = None
         for piece in subject.pieces:
             x = subject.iq[piece]
             if len(x) < MIN_SECONDS * fs:
                 continue
             for a, b in _ranges(x, fs):
                 tried += 1
-                checked += sum(1 for _ in _packets(x[a:b], fs, offset_tolerant=True))
+                for frame in _packets(x[a:b], fs, offset_tolerant=True):
+                    checked += 1
+                    if sync_word is None:
+                        sync_word = frame.sync_word
                 if tried >= 32:
                     break
             if tried >= 32:
                 break
         if checked:
-            yield Evidence("cc-50000", Certainty.DECODED, 0.95, {"frames": checked})
+            facts = {"frames": checked}
+            if sync_word is not None:
+                facts["sync_word"] = sync_word
+            yield Evidence("cc-50000", Certainty.DECODED, 0.95, facts)
 
 
 DETECTORS = (Cc50(),)

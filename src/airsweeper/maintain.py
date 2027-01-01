@@ -283,6 +283,7 @@ def cut(
             full_scale=1.0,
             rf_chain=None,
             global_index=None,
+            follows="",
             # with a loss whose place is not known, nobody can say whether this part is whole
             dropped=sum(gaps.values()) if placed else None,
             gaps=tuple(sorted(gaps.items())),

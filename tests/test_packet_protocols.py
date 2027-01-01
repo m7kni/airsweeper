@@ -189,6 +189,12 @@ def test_reject_ambiguous_or_unreachable_packet_modes():
         registration((PacketProtocol("example", "one", narrow=False, device_rate=0),))
 
 
+@pytest.mark.parametrize("mode", ["ffsk-3b28", "lj1200", "slowlink"])
+def test_packet_view_enabled_for_clear_short_range_readers(mode):
+    assert mode in registration().packet_types
+    assert mode in packets._TYPES
+
+
 def test_clear_broadcast_registration(capsys):
     from airsweeper.harvest import readers
 

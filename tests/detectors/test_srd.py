@@ -352,6 +352,10 @@ def test_checked_packet(name: str, mode: str, size: int) -> None:
     if name == "mbus-n-b":
         assert hit.facts["good_blocks"] == hit.facts["blocks"] == 1
         allowed.update(("blocks", "good_blocks"))
+    if name == "cc-76800":
+        allowed.add("sync_word")
+        sync_word = hit.facts["sync_word"]
+        assert isinstance(sync_word, int) and 0 <= sync_word <= 0xFFFF
     assert set(hit.facts) <= allowed
 
 

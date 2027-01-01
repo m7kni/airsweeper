@@ -19,7 +19,9 @@ def test_named() -> None:
     observed = assert_named("cc-50000", Certainty.DECODED, detectors=["cc50"])
     hit = evidence(observed, "cc-50000")
     assert hit and hit.certainty == Certainty.DECODED and not hit.content
-    assert list(hit.facts) == ["frames"]
+    assert set(hit.facts) == {"frames", "sync_word"}
+    sync_word = hit.facts["sync_word"]
+    assert isinstance(sync_word, int) and 0 <= sync_word <= 0xFFFF
 
 
 def count(x: IQ, fs: int) -> int:
