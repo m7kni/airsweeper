@@ -635,10 +635,10 @@ def _decode_eddystone(row: dict, data: bytes) -> bool | None:
             return False
         return True
     if frame_type == 0x30:
-        if len(data) < 9:
+        if len(data) < 10:
             return None
         row["eddystone_type"] = "eid"
-        row["eid"] = data[1:9].hex()
+        row["eid"] = data[2:10].hex()
         return False
     return None
 
@@ -686,7 +686,7 @@ def _decode_ruuvi(row: dict, body: bytes) -> bool | None:
         sequence = int.from_bytes(payload[16:18], "big")
         row["measurement_sequence_number"] = sequence
         row["packet_id"] = sequence
-        mac = _mac_hex(payload[18:24], reverse=True)
+        mac = _mac_hex(payload[18:24])
         row["mac"] = mac
         _add_party(row, mac)
         return False
@@ -929,6 +929,7 @@ def _advertisement(pdu, kind, raw, channel) -> dict | None:
     complete_name: str | None = None
     elements: list[tuple[int, bytes]] = []
     withhold = False
+    clear = False
     while pos < len(data):
         length = data[pos]
         end = pos + 1 + length
@@ -986,6 +987,8 @@ def _advertisement(pdu, kind, raw, channel) -> dict | None:
                 encrypted = None
             if encrypted:
                 withhold = True
+            elif encrypted is False:
+                clear = True
         elif element_type == 0xFF and len(body) >= 2:
             company = int.from_bytes(body[:2], "little")
             name = local_name or ""
@@ -1002,12 +1005,15 @@ def _advertisement(pdu, kind, raw, channel) -> dict | None:
                     encrypted = _decode_govee(row, body, company, name)
             if encrypted:
                 withhold = True
+            elif encrypted is False:
+                clear = True
     if uuids:
         row["service_uuids"] = list(dict.fromkeys(uuids))
     if local_name is not None:
         row["local_name"] = local_name
     if withhold:
-        row["encrypted"] = True
+        if not clear:
+            row["encrypted"] = True
     else:
         row["frame_hex"] = raw.hex()
     return row
