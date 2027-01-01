@@ -38,7 +38,9 @@ def _ax25(*, bad=True, pid=0xF0):
         if ones == 5:
             body.append(0)
             ones = 0
-    stream = np.concatenate((np.tile(hdlc.FLAG, 24), body, np.tile(hdlc.FLAG, 6)))
+    stream = np.concatenate(
+        (np.tile(hdlc.FLAG, 24), np.asarray(body, dtype="u1"), np.tile(hdlc.FLAG, 6))
+    )
     return np.pad(hdlc.bell202(np.random.default_rng(6), stream), 6000).astype("c8")
 
 
@@ -48,7 +50,7 @@ def sample(mode, monkeypatch):
         monkeypatch.setattr(
             listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=b"")
         )
-        return train(EURO), 250_000
+        return train(EURO).astype("c8"), 250_000
     if mode == "acars":
         return burst(position(), bad_crc=True), 48_000
     if mode == "ax25":
@@ -108,6 +110,33 @@ def test_packet_partials_need_retention(mode, tmp_path, monkeypatch):
         v.get("partial_decode", {}).get("reason") == row["partial_decode"]["reason"]
         for v in saved.messages
     )
+    if mode != "sensor-rtl433":
+        loose = decode_channel(cut, CENTRE, iq, mode, work=tmp_path, database=False)
+        assert all("partial_decode" not in item for item in loose.messages)
+    if mode == "ax25":
+        aprs = decode_channel(cut, CENTRE, iq, "aprs", work=tmp_path, aprs_reports=True)
+        assert not aprs.positions and all("partial_decode" not in item for item in aprs.messages)
+
+
+def test_flex_seam_retains_the_partial_once(tmp_path, monkeypatch):
+    from airsweeper.harvest.events import PageJoin
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    iq = _flex(0x78F3, damage=9)
+    rate = 48_000
+    meta, whole = capture(iq, rate)
+    history = PageJoin()
+    events = []
+    for start, stop in ((0, rate), (rate, iq.size)):
+        span = (Span(start / rate, stop / rate),)
+        cut = Channel(whole.candidate, rate, iq[start:stop], span, 0)
+        output, _ = packets(meta, cut, "packet-flex", True, history=history)
+        events.extend(output)
+    [partial] = [row for _, row in events if "partial_decode" in row]
+    assert partial["sample_offset"] == pytest.approx(0.28 * rate, abs=rate / 1600)
+    assert partial["decoded"]["text"] == "PH   0 TAIL"
+    assert [row["decoded"]["type"] for _, row in events if row["passed"]] == ["NUM", "TON"]
 
 
 def test_flex_fallback_tool_is_not_required():
@@ -117,6 +146,31 @@ def test_flex_fallback_tool_is_not_required():
     assert not programs("packet-flex"), "cluster requires the optional FLEX decoder"
     assert programs_for("packet-flex", include_optional=True) == ("multimon-ng",)
     assert programs_for("viewer-flex") == ("multimon-ng",)
+
+
+def test_flex_replay_tracks_the_optional_reader(tmp_path, monkeypatch):
+    from airsweeper.harvest.decode import build
+    from airsweeper.listen import _reader_revision
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "absent"))
+    tool = tmp_path / "multimon-ng"
+    try:
+        build.cache_clear()
+        native = build("packet-flex"), _reader_revision("flex")
+        pocsag = build("packet-pocsag"), _reader_revision("pocsag")
+        installed = []
+        for code in (1, 2):
+            tool.write_text(f"#!/bin/sh\nexit {code}\n")
+            tool.chmod(0o700)
+            build.cache_clear()
+            installed.append((build("packet-flex"), _reader_revision("flex")))
+            assert (build("packet-pocsag"), _reader_revision("pocsag")) == pocsag
+        assert len({native[0], *(item[0] for item in installed)}) == 3
+        assert len({native[1], *(item[1] for item in installed)}) == 3
+    finally:
+        build.cache_clear()
 
 
 def test_untrustworthy_candidates_do_not_create_a_partial(monkeypatch):

@@ -129,23 +129,30 @@ def test_every_reader_has_a_selection_rule():
     assert set().union(*readers.selection(True).values()) == decode.registry().keys()
 
 
+@pytest.mark.parametrize(
+    "kind,reader,tool,required",
+    [
+        ("flex", "packet-flex", "multimon-ng", False),
+        ("sensor-weather", "packet-sensor-rtl433", "rtl_433", True),
+    ],
+)
 def test_reader_preview_reports_tools_without_changing_the_plan(
-    scan, capsys, monkeypatch, tmp_path
+    scan, capsys, monkeypatch, tmp_path, kind, reader, tool, required
 ):
     with closing(Catalogue(scan.catalogue)) as db:
-        db.db.execute("UPDATE observation SET type='flex'")
-    args = ["cluster-plan", str(scan.catalogue), "--reader", "packet-flex"]
+        db.db.execute("UPDATE observation SET type=?", (kind,))
+    args = ["cluster-plan", str(scan.catalogue), "--reader", reader]
     monkeypatch.setenv("PATH", str(tmp_path))
     assert cli.main(args) == 0
     missing = capsys.readouterr()
-    assert "packet-flex" in missing.err and "multimon-ng (missing" in missing.err
-    program = tmp_path / "multimon-ng"
+    assert (f"{reader} needs {tool} (missing" in missing.err) is required
+    program = tmp_path / tool
     program.write_text("#!/bin/sh\nexit 1\n")
     program.chmod(0o700)
     assert cli.main(args) == 0
     available = capsys.readouterr()
     assert available.out == missing.out
-    assert "multimon-ng (installed" in available.err
+    assert (f"{reader} needs {tool} (installed" in available.err) is required
 
 
 def test_aero_preview_requires_an_explicit_1200_channel(scan, capsys, monkeypatch, tmp_path):

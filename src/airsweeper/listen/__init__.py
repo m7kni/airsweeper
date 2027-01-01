@@ -232,7 +232,11 @@ def _reader_revision(mode: str) -> int | str | None:
         from airsweeper.listen.dstar import VERSION
 
         return VERSION
-    if mode in ("aprs", "ax25", "il2p", "fx25"):
+    if mode == "flex":
+        from airsweeper.decoder_programs import optional_fingerprint
+
+        return f"{reader(mode).VERSION}+{optional_fingerprint('multimon-ng')}"
+    if mode in ("aprs", "ax25", "il2p", "fx25", "acars", "vdl2", "pocsag", "sensor-rtl433"):
         return reader("ax25" if mode == "aprs" else mode).VERSION
     if mode in _STANDALONE_PACKET_ADAPTERS:
         return reader("ax25").VERSION
@@ -574,7 +578,13 @@ def decode_channel(
             )
         else:
             reports, batch.checks = packets_with_checks(
-                iq, rate, mode, start=start_utc, hz=hz, work=work
+                iq,
+                rate,
+                mode,
+                start=start_utc,
+                hz=hz,
+                work=work,
+                partials=(mode == "sensor-rtl433"),
             )
         partials: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
@@ -727,7 +737,11 @@ def decode_channel(
 
             events = listen_squelch.read(iq, RATE)[0]
         else:
-            events = (packets if module else narrow)(iq, RATE, packet_mode)
+            events = (
+                packets(iq, RATE, packet_mode, partials=database and mode == packet_mode)
+                if module
+                else narrow(iq, RATE, packet_mode)
+            )
         copies: dict[tuple[int, str], int] = {}
         for delay, check, fields in events:
             metadata = {}
@@ -751,6 +765,17 @@ def decode_channel(
                     decoder_version=listen_mpt.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
+            if "partial_decode" in fields:
+                row = {
+                    **metadata,
+                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                    "frequency_hz": hz,
+                    "mode": mode,
+                }
+                if check is not None or fields.keys() & row.keys():
+                    raise ValueError("invalid partial packet")
+                batch.messages.append(partial_event({**row, **fields}))
+                continue
             if mode in ("pocsag", "flex"):
                 # The writer already keys packets by checked bytes. Pages have no
                 # frame_hex. Use immutable page fields and count only identical

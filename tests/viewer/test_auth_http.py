@@ -212,6 +212,7 @@ def test_extra_decoder_inventory_shares_nonblocking_private_report(
         assert flex == {
             "program": "multimon-ng",
             "readers": ["packet-flex", "viewer-flex"],
+            "optional_readers": ["packet-flex"],
             "source": "extra",
             "extra_state": "ready",
             "local_kit": False,

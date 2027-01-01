@@ -14,7 +14,7 @@ from airsweeper.detectors import aviation as air
 from airsweeper.detectors import hdlc
 
 NAME = "vdl2"
-VERSION = 6
+VERSION = 7
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 _SPS = 8
@@ -261,9 +261,9 @@ def _fields(raw):
     return result
 
 
-def read(iq, rate, mode=NAME):
+def read(iq, rate, mode=NAME, *, partials=False):
     """Yield seconds, check and private fields for each checked frame in one channel."""
-    yield from _events(iq, rate, mode, None)
+    yield from _events(iq, rate, mode, None, partials=partials)
 
 
 def read_counted(iq, rate, mode=NAME, **options):
@@ -273,7 +273,7 @@ def read_counted(iq, rate, mode=NAME, **options):
     return rows, (counts[0], counts[1])
 
 
-def _events(iq, rate, mode, counts):
+def _events(iq, rate, mode, counts, *, partials=False):
     if mode not in MODES or rate < 24000 or iq.ndim != 1:
         raise ValueError("expected one vdl2 channel at 24 kS/s or more")
     # One second of lookahead covers the sweep decoder's longest burst.
@@ -295,3 +295,13 @@ def _events(iq, rate, mode, counts):
                             fields, check + " and " + listen_acars.CHECK, NAME
                         )
                     yield delay, check, fields
+                    # Keep a failed inner BCS separate from the checked outer link.
+                    if (
+                        partials
+                        and fields["type"] == "ACARS"
+                        and "label" not in fields
+                        and raw.endswith(b"\x7f")
+                        and (partial := listen_acars.fields(raw[12:-1], partials=True))
+                        and "partial_decode" in partial
+                    ):
+                        yield delay, None, partial

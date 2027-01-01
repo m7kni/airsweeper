@@ -601,6 +601,8 @@ def _flex(pcm, clock_map):
                     "phase_corrected_bits": sum(errors),
                     "_phase_bad": bad,
                 }
+                if bad:
+                    header["phase_failed_words"] = bad
                 pages[speed].extend(_flex_pages(values, header))
     return pages, totals
 

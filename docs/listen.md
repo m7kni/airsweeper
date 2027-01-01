@@ -440,10 +440,11 @@ failure totals. The decoder name and version travel with each row.
 ## Save paging data
 
 For authorised recordings, use `--mode pocsag` or `--mode flex` with both
-`--save-data` and `--database calls/listen.db`. POCSAG is built in.
-For FLEX, install multimon-ng with the FLEX_NEXT demodulator. Tests used
-version 1.6.2. The reader saves private pages and recipient addresses in
-SQLite without printing decoder output.
+`--save-data` and `--database calls/listen.db`. Both readers are built in.
+FLEX reads clear single-part text, numeric pages and tone calls in all four
+FLEX modes without an external executable. An installed multimon-ng with
+FLEX_NEXT also keeps checked long-address and multipart pages. The reader
+saves private pages and recipient addresses in SQLite without printing them.
 
 A checked POCSAG address word or FLEX frame gives the time. When a page
 cannot be placed unambiguously, `time_basis=range` marks the start of the
@@ -457,8 +458,11 @@ kept separately from text.
 The POCSAG reader accepts a one-bit repair on an address or an idle word.
 It allows two-bit repairs only in message data. If the end is unclear, a batch
 fails, sync spacing changes or the recording stops mid-page, the reader keeps
-the checked recipient as `uncertain` and withholds the text. A sync word can
-have one or two wrong bits only one batch either side of an exact sync.
+only the checked recipient in a marked partial row. In FLEX, an unreadable
+word leaves blanks in its own page without discarding separate checked pages
+in the phase. The results are private and [not searchable as checked text or
+identities](designs/architecture.md#optional-private-search). A POCSAG sync word can have
+one or two wrong bits only one batch either side of an exact sync.
 
 Some transmitters fill spare slots with the same address word. The reader and
 detector treat three or more consecutive copies in one batch as idle unless

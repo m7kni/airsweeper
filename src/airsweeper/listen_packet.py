@@ -1,13 +1,17 @@
 """Private AX.25 frames from a single baseband channel, AX.25 v2.2 section 3."""
 
+from bisect import bisect_left
+from collections import defaultdict
+
 import numpy as np
 from scipy import signal
 
 from airsweeper.detectors import hdlc
 from airsweeper.listen_aprs import report
+from airsweeper.listen_metadata import partial_packet
 
 NAME = "ax25"
-VERSION = 4
+VERSION = 5
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 
@@ -178,21 +182,52 @@ def _candidates(iq, rate):
     yield from _hf(iq, rate)
 
 
-def read_counted(iq, rate, mode="ax25"):
+def _near_misses(hits, misses, rate):
+    checked = defaultdict(list)
+    for sample, speed, _ in sorted(hits):
+        checked[speed].append(sample)
+    last = {}
+    margin = rate * 0.004
+    for sample, speed in sorted(misses):
+        accepted = checked[speed]
+        i = bisect_left(accepted, sample - margin)
+        if (i < len(accepted) and accepted[i] <= sample + margin) or sample - last.get(
+            speed, -rate
+        ) < margin:
+            continue
+        last[speed] = sample
+        yield sample / rate, None, partial_packet({"type": "UI", "speed": speed}, "check_failed")
+
+
+def read_counted(iq, rate, mode="ax25", *, partials=False):
     """Return rows and FCS totals for complete frames with valid AX.25 addressing."""
     if mode not in COUNTED_MODES:
         raise ValueError("expected ax25")
     hits = []
     attempts = []
+    misses = []
     for sample, speed, data in _candidates(iq, rate):
         ok = hdlc.check_passes(data)
         attempts.append((sample, speed, ok))
         if ok:
             hits.append((sample, speed, data[:-2]))
+        # Require a complete UI frame with plain ASCII and no layer-3 protocol.
+        # Do not parse or keep any of the payload.
+        elif (
+            partials
+            and (packet := hdlc.parse_ax25(data[:-2]))
+            and packet.control & 0xEF == 3
+            and packet.pid == 0xF0
+            and packet.info
+            and all(32 <= byte < 127 or byte in b"\r\n\t" for byte in packet.info)
+        ):
+            misses.append((sample, speed))
     rows = [(delay, "AX.25 FCS and addresses", item) for delay, item in distinct(hits, rate)]
+    rows.extend(_near_misses(hits, misses, rate))
+    rows.sort(key=lambda row: row[0])
     return rows, check_totals(attempts, rate)
 
 
-def read(iq, rate, mode="ax25"):
-    rows, _ = read_counted(iq, rate, mode)
+def read(iq, rate, mode="ax25", *, partials=False):
+    rows, _ = read_counted(iq, rate, mode, partials=partials)
     yield from rows

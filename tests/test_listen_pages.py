@@ -380,7 +380,11 @@ def test_unchecked_page_not_recorded_as_a_checked_message(tmp_path):
             "select passed,text,fields from messages order by sample_offset"
         ).fetchall()
     assert [r[0] for r in rows] == [1, 1, 0]
-    assert not rows[2][1] and json.loads(rows[2][2])["decoded"]["certainty"] == "uncertain"
+    damaged = json.loads(rows[2][2])
+    assert rows[2][1] is None and damaged["decoded"]["text"] is None
+    assert (
+        damaged["certainty"] == "measured" and damaged["partial_decode"]["reason"] == "check_failed"
+    )
 
 
 @pytest.mark.parametrize("speed", [512, 1200, 2400, 0])
