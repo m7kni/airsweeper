@@ -8,9 +8,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from psycopg.errors import QueryCanceled
 
-from airsweeper.viewer import embedding, jobs, meaning
+from airsweeper.viewer import embedding, jobs, meaning, worker
 from airsweeper.viewer.api import coverage as coverage_api
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
@@ -83,7 +82,7 @@ def test_embedding_health_after_transcript_replacement(world, browser):
         catch_up(world)
 
 
-def test_archive_embedding_health_after_transcript_replacement(world, browser, monkeypatch):
+def test_archive_embedding_health_after_transcript_replacement(world, browser, monkeypatch, capsys):
     client, received = browser
     pg = world.pg
     original = data.Recording("archive-repeated-message", "EX-Receiver-2", NOON, data.PAGER)
@@ -105,14 +104,62 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
         assert reply.is_success, reply.json()
         return reply.json()["replica"]
 
+    def scheduled():
+        return next(
+            (
+                (interval, tick)
+                for interval, tick in jobs.TICKS
+                if tick.__module__ == "airsweeper.viewer.refresh.embedding_health"
+            ),
+            None,
+        )
+
     async def count_archive(db):
-        for interval, tick in jobs.TICKS:
-            if tick.__module__ == "airsweeper.viewer.refresh.embedding_health":
-                assert interval == 300
-                await tick(db)
-                break
-        else:
+        job = scheduled()
+        if job is None:
             await coverage._embeddings(db)  # the old viewer updates only stored vector totals
+        else:
+            interval, tick = job
+            assert interval == 300
+            await tick(db)
+
+    async def retry_archive(db):
+        # Keep the actual worker timer and DB transaction. Gate its sleep so the
+        # next scheduled attempt runs immediately after we check the old result.
+        job = scheduled()
+        assert job is not None
+        interval, tick = job
+        lanes = worker._Lanes(world.settings)
+        paused, retry = asyncio.Event(), asyncio.Event()
+
+        async def between_runs(seconds):
+            assert seconds == 300
+            if paused.is_set():
+                lanes.stop.set()
+            else:
+                paused.set()
+                await retry.wait()
+
+        activity = None
+        try:
+            with monkeypatch.context() as short:
+                short.setattr(lanes, "rest", between_runs)
+                with pg.transaction():
+                    pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
+                    with monkeypatch.context() as timeout:
+                        timeout.setattr(
+                            "airsweeper.viewer.refresh.embedding_health._COUNT_SECONDS", 0.5
+                        )
+                        activity = asyncio.create_task(lanes._repeat(db, interval, tick))
+                        await asyncio.wait_for(paused.wait(), 8)
+                assert "a regular check had an error (QueryCanceled)" in capsys.readouterr().err
+                assert replica() == before  # a timeout does not publish or move the timestamp
+                retry.set()
+                await asyncio.wait_for(activity, 8)
+        finally:
+            if activity is not None and not activity.done():
+                activity.cancel()
+                await asyncio.gather(activity, return_exceptions=True)
 
     try:
         pg.execute(
@@ -142,13 +189,7 @@ def test_archive_embedding_health_after_transcript_replacement(world, browser, m
             ("The invented archive reading has changed", key),
         )
         assert replica() == before  # writes and requests do not recount
-        with monkeypatch.context() as short, pg.transaction():
-            short.setattr("airsweeper.viewer.refresh.embedding_health._COUNT_SECONDS", 0.1)
-            pg.execute("LOCK radio.document IN ACCESS EXCLUSIVE MODE")
-            with pytest.raises(QueryCanceled):
-                on(world, count_archive)
-        assert replica() == before  # a timeout does not publish or move the timestamp
-        on(world, count_archive)
+        on(world, retry_archive)
         after = replica()
         assert after["health_as_of"] > before["health_as_of"]
         assert (after["matched"], after["orphaned"], after["incompatible"]) == (1, 11052, 0)
