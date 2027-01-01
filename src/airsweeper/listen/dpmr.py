@@ -148,11 +148,16 @@ class _SlowData:
         "user-3",
         "user-4",
     )
+    GAP_S = 0.5
 
     def __init__(self):
         self.format: str | None = None
         self.expected = 0
         self.parts = bytearray()
+        self.ids: dict[str, int] = {}
+        self.last_time: float | None = None
+        self.ready: dict = {}
+        self.previous_returned = False
 
     def _decode(self) -> dict:
         data = bytes(self.parts)
@@ -176,7 +181,46 @@ class _SlowData:
                 break
         return out
 
-    def feed(self, fields: dict) -> dict:
+    def flush(self) -> dict:
+        """Decode bytes received so far and clear the current fragment."""
+        if not self.parts or self.format is None:
+            self.parts.clear()
+            return {}
+        out = self._decode()
+        self.parts.clear()
+        return out
+
+    def reset_scope(self) -> dict:
+        """End the current call: flush its fragment and forget its identity."""
+        flushed = self.flush()
+        self.ids.clear()
+        self.last_time = None
+        return flushed
+
+    def _scope(self, fields: dict, when: float | None = None) -> dict:
+        """Flush the old fragment when the call identity or time changes."""
+        roles = [role for role in ("source", "destination") if fields.get(role) is not None]
+        changed = (
+            when is not None and self.last_time is not None and when - self.last_time > self.GAP_S
+        )
+        for role in roles:
+            if self.ids.get(role) not in (None, fields[role]):
+                changed = True
+        flushed = {}
+        if changed:
+            flushed = self.flush()
+            self.ids.clear()
+        for role in roles:
+            self.ids[role] = fields[role]
+        if when is not None:
+            self.last_time = when
+        return flushed
+
+    def take_ready(self) -> dict:
+        ready, self.ready = self.ready, {}
+        return ready
+
+    def _feed_current(self, fields: dict) -> dict:
         mode, value = fields["communications_mode"], fields["slow_data"]
         if mode in (2, 3, 5) and value >> 11 == 3:
             code = value >> 7 & 15
@@ -190,13 +234,24 @@ class _SlowData:
             for shift in (9, 0):
                 self.parts.append(value >> shift & 255)
                 if len(self.parts) >= self.expected:
-                    return self._decode()
+                    out = self._decode()
+                    self.parts.clear()
+                    self.expected = 0
+                    return out
         return {}
 
+    def feed(self, fields: dict, when: float | None = None) -> dict:
+        previous = self._scope(fields, when)
+        result = self._feed_current(fields)
+        self.previous_returned = bool(previous)
+        if previous:
+            if result:
+                self.ready.update(result)
+            return previous
+        return result
 
-def _payload(
-    bank: radio.Bank, symbols: radio.Symbols, slow: _SlowData
-) -> Iterator[tuple[float, dict]]:
+
+def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
         if not bank.on_channel(hit, 1500):
@@ -217,13 +272,38 @@ def _payload(
             fields["parties"] = [{"scheme": "dpmr-radio", "role": role, "value": str(value)}]
             _slow(fields)
         for offset, fields in ((12, first), (204, second)):
-            fields.update(slow.feed(fields))
             yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 
 def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(radio.NARROW)
-    slow = _SlowData()
-    yield from sorted(
-        (*_payload(bank, symbols, slow), *_boundaries(bank, symbols)), key=lambda row: row[0]
+    events = sorted(
+        (*_payload(bank, symbols), *_boundaries(bank, symbols)),
+        key=lambda row: row[0],
     )
+    slow = _SlowData()
+    rows: list[tuple[float, dict]] = []
+    last_payload: dict | None = None
+    for when, fields in events:
+        if fields["type"] in ("header", "end"):
+            flushed = slow.reset_scope()
+            if flushed and last_payload is not None:
+                last_payload.update(flushed)
+            rows.append((when, fields))
+            continue
+        result = slow.feed(fields, when)
+        if slow.previous_returned:
+            slow.previous_returned = False
+            if result and last_payload is not None:
+                last_payload.update(result)
+            current = slow.take_ready()
+            if current:
+                fields.update(current)
+        elif result:
+            fields.update(result)
+        rows.append((when, fields))
+        last_payload = fields
+    flushed = slow.flush()
+    if flushed and last_payload is not None:
+        last_payload.update(flushed)
+    yield from rows

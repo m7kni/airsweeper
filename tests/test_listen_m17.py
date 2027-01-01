@@ -147,3 +147,52 @@ def test_m17_ax25_aprs_packet_mode_persists(tmp_path):
         assert readings["temperature"] == 20
         ((latitude, longitude),) = db.execute("select latitude,longitude from positions").fetchall()
         assert (latitude, longitude) == pytest.approx((1 + 2.5 / 60, 2 + 3.25 / 60))
+
+
+def test_m17_ax25_preserves_outer_and_inner_parties(tmp_path):
+    from airsweeper.synth import hdlc as synth_hdlc
+
+    frame = (
+        synth_hdlc.address("DEST", command=True)
+        + synth_hdlc.address("INNER", ssid=7)
+        + synth_hdlc.address("RELAY", last=True)
+        + bytes([3, 240])
+        + b"hello"
+    )
+    iq = _m17_ax25_iq(b"\x01" + frame + synth_hdlc.fcs(frame))
+    write_scene(tmp_path / "recordings", "demo", iq, 440000000, 48000)
+    path = tmp_path / "out" / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "440",
+                "--mode",
+                "m17-data",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(path.parent),
+                "--database",
+                str(path),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute(
+            "select fields from messages where protocol='m17' and passed=1 "
+            "and json_extract(fields,'$.decoded.type')='packet'"
+        ).fetchall()
+    (fields,) = rows
+    stored = json.loads(fields[0])
+    for parties in (stored.get("parties", []), stored["decoded"]["parties"]):
+        labels = {(item["role"], item["value"]) for item in parties}
+        assert {
+            ("destination", "TEST2"),
+            ("source", "TEST1"),
+            ("receiver", "DEST"),
+            ("relay", "RELAY"),
+            ("sender", "INNER-7"),
+        } <= labels

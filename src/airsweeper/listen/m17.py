@@ -260,7 +260,17 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                 and not fields["encryption_type"]
                 and (packet := _packet(symbols, hit))
             ):
-                yield sample + 1920, {**packet, "parties": fields["parties"], "can": fields["can"]}
+                parties = list(fields["parties"])
+                seen = {
+                    (party.get("scheme"), party.get("role"), party.get("value"))
+                    for party in parties
+                }
+                for party in packet.get("parties", []):
+                    key = (party.get("scheme"), party.get("role"), party.get("value"))
+                    if key not in seen:
+                        parties.append(party)
+                        seen.add(key)
+                yield sample + 1920, {**packet, "parties": parties, "can": fields["can"]}
 
 
 def read(iq: IQ, cut: Cut, hz: int) -> Batch:

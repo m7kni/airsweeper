@@ -12,8 +12,9 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 
 # Baud, RAN and polarity identify the candidate; each value keeps the sample
-# index within the cut, carrier offset in Hz and checked Channel Access Information.
-type SiteHistory = dict[tuple[int, int, bool], tuple[int, float, int]]
+# index within the cut, carrier offset in Hz, checked Channel Access Information
+# and the in-progress station-ID fragments.
+type SiteHistory = dict[tuple[int, int, bool], tuple[int, float, int, dict]]
 # A checked site advertisement stays authoritative until a new one arrives or the carrier moves.
 SITE_INFO_TTL_S = 30
 
@@ -414,7 +415,6 @@ def frames(
 ) -> Iterator[tuple[float, dict]]:
     """Read checked frames; only owned CACs can advance replay's site history."""
     access: SiteHistory = {} if site_history is None else site_history
-    station_parts: list[str] = []
     for wave in (radio.NARROW, radio.NXDN_WIDE):
         symbols = bank.symbols(wave)
         candidates = []
@@ -467,23 +467,47 @@ def frames(
                 # from the channel's original centre, not the residuals.
                 centre = bank.centre + hit.centre
                 key = wave.baud, word[0] & 63, hit.inner > 0
-                last, carrier, ca = access.get(key, (sample, centre, 0))
+                entry = access.get(key)
+                if entry is None:
+                    last, carrier, ca = sample, centre, 0
+                    state: dict = {"parts": [], "started": False, "carrier": centre}
+                else:
+                    last, carrier, ca = entry[:3]
+                    if len(entry) > 3 and isinstance(entry[3], dict):
+                        state = entry[3]
+                    else:
+                        state = {"parts": [], "started": False, "carrier": centre}
+                    if abs(float(state.get("carrier", centre)) - centre) > 600:
+                        state["parts"] = []
+                        state["started"] = False
+                    state["carrier"] = centre
                 stale = sample - last > SITE_INFO_TTL_S * bank.rate or abs(carrier - centre) > 600
                 if fields := _cac(word, channel_access=ca):
                     if fields["type"] == "SITE_INFO":
-                        access[key] = sample, centre, fields["channel_access"]
-                        station_parts = []
+                        state = {
+                            "parts": [],
+                            "started": False,
+                            "carrier": centre,
+                        }
+                        access[key] = sample, centre, fields["channel_access"], state
                     elif fields["type"] == "DST_ID_INFO":
                         flags = fields.pop("segment")
+                        parts: list[str] = state.setdefault("parts", [])
+                        started = bool(state.get("started", False))
+                        part = fields.get("station_part")
                         if flags & 2:
-                            station_parts = []
-                        if part := fields.get("station_part"):
-                            station_parts.append(part)
-                            if flags & 1:
-                                fields["station_id"] = "".join(station_parts)
-                                station_parts = []
-                            else:
-                                fields["station_id"] = part
+                            parts = []
+                            started = bool(part)
+                        if part and started:
+                            parts.append(part)
+                        if flags & 1:
+                            if started and parts:
+                                fields["station_id"] = "".join(parts)
+                            parts = []
+                            started = False
+                        state["parts"] = parts
+                        state["started"] = started
+                        access[key] = last, carrier, ca, state
                     # A stale advertisement does not authorise interpreting a
                     # new assignment.
                     if ca >> 23 and stale and "grant" in fields:

@@ -191,6 +191,25 @@ def _nxdn_window_iq():
     return iq
 
 
+def test_nxdn_station_id_carries_across_replay_windows(tmp_path):
+    iq = np.zeros(9 * 48_000, np.complex64)
+    for second, message in (
+        (3.5, bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-"),
+        (3.7, bytes([0x17, len(b"X-")]) + b"X-"),
+        (4.3, bytes([0x17, 0x40 | len(b"1")]) + b"1"),
+        (6.0, bytes([0x17, 0x40 | len(b"Z")]) + b"Z"),
+    ):
+        first = round(second * 48_000)
+        burst = narrow_voice.cac([message], 2400)
+        iq[first : first + burst.size] = burst
+    rows = decode_channel(_cut(tmp_path), 440_000_000, iq, "nxdn-data", work=tmp_path).messages
+    stations = [row["decoded"] for row in rows if row["decoded"].get("type") == "DST_ID_INFO"]
+    complete = [row["station_id"] for row in stations if "station_id" in row]
+    assert complete == ["DEMO-X-1"]
+    assert stations[-1]["station_part"] == "Z"
+    assert "station_id" not in stations[-1]
+
+
 def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
     iq = _nxdn_window_iq()
 
@@ -822,12 +841,12 @@ def test_control_wires_edacs_extended_and_smartnet_channel_map(tmp_path):
     assert (grants[0]["source"], grants[0]["talkgroup"], grants[0]["channel"]) == (23, 64, 456)
 
 
-def _dpmr_slow_frames(frames):
+def _dpmr_slow_frames(frames, *, base=0):
     parts = []
     for fn, (mode, data) in enumerate(frames):
         info = np.r_[
-            tx.bits_of(fn, 2),
-            tx.bits_of(10 + fn, 12),
+            tx.bits_of(fn % 4, 2),
+            tx.bits_of(base + 10 + fn % 4, 12),
             tx.bits_of(mode, 3),
             tx.bits_of(0, 6),
             tx.bits_of(data, 18),
@@ -840,6 +859,55 @@ def _dpmr_slow_frames(frames):
             ]
         )
     return narrow_voice._iq(np.concatenate(parts), 2400)
+
+
+def test_dpmr_slow_data_resets_at_call_identity_and_boundary():
+    from airsweeper.listen.dpmr import _SlowData
+
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 6
+    first_call = _dpmr_slow_frames(
+        [
+            (2, descriptor),
+            (2, descriptor),
+            (1, (ord("A") << 9) | ord("B")),
+            (1, 0),
+        ]
+    )
+    second_call = _dpmr_slow_frames(
+        [
+            (1, (ord("C") << 9) | ord("D")),
+            (1, 0),
+        ],
+        base=10,
+    )
+    for gap in (np.zeros(0, np.complex64), _dpmr_boundaries_iq()):
+        rows = [
+            row for _, row in dpmr.frames(receive(np.concatenate([first_call, gap, second_call])))
+        ]
+        texts = [row["text"] for row in rows if row.get("text")]
+        assert texts == ["AB", "CD"]
+        assert "ABCD" not in texts
+
+    slow = _SlowData()
+    assert not slow.feed({"communications_mode": 2, "slow_data": descriptor, "destination": 11})
+    assert not slow.feed(
+        {
+            "communications_mode": 1,
+            "slow_data": (ord("A") << 9) | ord("B"),
+            "destination": 11,
+        }
+    )
+    assert (
+        slow.feed(
+            {
+                "communications_mode": 1,
+                "slow_data": (ord("C") << 9) | ord("D"),
+                "destination": 22,
+            }
+        )["text"]
+        == "AB"
+    )
+    assert slow.flush()["text"] == "CD"
 
 
 def test_dpmr_slow_data_text_status_and_gps(tmp_path):
