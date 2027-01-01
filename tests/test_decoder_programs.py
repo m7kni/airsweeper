@@ -1,5 +1,6 @@
 """Exercise the shipped CLI with an isolated search path and invented executables."""
 
+import hashlib
 import json
 import os
 import platform
@@ -42,6 +43,76 @@ def _inventory(output):
     report = json.loads(output)
     assert report["architecture"] == platform.machine()
     return {row["program"]: row for row in report["programs"]}
+
+
+def test_inventory_includes_bundled_helpers(tmp_path):
+    helpers = {"ffmpeg-video", "tetrapol_dump"}
+    for name in helpers:
+        _tool(tmp_path, name, "exit 1")
+    rows = _inventory(_command(tmp_path, "--json"))
+    assert helpers <= rows.keys(), "missing bundled helpers"
+    for name in helpers:
+        assert rows[name]["availability"] == "present"
+        assert rows[name]["readers"] == []
+
+
+def test_inventory_attributes_only_selected_image_payload(tmp_path, monkeypatch):
+    from airsweeper import decoder_programs
+
+    bundle = tmp_path / "bundle"
+    launchers = bundle / "bin"
+    launchers.mkdir(parents=True)
+    payload = bundle / "root/tools/bin/atest"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(b"invented")
+    launcher = _tool(launchers, "atest", 'exec /opt/decoders/run tools/bin/atest "$@"\n')
+    digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+    record = {
+        "result": "candidate",
+        "path": "tools/bin/atest",
+        "version": "Example 1.0",
+        "sha256_arm64": digest,
+        "sha256_amd64": digest,
+    }
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"format": 1, "layout": str(bundle), "programs": {"atest": record}})
+    )
+    monkeypatch.setattr(decoder_programs, "_MANIFEST", manifest, raising=False)
+    monkeypatch.setattr(decoder_programs, "_BUNDLE", bundle, raising=False)
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(extras))
+    monkeypatch.setenv("PATH", str(launchers))
+
+    def row():
+        return next(r for r in decoder_programs.inventory()["programs"] if r["program"] == "atest")
+
+    assert row()["version"] == "Example 1.0"
+    payload.write_bytes(b"other")
+    assert row()["version"] is None
+    payload.write_bytes(b"invented")
+    external = _tool(tmp_path, "atest", "exit 1")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), str(launchers))))
+    assert row()["version"] is None
+    monkeypatch.setenv("PATH", str(launchers))
+    launcher.unlink()
+    launcher.symlink_to(external)
+    assert row()["version"] is None
+    _tool(extras, "atest", "exit 1")
+    monkeypatch.setenv("AIRSWEEPER_PREFER_ATEST", "1")
+    assert row()["source"] == "extra" and row()["version"] is None
+
+
+def test_mounted_programs_on_path_stay_passive(tmp_path):
+    extras = tmp_path / "extras"
+    extras.mkdir()
+    marker = tmp_path / "ran"
+    for name in ("python3", "ffmpeg", "rtl_433"):
+        _tool(extras, name, f"echo unexpected > '{marker}'")
+    rows = _inventory(_command(tmp_path, "--json", PATH=str(extras)))
+    assert rows["js8py"]["availability"] == "missing"
+    assert not marker.exists()
 
 
 def test_reports_missing_programs_without_failing(tmp_path):
@@ -189,6 +260,99 @@ def test_elf_library_check_without_running_the_binary(tmp_path):
     exe.write_bytes(image.replace(b"libc.so.6", b"none.so.6"))
     row = _inventory(_command(tmp_path, "list", "--json"))["ardopcf"]
     assert row["extra_state"] == "missing_library" and row["source"] == "missing"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux ELF run paths")
+def test_private_library_runpath(tmp_path, monkeypatch):
+    import numpy as np
+
+    from airsweeper import decoder_programs, listen_sensors
+
+    prefix = tmp_path / "extras" / "rtl_433"
+    lib = prefix / "lib"
+    lib.mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    exe = prefix / "bin" / "rtl_433"
+    audio = lib / "libinvented_audio.so"
+    codec = lib / "libinvented_codec.so"
+
+    def build(target, source, *args):
+        subprocess.run(
+            ["cc", "-x", "c", "-", "-o", target, f"-L{lib}", *args],
+            input=source,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+
+    build(codec, 'char *model(void) { return "BMW-GEN5"; }', "-shared", "-fPIC")
+    wrapper = r"""
+        #include <stdio.h>
+        extern char *model(void);
+        __attribute__((constructor)) static void loaded(void) {
+            FILE *file = fopen(MARKER, "w");
+            if (file) fclose(file);
+        }
+        char *read_model(void) { return model(); }
+    """
+    marker = tmp_path / "loaded"
+    shared = ("-shared", "-fPIC", "-linvented_codec", f"-DMARKER={json.dumps(str(marker))}")
+    build(audio, wrapper, *shared)
+    main = r"""
+        #include <stdio.h>
+        extern char *read_model(void);
+        int main(void) {
+            printf("{\"model\":\"%s\",\"mic\":\"CRC\"}\n", read_model());
+            return 0;
+        }
+    """
+    link = ("-linvented_audio", f"-Wl,-rpath-link,{lib}", "-Wl,-rpath,$ORIGIN/../lib")
+    build(exe, main, *link, "-Wl,--enable-new-dtags")
+    _tool(tmp_path, "rtl_433", 'echo \'{"model":"Toyota","mic":"CRC"}\'')
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(prefix.parent))
+
+    def check(state, source, model):
+        marker.unlink(missing_ok=True)
+        output = _command(tmp_path, "list", "--json")
+        row = _inventory(output)["rtl_433"]
+        assert row["extra_state"] == state, "private codec lookup must respect RUNPATH"
+        assert row["source"] == source
+        with monkeypatch.context() as env:
+            env.setenv("PATH", str(tmp_path))
+            rows = decoder_programs.inventory(probe=False)["programs"]
+            assert next(r for r in rows if r["program"] == "rtl_433")["source"] == source
+            assert not marker.exists()
+            [(_, _, fields)] = listen_sensors.read(np.ones(10000, complex), 250000, "sensor-rtl433")
+            assert fields["model"] == model
+            assert marker.exists() == (source == "extra")
+
+    # A program's RUNPATH stops at audio. Its legacy RPATH reaches the codec too.
+    check("missing_library", "installed", "Toyota")
+    build(exe, main, *link, "-Wl,--disable-new-dtags")
+    check("ready", "extra", "BMW-GEN5")
+    build(exe, main, *link, "-Wl,--enable-new-dtags")
+    build(audio, wrapper, *shared, "-Wl,-rpath,$ORIGIN")
+    check("ready", "extra", "BMW-GEN5")
+    # An already loaded library can satisfy a circular dependency. A SONAME
+    # link can point at a versioned file, but not outside the distribution.
+    versioned = lib / "libinvented_codec.so.1"
+    build(
+        versioned,
+        'char *model(void) { return "BMW-GEN5"; }',
+        "-shared",
+        "-fPIC",
+        "-Wl,--no-as-needed",
+        "-linvented_audio",
+    )
+    codec.unlink()
+    check("missing_library", "installed", "Toyota")
+    codec.symlink_to(versioned.name)
+    check("ready", "extra", "BMW-GEN5")
+    versioned.rename(tmp_path / versioned.name)
+    codec.unlink()
+    codec.symlink_to(tmp_path / versioned.name)
+    check("missing_library", "installed", "Toyota")
 
 
 def test_list_does_not_attribute_installed_version_to_unlabelled_extra(tmp_path):

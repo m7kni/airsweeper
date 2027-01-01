@@ -22,10 +22,15 @@ Look for `ardopcf (listen-ardop): extra, extra: ready`. Use `fetch all` for all 
 
 ## Install with Compose
 
-In the same directory as your Compose file, make `decoders` as above. Add this service under `services` and copy its read-only mount to each consumer:
+In the same directory as your Compose file, make `decoders` as above. Add these two tools under `services`. Give each reader, worker and viewer the same read-only mount as `decoder-tools`. Only `decoder-install` can write to the folder.
 
 ```yaml
 services:
+  decoder-install:
+    image: ghcr.io/m7kni/airsweeper:main
+    profiles: [tools]
+    volumes:
+      - ./decoders:/decoders:rw
   decoder-tools:
     image: ghcr.io/m7kni/airsweeper:main
     profiles: [tools]
@@ -33,10 +38,10 @@ services:
       - ./decoders:/decoders:ro
 ```
 
-Override that mount for the installer only:
+Run the installer as the folder owner. Then check the result as the image user:
 
 ```sh
-docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/decoders:/decoders:rw" decoder-tools decoder-programs fetch ardopcf
+docker compose run --rm --user "$(id -u):$(id -g)" decoder-install decoder-programs fetch ardopcf
 docker compose run --rm decoder-tools decoder-programs list
 ```
 
@@ -85,19 +90,21 @@ For a distribution, use `decoders/NAME/bin/NAME`, with its own data and librarie
 
 ### Choose a sensor decoder
 
-A ready `decoders/rtl_433` takes priority over Debian's copy without an environment setting. Different builds can give different sensor results. To keep using Debian's copy, move any extra `rtl_433` and its receipt out of the mounted folder before upgrading.
+A ready `decoders/rtl_433` takes priority over the image's copy without an environment setting. Different builds can give different sensor results. To keep using the image's copy, move any extra `rtl_433` and its receipt out of the mounted folder before upgrading.
 
 To use your own trusted Linux build, run `install -m 755 rtl_433 decoders/rtl_433`. Check `decoder-programs list --json` for `source` and `version`. The check never runs the extra program. Its version is unknown unless you supply `decoders/rtl_433.version`.
 
-If the extra is absent or fails the file checks, `source` shows `installed` when Debian's copy is available. The command reports the program version, not the package revision. For example, Debian's arm64 package `25.02-1+deb13u1` reports `25.02`.
+If the extra is absent or fails the file checks, `source` shows `installed`. The bundled build at `c7b4bc9a` reports `25.12`. For the full revision and the checksums for both architectures, see `/usr/share/doc/airsweeper/decoder-manifest.json` in the image.
 
 ### Build DSD-neo for local use
 
-The publisher's Linux AppImages are not a verified command-line build at the required revision. Check the [component terms](https://github.com/arancormonk/dsd-neo/blob/56d5405c2af950d1ed4210a639c648fbb45b15b5/COPYRIGHT), including non-commercial restrictions, before building. On a clean Debian trixie system matching the image processor, install `git`, `build-essential`, `cmake`, `pkg-config`, `libssl-dev` and `libsndfile1-dev`. Start beside `decoders`:
+The publisher's Linux AppImages are not a verified command-line build at the required revision. Check the [component terms](https://github.com/arancormonk/dsd-neo/blob/56d5405c2af950d1ed4210a639c648fbb45b15b5/COPYRIGHT), including non-commercial restrictions, before building. Use a clean Debian 13 (trixie) build environment matching the image processor (amd64 or arm64). Install `git`, `build-essential`, `cmake`, `pkg-config`, `libssl-dev`, `libsndfile1-dev` and `patchelf` there. Start beside `decoders` as an ordinary user. The build needs a new `dsd-neo` folder. If you already have one, keep it and build in a separate workspace.
 
 ```sh
 set -eu
+umask 022
 prefix="$PWD/decoders/dsd-neo"
+mkdir "$prefix"
 rev=56d5405c2af950d1ed4210a639c648fbb45b15b5
 git clone https://github.com/arancormonk/mbelib-neo.git
 git -C mbelib-neo checkout --detach 4fd42bd0fe379c4cbef8ab7b5a8b6a06c5e11385
@@ -114,7 +121,27 @@ cmake --install dsd-build --prefix "$prefix"
 printf '%s\n' "$rev" > "$prefix/bin/dsd-neo.version"
 ```
 
-Check with `decoder-programs list` in the image, not on the build machine. For `missing_library`, supply matching dependencies in the program's `lib` folder, including any dependencies those libraries need. `ardopcf` needs `libasound.so.2` in the image. A ready result checks file layout and direct libraries, not decoding.
+In the same shell, copy the audio libraries from Debian's directory for your processor. The program's `RUNPATH` finds `libsndfile.so.1`, but it does not help that library find `libFLAC.so.14`. Give each copy its own run path. Keep the single quotes so `$ORIGIN` means the directory containing that library. Leave the system files unchanged.
+
+```sh
+syslib="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+for name in libsndfile.so.1 libFLAC.so.14 libvorbis.so.0 libvorbisenc.so.2 \
+            libogg.so.0 libopus.so.0 libmpg123.so.0 libmp3lame.so.0; do
+  copy="$prefix/lib/$name"
+  test ! -e "$copy" && test ! -L "$copy" || exit 1
+  install -m 644 "$syslib/$name" "$copy"
+  patchelf --set-rpath '$ORIGIN' "$copy"
+done
+```
+
+Check in the image, not on the build machine, which already has the audio libraries:
+
+```sh
+docker run --rm --network none -v "$PWD/decoders:/decoders:ro" \
+  ghcr.io/m7kni/airsweeper:main decoder-programs list
+```
+
+Look for `dsd-neo (listen-ysf): extra, extra: ready`. For `missing_library`, check that all eight files are readable and `patchelf --print-rpath` on each copy prints `$ORIGIN`. A ready result checks the layout and library dependencies of the program and its private libraries, not binary compatibility or decoding. `ardopcf` needs `libasound.so.2` in the image.
 
 ## After an image update
 

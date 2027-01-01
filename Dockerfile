@@ -1,6 +1,6 @@
 # Never pass a private reference here: build args, logs and cache layers can be public.
-# The trusted publisher needs a source-cleared, public image@sha256 pin.
-ARG DECODER_IMAGE=empty-decoders
+# Matching source and patches: https://github.com/m7kni/airsweeper/releases/tag/decoder-sources-20261231-7
+ARG DECODER_IMAGE=ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528
 FROM scratch AS empty-decoders
 WORKDIR /opt/decoders
 
@@ -28,6 +28,12 @@ COPY --chmod=755 tools/decoder-fixture/probe ./bin/ffmpeg-video
 COPY tools/decoder-fixture/python/iridium-parser.py ./root/usr/src/iridium-toolkit/iridium-parser.py
 COPY tools/decoder-fixture/python/js8py/ ./root/tools/js8env/lib/python3.14/site-packages/js8py/
 COPY tools/decoder-fixture/sample ./root/tools/js8env/lib/python3.14/site-packages/unrelated_fixture.py
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/crcmod/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/pkg_resources/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/packaging/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/jaraco/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/more_itertools/
+COPY tools/decoder-fixture/python/js8py/__init__.py ./root/usr/lib/python3/dist-packages/setuptools/_vendor/platformdirs/
 
 # renovate: datasource=docker depName=python versioning=docker
 FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS python-tools
@@ -132,9 +138,9 @@ case "$DECODER_IMAGE" in
     empty-decoders|invented-decoders) set -- rtl-433 ;;
     invented-release) set -- xvfb xauth ;;
     *@sha256:*)
-        # Leave disabled until BOTH architectures and their exact sources,
-        # notices and patches have been approved and made available together.
-        approved=''
+        # Check overrides independently of the default. This public index pins
+        # both architectures approved by the source gate.
+        approved='ghcr.io/m7kni/airsweeper-decoder-inputs@sha256:afeacfe3e3959fdc56442bbed45ee92650915dc00d4340d58626da1ee5a74528'
         test "$DECODER_IMAGE" = "$approved" || { echo 'unapproved decoder digest' >&2; exit 1; }
         set -- xvfb xauth ;;
     *) echo 'expected a pinned decoder image' >&2; exit 1 ;;
@@ -206,7 +212,7 @@ case "$DECODER_IMAGE" in
     *@sha256:*)
         # Pin the exported inventory alongside the image pin above. Checking
         # selected files alone cannot authorise the wrappers or libraries.
-        manifest_sha256=''
+        manifest_sha256='816221506e3df39dad9a1cae6f121e91283aaae693e5d8b165aec717fc095e4b'
         cd /tmp
         /usr/local/bin/python -IS /context/tools/decoder_manifest.py \
             /context/deploy/decoder-sources/manifest.toml > decoder-manifest.json
@@ -215,7 +221,18 @@ case "$DECODER_IMAGE" in
         cp /context/tools/decoder_payload.py /tmp/decoder_payload.py
         /usr/local/bin/python -IS /tmp/decoder_payload.py --manifest /tmp/decoder-manifest.json \
             --image-root / --arch "$TARGETARCH"
-        rm decoder-manifest.json decoder_payload.py manifest.sha256 ;;
+        install -m 644 decoder-manifest.json /usr/share/doc/airsweeper/decoder-manifest.json
+        rm decoder-manifest.json decoder_payload.py manifest.sha256
+        # The benchmark opens an X display even for file input. Give just this
+        # process a temporary display and the reviewed font already in SatDump.
+        test -s /usr/share/satdump/resources/fonts/font.ttf
+        printf '%s\n' '<fontconfig><dir>/usr/share/satdump/resources/fonts</dir></fontconfig>' > /etc/fldigi-fonts.conf
+        cat > /usr/local/bin/fldigi-benchmark <<'SH'
+#!/bin/sh
+export FONTCONFIG_FILE=/etc/fldigi-fonts.conf
+exec /usr/bin/xvfb-run -a /opt/decoders/bin/fldigi-benchmark "$@"
+SH
+        chmod 755 /usr/local/bin/fldigi-benchmark ;;
 esac
 # Expose only the reviewed package to isolated app Python, after verification.
 # The parser's default path also works without a container-wide environment override.
