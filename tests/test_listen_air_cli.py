@@ -1,5 +1,6 @@
 """Exercise the offline flight readers with private, executable stand-ins only."""
 
+import csv
 import json
 import sys
 
@@ -584,6 +585,82 @@ def test_dumphfdl_skips_over_limit_record_and_keeps_reading(install):
     assert row[2]["lpdu_type"] == "Unnumbered data"
     assert row[2]["flight_id"] == "ZZ0002"
     assert row[2]["hfnpdu"]["type"]["name"] == "Performance data"
+
+
+def test_dumphfdl_persists_clear_ohma_text(tmp_path, monkeypatch, install):
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import cli
+    from airsweeper.synth.scene import write_scene
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    text = "OHMA WEATHER TEST 010000Z"
+    ohma = {"err": 0, "version": "1", "text": text}
+    acars = {
+        "err": False,
+        "crc_ok": True,
+        "more": False,
+        "reg": "TEST1A",
+        "mode": "2",
+        "label": "H1",
+        "blk_id": "1",
+        "ack": "!",
+        "flight": "ZZ0001",
+        "msg_text": "OHMAVEVTVA==",
+        "ohma": ohma,
+    }
+    enveloped = _hfdl_acars({"err": False, "type": {"id": 0xFF, "name": "Enveloped data"}}, acars)
+    install("dumphfdl", json.dumps(_hfdl_payload(lpdu=_hfdl_lpdu(enveloped))))
+    write_scene(tmp_path / "recordings", "invented", samples(), 10_081_000, 12000)
+    out = tmp_path / "private"
+    db = out / "listen.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "10.081",
+                "--mode",
+                "dumphfdl",
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(out),
+                "--database",
+                str(db),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(db)) as connection:
+        [(stored_text, fields)] = connection.execute("SELECT text,fields FROM messages").fetchall()
+    decoded = json.loads(fields)["decoded"]
+    assert decoded["application"] == "ohma"
+    assert decoded["ohma"] == ohma
+    assert decoded["text"] == text
+    assert stored_text == text
+    report = tmp_path / "ohma.csv"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "query",
+                "--database",
+                str(db),
+                "--text",
+                "WEATHER TEST",
+                "--format",
+                "csv",
+                "--output",
+                str(report),
+            ]
+        )
+        == 0
+    )
+    with report.open() as handle:
+        assert [row["text"] for row in csv.DictReader(handle)] == [text]
 
 
 def test_dumphfdl_persists_positions_parties_and_text(tmp_path, monkeypatch, install):
