@@ -17,15 +17,23 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
         "p25-data": (p25.frames, "NID BCH"),
     }[mode]
     batch = Batch()
+    site_history: nxdn.SiteHistory = {}
     ahead = 3 * RATE if mode in ("p25-data", "nxdn-data") else RATE // 2
     for start in range(0, len(iq), 4 * RATE):
         base = max(0, start - RATE // 2)
         part = iq[base : start + 4 * RATE + ahead]
         if len(part) < RATE // 20:
             continue
-        for delay, fields in reader(receive(part)):
+        bank = receive(part)
+        owned = range(start, start + 4 * RATE)
+        rows = (
+            nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
+            if mode == "nxdn-data"
+            else reader(bank)
+        )
+        for delay, fields in rows:
             sample = base + round(RATE * delay)
-            if not start <= sample < start + 4 * RATE:
+            if sample not in owned:
                 continue
             kind, variant = fields["type"], fields.get("variant")
             verdict = check

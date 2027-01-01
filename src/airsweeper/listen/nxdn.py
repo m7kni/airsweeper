@@ -11,6 +11,10 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
+# Baud, RAN and polarity identify the candidate; each value keeps the sample
+# index within the cut, carrier offset in Hz and checked Channel Access Information.
+type SiteHistory = dict[tuple[int, int, bool], tuple[int, float, int]]
+
 
 def _fields(raw: bytes) -> dict | None:
     large = len(raw) == 25
@@ -370,7 +374,15 @@ def _packets(blocks, wave):
         header = None
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def frames(
+    bank: radio.Bank,
+    *,
+    site_history: SiteHistory | None = None,
+    base_sample: int = 0,
+    owned: range | None = None,
+) -> Iterator[tuple[float, dict]]:
+    """Read checked frames; only owned CACs can advance replay's site history."""
+    access: SiteHistory = {} if site_history is None else site_history
     for wave in (radio.NARROW, radio.NXDN_WIDE):
         symbols = bank.symbols(wave)
         candidates = []
@@ -412,16 +424,22 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             words = radio.nxdn_data(np.stack([row[3][:300] for row in control]))
             # Bind the addressing mode to a recent SITE_INFO on this RAN,
             # polarity and carrier. A logical SITE_INFO explicitly resets it.
-            access: dict[tuple[int, bool], tuple[radio.Hit, int]] = {}
             for (hit, link, _, _), word in zip(control, words, strict=True):
                 if word is None:
                     continue
-                key = word[0] & 63, hit.inner > 0
-                last, ca = access.get(key, (hit, 0))
-                stale = hit.at - last.at > 2 * wave.rate or abs(last.centre - hit.centre) > 600
+                delay = (hit.at + 18 * wave.sps) / wave.rate
+                sample = base_sample + round(bank.rate * delay)
+                if owned is not None and sample not in owned:
+                    continue
+                # Each bank can centre itself differently. Compare the offsets
+                # from the channel's original centre, not the residuals.
+                centre = bank.centre + hit.centre
+                key = wave.baud, word[0] & 63, hit.inner > 0
+                last, carrier, ca = access.get(key, (sample, centre, 0))
+                stale = sample - last > 2 * bank.rate or abs(carrier - centre) > 600
                 if fields := _cac(word, channel_access=ca):
                     if fields["type"] == "SITE_INFO":
-                        access[key] = hit, fields["channel_access"]
+                        access[key] = sample, centre, fields["channel_access"]
                     # A stale advertisement does not authorise interpreting a
                     # new assignment. CCH and adjacent-site DFA layouts also differ.
                     if ca >> 23 and (
@@ -435,7 +453,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                         rf_channel=0,
                         measurements=[{"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}],
                     )
-                    yield (hit.at + 18 * wave.sps) / wave.rate, fields
+                    yield delay, fields
             candidates = [row for row in candidates if row[1] not in (1, 5)]
             if not candidates:
                 continue
