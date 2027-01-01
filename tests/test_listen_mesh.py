@@ -1006,6 +1006,7 @@ def test_meshcore_advert_and_public_channel_and_store(tmp_path):
     advert_iq = np.pad(packet(list(advert_frame), 8, 62500, 0x12, 16), 5000)
     [(kind, adv_row)] = _harvest(advert_iq, 125000, "meshcore")
     assert kind == "positions"
+    assert adv_row["check"] == "LoRa PHY CRC-16 and Ed25519"
     assert adv_row["format"] == "meshcore"
     assert adv_row["latitude"] == pytest.approx(12.3456)
     assert adv_row["longitude"] == pytest.approx(-23.4567)
@@ -1030,6 +1031,7 @@ def test_meshcore_advert_and_public_channel_and_store(tmp_path):
         np.pad(packet(list(name_only), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
     )
     assert kind == "messages"
+    assert name_row["check"] == "LoRa PHY CRC-16 and Ed25519"
     assert name_row["decoded"]["node_name"] == "EX-Chat"
     assert name_row["decoded"]["public_key"] == pub.hex()
     assert name_row["decoded"]["frame_hex"] == name_only.hex()
@@ -1040,6 +1042,7 @@ def test_meshcore_advert_and_public_channel_and_store(tmp_path):
     pub_iq = np.pad(packet(list(pub_txt), 8, 62500, 0x12, 16), 5000)
     [(kind, txt_row)] = _harvest(pub_iq, 125000, "meshcore")
     assert kind == "messages"
+    assert txt_row["check"] == "LoRa PHY CRC-16"
     assert txt_row["decoded"]["network"] == "meshcore"
     assert txt_row["decoded"]["payload_type"] == "grp_txt"
     assert txt_row["decoded"]["channel_hash"] == 0x11
@@ -1077,6 +1080,7 @@ def test_meshcore_same_hash_private_damaged_and_noise():
         np.pad(packet(list(bad_sig), 8, 62500, 0x12, 16), 5000), 125000, "meshcore"
     )
     assert kind == "messages"
+    assert row["check"] == "LoRa PHY CRC-16"
     assert {"node_name", "public_key", "parties", "position_format"}.isdisjoint(row["decoded"])
 
     # Invalid coordinates on signed ADVERT must not emit a position.
@@ -1168,6 +1172,7 @@ def test_listen_cli_saves_mesh_positions(tmp_path):
 
     from airsweeper import cli
     from airsweeper.synth.scene import write_scene
+    from tests.test_listen_channel import _aprs_burst
 
     seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
     pos_pb = _pb_sfixed32(1, 123_456_700) + _pb_sfixed32(2, -234_567_800)
@@ -1176,10 +1181,16 @@ def test_listen_cli_saves_mesh_positions(tmp_path):
     adv_frame, _ = _meshcore_advert(seed, lat=11.25, lon=-22.5, name=b"EX-CLI")
     adv_burst = resample_poly(packet(list(adv_frame), 8, 62500, 0x12, 16), 2, 1)
     adv_iq = np.pad(adv_burst, 10000).astype("c8")
+    lora_aprs_body = b"<\xff\x01TEST-1>APRS:!0015.00S/00030.00E>invented"
+    lora_aprs_burst = resample_poly(packet(list(lora_aprs_body), 7, 125000, 0x12), 2, 1)
+    lora_aprs_iq = np.pad(lora_aprs_burst, 10000).astype("c8")
+    ax25_aprs_iq = _aprs_burst("ax25")
 
-    for mode, iq, rate, expected_fmt, expected_lat in (
-        ("meshtastic", mesh_iq, 500000, "meshtastic", 12.34567),
-        ("meshcore", adv_iq, 250000, "meshcore", 11.25),
+    for mode, iq, rate, expected_fmt, expected_lat, expected_check in (
+        ("lora", lora_aprs_iq, 500000, "aprs", -0.25, "LoRa PHY CRC-16"),
+        ("meshtastic", mesh_iq, 500000, "meshtastic", 12.34567, "LoRa PHY CRC-16"),
+        ("meshcore", adv_iq, 250000, "meshcore", 11.25, "LoRa PHY CRC-16 and Ed25519"),
+        ("ax25", ax25_aprs_iq, 48000, "aprs", 0.0, "AX.25 FCS"),
     ):
         work = tmp_path / mode
         write_scene(work / "recordings", "scene", iq, 869_525_000, rate)
@@ -1203,5 +1214,10 @@ def test_listen_cli_saves_mesh_positions(tmp_path):
             == 0
         )
         with closing(sqlite3.connect(db_path)) as db:
-            [(lat, fmt)] = db.execute("SELECT latitude, format FROM positions").fetchall()
-            assert fmt == expected_fmt and lat == pytest.approx(expected_lat)
+            [(lat, fmt, check_kind)] = db.execute(
+                "SELECT p.latitude, p.format, m.check_kind "
+                "FROM positions p JOIN messages m ON m.id = p.message"
+            ).fetchall()
+            assert fmt == expected_fmt
+            assert lat == pytest.approx(expected_lat)
+            assert check_kind == expected_check

@@ -225,9 +225,20 @@ def _frame(samples, rate, mode, best, inverted, a, *, start=None, soft=None, fal
         info["decisions"] = "MeshCoreSniffer soft"
     if mode == "lorawan" and info.get("network") != "lorawan":
         return None
+    if (
+        checked
+        and info.get("network") == "meshcore"
+        and info.get("payload_type") == "advert"
+        and "public_key" in info
+    ):
+        check = "LoRa PHY CRC-16 and Ed25519"
+    elif checked:
+        check = "LoRa PHY CRC-16"
+    else:
+        check = "LoRa explicit header parity only"
     return (
         float(start / rate),
-        "LoRa PHY CRC-16" if checked else "LoRa explicit header parity only",
+        check,
         {
             "type": "PHY frame" if checked or info else "PHY header",
             **info,

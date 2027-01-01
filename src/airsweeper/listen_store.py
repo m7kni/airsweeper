@@ -1113,7 +1113,20 @@ def save_batch(
     db, ident = store
     rows = [("calls", v) for v in batch["calls"]]
     rows.extend(
-        ("positions", {**v, "passed": True, "check": POSITION_CHECKS[v["format"]]})
+        (
+            "positions",
+            {
+                **v,
+                "passed": True,
+                "check": (
+                    v["check"]
+                    if v.get("mode") in ("lora", "meshtastic", "meshcore")
+                    and v["format"] in POSITION_CHECKS
+                    and v.get("check")
+                    else POSITION_CHECKS[v["format"]]
+                ),
+            },
+        )
         for v in batch["positions"]
     )
     rows.extend(("messages", v) for v in batch["messages"])
