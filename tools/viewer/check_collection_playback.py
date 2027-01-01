@@ -39,17 +39,24 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     ).fetchall()
     assert original != copied
     item = f"{viewer.url}api/v1/items/{key}"
-    original_rec, copied_rec = original.hex, copied.hex
-    options = page.request.get(f"{item}/receptions", params={"recording": copied_rec})
-    assert options.ok, options.text()
-    preferred = next(
-        (row["recording"] for row in options.json()["items"] if row["preferred"]), None
-    )
-    order = [copied_rec, original_rec] if preferred != copied_rec else [original_rec, copied_rec]
+    order = [copied.hex, original.hex]
     site = urlsplit(viewer.url)
+    headers = {"Origin": f"{site.scheme}://{site.netloc}"}
+    copies = f"{item}/receptions?recording={order[0]}"
+    options = page.request.get(copies)
+    assert options.ok, options.text()
+    refs = [{"key": row["key"], "recording": row["recording"]} for row in options.json()["items"]]
+    assert len(refs) == 2
+    # The ordinary scan may follow this preference, but the saved list still
+    # names the unpreferred reception first.
+    chose = page.request.post(
+        copies, headers=headers, data={"items": refs, "choice": {"key": key, "recording": order[1]}}
+    )
+    assert chose.ok, chose.text()
+    assert page.request.get(copies).json()["decided"]
     saved = page.request.post(
         viewer.url + "api/v1/collections",
-        headers={"Origin": f"{site.scheme}://{site.netloc}"},
+        headers=headers,
         data={
             "name": "Bench copies",
             "items": [
