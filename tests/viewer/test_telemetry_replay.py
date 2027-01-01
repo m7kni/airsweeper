@@ -3,10 +3,14 @@
 import json
 import subprocess
 import sys
+from hashlib import sha256
 
-from airsweeper import listen_search
+from psycopg.types.json import Jsonb
+
+from airsweeper import listen_search, listen_store
 from airsweeper.harvest import leases, replica
 from airsweeper.synth.srd import mbus_format_b
+from tests.viewer import data
 from tests.viewer.data import trunked
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -118,3 +122,158 @@ def test_replay_clear_frames(postgres, tmp_path):
         JOIN radio.frame f ON f.id=m.event_id WHERE m.name='relay_demand_pct' AND f.raw=%s""",
         (relay,),
     ).fetchall() == [(50, "%", None)]
+
+
+def _guard_command(dsn, recording, *action):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "airsweeper.viewer.telemetry_replay",
+            "--dsn-file",
+            str(dsn),
+            "--protocol",
+            "wmbus",
+            "--recording-id",
+            str(recording),
+            "--limit",
+            "30",
+            "--start",
+            "2025-01-05T00:00:00Z",
+            "--stop",
+            "2025-01-05T00:01:00Z",
+            *action,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
+def test_replay_guard_rejects_marked_rows(postgres, tmp_path):
+    pg, dsn = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    scope = trunked.recording("ex-guard")
+    # Every row has invented, CRC-valid clear bytes. Inject conflicting
+    # historical envelope markers after the normal importer. There is no
+    # protected payload in the fixture.
+    marked = (
+        {"protected": True},
+        {"decoded": {"protected": True}},
+        {"facts": {"protected": True}},
+        {"encrypted": True},
+        {"decoded": {"encrypted": True}},
+        {"protected": "unknown"},
+        {"partial_decode": {"reason": "repeat_only"}},
+        {"decoded": {"partial_decode": None}},
+        {"facts": {"partial_decode": False}},
+        {"certainty": "uncertain"},
+        {"decoded": {"certainty": "unconfirmed"}},
+        {"metadata_only": True},
+        {"decoded": {"complete": False}},
+        {"decoded": {"payload_state": "incomplete"}},
+        {"facts": {"payload_state": "protected"}},
+        {"decoded": {"security_mode": 5}},
+        {"facts": {"air_interface_encryption": True}},
+        {"decoded": {"payload_checked": False}},
+        {"passed": False},
+        {"decoded": []},
+    )
+    for at in range(len(marked) + 3):
+        scope.heard("wmbus", at, decoded={"frame_hex": _wire("78 02 6e 7b00").hex()})
+    trunked.install(pg, tmp_path, scope, replica=True)
+    frames = pg.execute("SELECT id,t,recording_id FROM radio.frame ORDER BY t").fetchall()
+    control, stamp, recording = frames[0]
+    pg.execute(
+        "UPDATE radio.frame SET fields=fields || %s WHERE id=%s AND t=%s",
+        (
+            Jsonb(
+                {
+                    "protected": False,
+                    "decoded": {"encrypted": False, "security_mode": 0, "complete": True},
+                }
+            ),
+            control,
+            stamp,
+        ),
+    )
+    for (event, stamp, _), header in zip(frames[1:-2], marked, strict=True):
+        pg.execute(
+            "UPDATE radio.frame SET fields=fields || %s WHERE id=%s AND t=%s",
+            (Jsonb(header), event, stamp),
+        )
+    pg.execute("UPDATE radio.frame SET encrypted=true WHERE id=%s AND t=%s", frames[-2][:2])
+    pg.execute("UPDATE radio.frame SET checked='failed' WHERE id=%s AND t=%s", frames[-1][:2])
+
+    def revision():
+        return pg.execute("SELECT revision FROM radio.dirty_recording").fetchone()[0]
+
+    original = revision()
+    expected = {"selected_frames": 1, "changed_frames": 1, "new_measurements": 1}
+    report = _guard_command(dsn, recording)
+    assert report.returncode == 0, report.stderr
+    assert json.loads(report.stdout) == {"dry_run": True, **expected}, (
+        "replay selected barred envelope metadata"
+    )
+    assert not pg.execute("SELECT 1 FROM radio.measurement").fetchall()
+    assert revision() == original
+    report = _guard_command(dsn, recording, "--apply")
+    assert report.returncode == 0, report.stderr
+    assert json.loads(report.stdout) == {"dry_run": False, **expected}
+    updated = revision()
+    assert updated != original, "replay did not invalidate the viewer summary"
+    assert pg.execute(
+        "SELECT id FROM radio.frame WHERE fields ? 'clear_telemetry_replay'"
+    ).fetchall() == [(control,)]
+    assert pg.execute("SELECT event_id,name,value FROM radio.measurement").fetchall() == [
+        (control, "heat_cost_allocation_1", 123)
+    ]
+    report = _guard_command(dsn, recording, "--apply")
+    assert report.returncode == 0 and json.loads(report.stdout)["changed_frames"] == 0
+    assert revision() == updated
+
+
+def test_replay_guard_refuses_a_concurrent_reimport(postgres, tmp_path):
+    pg, dsn = postgres
+    pg.execute(leases.SCHEMA, prepare=False)
+    replica.initialise(pg)
+    scope = trunked.recording("ex-reimport")
+    scope.heard("wmbus", 1, decoded={"frame_hex": _wire("78 02 6e 7b00").hex(), "example": "first"})
+    path = tmp_path / "capture.db"
+    owner = sha256(b"invented source").hexdigest()
+
+    def sync(label):
+        scope.rows[0][1]["decoded"]["example"] = label
+        with listen_store.run(path, {}) as (db, run):
+            listen_store.insert(db, run, data.AUDIO, scope.rows, scope.source)
+        listen_search.sync(
+            pg, path, owner=owner, part="events", digest=sha256(label.encode()).hexdigest()
+        )
+
+    sync("first")
+    (recording,) = pg.execute("SELECT recording_id FROM radio.frame").fetchone()
+    with pg.transaction():
+        sync("replacement")
+        assert pg.execute("SELECT fields#>>'{decoded,example}' FROM radio.frame").fetchall() == [
+            ("replacement",)
+        ]
+        preview = _guard_command(dsn, recording)
+        assert preview.returncode == 0 and json.loads(preview.stdout)["changed_frames"] == 1
+        refused = _guard_command(dsn, recording, "--apply")
+        assert refused.returncode == 1 and "search copy writer is busy" in refused.stderr, (
+            "replay did not take the importer lock"
+        )
+        assert not pg.execute("SELECT 1 FROM radio.measurement").fetchall()
+    for added in (1, 0):
+        report = _guard_command(dsn, recording, "--apply")
+        assert report.returncode == 0, report.stderr
+        assert json.loads(report.stdout)["new_measurements"] == added
+    assert pg.execute("""SELECT count(*) FROM radio.measurement m JOIN radio.frame f ON f.id=m.event_id
+        WHERE f.fields#>>'{decoded,example}'='replacement'""").fetchone() == (1,)
+    sync("later")
+    assert pg.execute("SELECT fields ? 'clear_telemetry_replay' FROM radio.frame").fetchall() == [
+        (False,)
+    ]
+    assert not pg.execute("SELECT 1 FROM radio.measurement").fetchall()
