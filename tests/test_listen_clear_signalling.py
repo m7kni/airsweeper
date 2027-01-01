@@ -1,5 +1,7 @@
 """Checked clear signalling on invented channels, without hardware or a store."""
 
+from typing import Any
+
 import numpy as np
 from scipy.signal import resample_poly
 
@@ -726,7 +728,7 @@ def test_nxdn_short_text_latin1_gps_and_store(tmp_path):
             (b"\x83\0" + record, record.decode(), (10.25, -20.5)),
         )
     ):
-        rows = [
+        rows: list[dict[str, Any]] = [
             {
                 "utc": "2026-01-01T00:00:00.000000Z",
                 "frequency_hz": 440_000_000,
@@ -740,7 +742,7 @@ def test_nxdn_short_text_latin1_gps_and_store(tmp_path):
             }
             for delay, row in nxdn.frames(receive(_nxdn_short_packet(payload)))
         ]
-        packet = rows[-1]["decoded"]
+        packet: dict[str, Any] = rows[-1]["decoded"]
         assert packet["type"] == "data-packet"
         assert packet["text"] == expected_text and packet["frame_hex"] and packet["data_hex"]
         if gps:
