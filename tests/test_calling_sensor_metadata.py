@@ -12,6 +12,7 @@ from airsweeper.listen import calling, tones
 from airsweeper.synth import calling as call_wave
 from airsweeper.synth import srd
 from airsweeper.synth import tones as tone_wave
+from tests.calling_frames import fleet_extended, mdc_call
 
 
 @pytest.fixture
@@ -55,6 +56,111 @@ def test_double_mdc_requires_both_blocks(cut, opcode):
         call_wave.mdc_double(opcode, 31, extra, damage_second=True),
     ):
         assert not list(calling.messages(call_wave.burst(invalid), cut, 440000000))
+
+
+@pytest.mark.parametrize(
+    ("subcode", "command"),
+    [
+        ("810d", "call alert"),
+        ("830d", "call alert"),
+        ("8015", "selective call"),
+        ("8205", "selective call"),
+        ("8215", "selective call"),
+    ],
+)
+def test_double_mdc_address_roles(cut, subcode, command):
+    extra = bytes.fromhex(subcode + "0033")
+    iq = np.pad(call_wave.burst(mdc_call(0x35, 42, extra, argument=0x89)), 4800)
+    [row] = calling.messages(iq, cut, 440000000)
+    row = listen_metadata.normalise(row, "mdc1200", "messages")
+    decoded = row["decoded"]
+    assert row["passed"] is True
+    assert decoded["command"] == command
+    assert (decoded["source"], decoded["destination"]) == (51, 42)
+    assert (decoded["second_opcode"], decoded["second_argument"], decoded["second_unit"]) == (
+        extra[0],
+        extra[1],
+        51,
+    )
+    assert {(p["role"], p["value"]) for p in row["parties"] if p["scheme"] == "mdc1200"} == {
+        ("sender", "51"),
+        ("receiver", "42"),
+    }
+
+
+def test_double_mdc_near_miss_and_noise(cut):
+    # Unsettled opcode (0x55), argument (0x80) or subcode (0xa000) must not infer parties.
+    for opcode, argument, subcode in (
+        (0x35, 0x80, "830d"),
+        (0x55, 0x89, "830d"),
+        (0x35, 0x89, "a000"),
+    ):
+        extra = bytes.fromhex(subcode + "0033")
+        iq = np.pad(call_wave.burst(mdc_call(opcode, 42, extra, argument=argument)), 4800)
+        [row] = calling.messages(iq, cut, 440000000)
+        assert "parties" not in row["decoded"]
+        assert "source" not in row["decoded"] and "destination" not in row["decoded"]
+
+    # A checked double packet with the published rekey opcode is not clear calling data.
+    word = mdc_call(0x35, 42, bytes.fromhex("86000000"), argument=0x89)
+    assert not list(calling.messages(np.pad(call_wave.burst(word), 4800), cut, 440000000))
+
+    rng = np.random.default_rng(71)
+    noise = (rng.standard_normal(48000) + 1j * rng.standard_normal(48000)).astype(np.complex64)
+    assert not list(calling.messages(noise, cut, 440000000))
+
+
+def test_fleetsync_extended_fleet_status_and_text(cut):
+    # Cross-fleet ANI (flags1 = 0x81)
+    cross = fleet_extended(1020, flags1=0x81, from_fleet=102, to_fleet=105)
+    [row] = calling.messages(np.pad(call_wave.burst(cross), 4800), cut, 440000000)
+    row = listen_metadata.normalise(row, "fleetsync", "messages")
+    assert row["passed"] is True and row["decoded"]["frame_bits"] == 128
+    assert (row["decoded"]["fleet"], row["decoded"]["destination_fleet"]) == (102, 105)
+    assert {(p["role"], p["value"]) for p in row["parties"]} == {
+        ("sender", "102/1020"),
+        ("receiver", "105/1022"),
+    }
+
+    # Status message with extended fleet (flags0 = status 17 << 1, flags1 = 0x41)
+    status = fleet_extended(1020, flags0=17 << 1, flags1=0x41, from_fleet=102, to_fleet=106)
+    [row] = calling.messages(np.pad(call_wave.burst(status), 4800), cut, 440000000)
+    assert row["decoded"]["status"] == 17 and row["decoded"]["destination_fleet"] == 106
+
+    # The longest accepted text starts just before the four-second boundary.
+    payload = b"TEST MSG 1 ABCD " * 8
+    text = fleet_extended(1020, flags1=0x43, text=payload)
+    [row] = calling.messages(np.pad(call_wave.burst(text), (188000, 12000)), cut, 440000000)
+    row = listen_metadata.normalise(row, "fleetsync", "messages")
+    assert row["decoded"]["frame_bits"] == 1536
+    assert row["decoded"]["text"] == payload.decode()
+    assert {(p["role"], p["value"]) for p in row["parties"]} == {
+        ("sender", "102/1020"),
+        ("receiver", "105/1022"),
+    }
+
+
+def test_fleetsync_extended_damaged_near_miss_and_noise(cut):
+    # Damaged second block or data block, truncated blocks, or oversized length must fail.
+    for invalid in (
+        fleet_extended(1020, flags1=0x81, damage_index=1),
+        fleet_extended(1020, flags1=0x81, truncate=1),
+        fleet_extended(1020, flags1=0x42, text=b"TEST MSG 1", damage_index=2),
+        fleet_extended(1020, flags1=0x42, text=b"TEST MSG 1", truncate=1),
+        fleet_extended(1020, flags1=0x42, text=b"TEST", paylen=200),
+    ):
+        assert not list(calling.messages(np.pad(call_wave.burst(invalid), 4800), cut, 440000000))
+
+    # Even printable bytes in the GPS form must not become text or positions.
+    for flags0, payload in ((0xF4, b"ABCD E"), (0, b"A\xffCD E")):
+        word = fleet_extended(1020, flags0=flags0, flags1=0x42, text=payload)
+        [row] = calling.messages(np.pad(call_wave.burst(word), 4800), cut, 440000000)
+        assert row["passed"] is True and row["decoded"]["frame_bits"] == 192
+        assert not {"text", "status", "latitude", "longitude"} & row["decoded"].keys()
+
+    rng = np.random.default_rng(73)
+    noise = (rng.standard_normal(48000) + 1j * rng.standard_normal(48000)).astype(np.complex64)
+    assert not list(calling.messages(noise, cut, 440000000))
 
 
 @pytest.mark.parametrize("mode", ["dtmf", "zvei", "ccir", "eea"])

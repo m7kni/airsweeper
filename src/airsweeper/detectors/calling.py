@@ -19,7 +19,7 @@ from airsweeper.model import Candidate, Certainty, Evidence, Fact, score_count
 
 class Calling:
     name = "calling"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     minimum_rate_hz = 12_500
     types = ("mdc1200", "fleetsync")
