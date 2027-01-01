@@ -6,10 +6,11 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import current_thread
@@ -23,7 +24,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_search, listen_space, listen_store
 from airsweeper.cli import main
-from airsweeper.synth import satellite
+from airsweeper.synth import satellite, wefax
 from airsweeper.synth.scene import write_scene
 from airsweeper.viewer import create_app, export
 from tests.viewer.data import AUDIO, Recording, pictures, servers
@@ -379,6 +380,62 @@ def test_harvest_publishes_weather_pictures(
                     Image.open(io.BytesIO(png)) as original,
                 ):
                     assert clean.tobytes() == original.convert("RGB").tobytes()
+
+
+@pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
+def test_harvest_wefax_picture_served(tmp_path: Path) -> None:
+    # Phasing ends in the second bank minute, and the raster crosses into the third.
+    expected = np.tile(wefax.geometry(), (10, 1))
+    rate, centre, offset = 12_000, 10_208_900, 3_000
+    tune = centre + offset  # 1900 Hz above the USB dial, not the capture centre.
+    iq = np.pad(wefax.capture(expected, rate), (28 * rate, 0))
+    iq *= np.exp(2j * np.pi * (np.arange(iq.size) % 4) / 4).astype(np.complex64)
+    write_scene(tmp_path, "fax", iq, centre, rate)
+    args = [
+        "harvest",
+        "--data",
+        str(tmp_path),
+        "--jobs",
+        "1",
+        "--retain",
+        "--checkpoint",
+        "--channel",
+        f"{tune}:4000:listen-wefax",
+        str(tmp_path / "fax.sigmf-meta"),
+    ]
+    assert main(args) == 0, "Harvest did not accept the explicit WEFAX channel"
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        [(sample, text)] = db.execute(
+            "SELECT sample_offset,fields FROM observations WHERE protocol='wefax'"
+        ).fetchall()
+        assert not db.execute("SELECT 1 FROM messages WHERE protocol='wefax'").fetchone()
+    assert sample / rate == pytest.approx(63, abs=0.002)
+    row = json.loads(text)
+    assert row["decoder"] == "listen_amateur" and row["check"] is None
+    fields = row["decoded"]
+    assert fields["certainty"] == "measured" and fields["complete"]
+    [target] = (tmp_path / "audio").glob("*.ppm")
+    body = target.read_bytes()
+    assert target.name == fields["file"] == hashlib.sha256(body).hexdigest() + ".ppm"
+    assert target.stat().st_mode & 0o777 == 0o600
+
+    root = "[viewer.roots.pictures]\nprefix='/invented/audio'\nfolder='audio'\n"
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        listen_search.sync(pg, tmp_path / "harvest.db")
+        reader = servers.reader(pg, dsn)
+        pictures.catalogue(dsn, reader)
+        with TestClient(create_app(settings(tmp_path, root, reader)), "http://localhost") as client:
+            found = client.get("/api/v1/pictures")
+            assert found.status_code == 200
+            [item] = found.json()["items"]
+            assert (item["source"], item["frequency"], item["frames"]) == ("WEFAX", tune, 0)
+            reply = client.get(f"/api/v1/pictures/{item['recording']}/{item['key']}/image")
+            assert reply.status_code == 200 and reply.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(reply.content)) as served, Image.open(io.BytesIO(body)) as staged:
+        assert served.size == staged.size == (1809, 140)
+        assert served.tobytes() == staged.convert("RGB").tobytes()
+        assert np.abs(np.asarray(served, dtype=int) - expected[:, :, None]).mean() < 2
 
 
 @pytest.mark.skipif(os.getenv("TEST_PARADEDB") != "1", reason="needs the disposable ParadeDB")
