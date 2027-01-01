@@ -114,6 +114,7 @@ function evidenceControls(filters, open) {
   const select = field("DMR privacy evidence", { name: privacy, id: `c-${privacy}`, value: initial(privacy),
     options: [["", "Any"], ...choices.map((value) => [value, value])], on: { change: ({ target }) => target.form.requestSubmit() },
   });
+  const input = select.querySelector("select");
   const set = form((data, say) => {
     const changed = {};
     for (const [i, [name, , , valid, message]] of controls.entries()) {
@@ -123,11 +124,18 @@ function evidenceControls(filters, open) {
       if (value && !valid(value)) return say(message, inputs[i].querySelector("input"));
       changed[name] = value && name === tone ? String(Number(value)) : value;
     }
-    if (data.get(privacy) !== initial(privacy)) changed[privacy] = data.get(privacy);
+    // A disabled select contributes nothing. Leave any loaded filter to its chip.
+    const selected = data.get(privacy);
+    if (selected !== null && selected !== initial(privacy)) changed[privacy] = selected;
     if (Object.keys(changed).length) open((now) => ({ ...now, ...changed }));
   }, inputs, select, h("button", { class: "btn small", id: "c-evidence-apply" }, "Apply call evidence"));
-  return h("details", { class: "call-evidence-controls", open: [tone, code, peak, privacy].some(initial) },
-    h("summary", { id: "c-evidence" }, "Call evidence"), set);
+  return {
+    node: h("details", { class: "call-evidence-controls", open: [tone, code, peak, privacy].some(initial) },
+      h("summary", { id: "c-evidence" }, "Call evidence"), set),
+    showDmr(allowed) {
+      select.hidden = input.disabled = !allowed;
+    },
+  };
 }
 
 /** A talkgroup or a radio, by its number or its name. One number on two systems is two, so it asks. */
@@ -306,9 +314,14 @@ function render(view, ctx) {
   let channels;
   let done; // the reply that choices came after. What was stopped or failed is asked for again
   let answer;
-  let types, channel, dmr;
+  let types, channel, dmr, evidence;
   let people = [];
   const scope = () => answer?.filter || { types: filters.type };
+  function drawDmr() {
+    const allowed = allowsType(scope(), "dmr");
+    dmr.hidden = !allowed;
+    evidence.showDmr(allowed);
+  }
   function drawChannels(retry) {
     redraw(() => channel.replaceChildren(...singleChannel(filters, scope(), channels, open, retry)));
   }
@@ -346,7 +359,7 @@ function render(view, ctx) {
   }
   function answered(reply, signal) {
     answer = reply;
-    dmr.hidden = !allowsType(scope(), "dmr");
+    drawDmr();
     drawActions();
     drawChannels();
     chooseChannels(signal);
@@ -425,9 +438,11 @@ function render(view, ctx) {
   function controls() {
     types = h("div");
     channel = h("div");
-    dmr = h("div", { hidden: !allowsType(scope(), "dmr") },
+    dmr = h("div", {},
       pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open));
+    evidence = evidenceControls(filters, open);
+    drawDmr();
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
     side.replaceChildren(
       summary,
@@ -443,7 +458,7 @@ function render(view, ctx) {
       dmr,
       types,
       voices,
-      evidenceControls(filters, open));
+      evidence.node);
     drawChannels();
     offer();
   }
