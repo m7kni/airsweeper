@@ -309,7 +309,8 @@ async def _playback(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
     details = await _rows(
         conn,
         f"""SELECT e.id,e.seconds,c.audio_seconds,p.name AS type,c.mp3 IS NOT NULL AS stored,
-            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text
+            {content.ENCRYPTED} AS encrypted,r.path,c.mp3,e.fields,d.text AS joined_text,
+            c.restricted,c.historical_reason
         FROM event e JOIN call c ON c.event_id=e.id JOIN recording r ON r.id=e.recording_id
         JOIN protocol p ON p.id=e.protocol_id
         LEFT JOIN document d ON d.event_id=e.id AND d.part='transcript'
