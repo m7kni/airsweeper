@@ -497,6 +497,7 @@ class StdcParser:
         packet_number: int,
         continuation: bool,
         incomplete: bool = False,
+        incomplete_reason: str | None = None,
     ) -> dict:
         service = assembly["service"]
         message_sequence = assembly["message_sequence"]
@@ -526,7 +527,8 @@ class StdcParser:
             row.update(
                 incomplete=True,
                 payload_state="incomplete",
-                payload_reason=(
+                payload_reason=incomplete_reason
+                or (
                     "missing continuation"
                     if assembly["last_continuation"]
                     else "missing EGC fragment"
@@ -601,19 +603,39 @@ class StdcParser:
             assembly["delay"] = delay
         if continuation or part == 1:
             return None
+        reason = self._egc_coverage(assembly, packet_number)
         del self.egc[key]
         return self._egc_row(
             assembly,
             header_size=header_size,
             packet_number=packet_number,
             continuation=continuation,
+            incomplete=reason is not None,
+            incomplete_reason=reason,
         )
+
+    @staticmethod
+    def _egc_coverage(assembly: dict[str, Any], packet_number: int) -> str | None:
+        """Return why an assembly lacks fragments, or None when coverage is complete."""
+        numbers = sorted({key // 2 for key in assembly["parts"]})
+        if numbers != list(range(numbers[0], numbers[-1] + 1)):
+            return "missing EGC packet"
+        if packet_number != numbers[-1]:
+            return "missing EGC packet"
+        if assembly["double"]:
+            for number in numbers:
+                if number * 2 not in assembly["parts"] or number * 2 + 1 not in assembly["parts"]:
+                    return "missing EGC fragment"
+        return None
 
     def flush_timed(self) -> list[tuple[float, dict]]:
         """Drain checked EGC fragments that never completed, retaining their evidence."""
         pending: list[tuple[float, dict]] = []
         for key in sorted(self.egc):
             assembly = self.egc[key]
+            reason = self._egc_coverage(assembly, assembly["last_packet_number"]) or (
+                "missing continuation" if assembly["last_continuation"] else "missing EGC fragment"
+            )
             pending.append(
                 (
                     assembly["delay"] or 0.0,
@@ -623,6 +645,7 @@ class StdcParser:
                         packet_number=assembly["last_packet_number"],
                         continuation=assembly["last_continuation"],
                         incomplete=True,
+                        incomplete_reason=reason,
                     ),
                 )
             )

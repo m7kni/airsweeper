@@ -482,6 +482,79 @@ def test_satdump_incomplete_egc_fragment_is_retained(tmp_path, monkeypatch):
     assert row["payload_reason"]
 
 
+def _egc_rows(frame, path):
+    if path == "signalling":
+        rows = list(listen_space.signalling(frame.ljust(640, b"\0"), "inmarsat-c"))
+    else:
+        rows = [row for _, _, row in listen_inmarsat.read(_iq(2, frame), RATE)]
+    return [row for row in rows if row["variant"] in ("SafetyNET", "FleetNET", "system", "egc")]
+
+
+@pytest.mark.parametrize("path", ["signalling", "native"])
+def test_egc_missing_intermediate_packet_is_incomplete(path):
+    first = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"FIRST ",
+        sequence=20,
+        packet_number=1,
+        continuation=True,
+    )
+    middle = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"MIDDLE ",
+        sequence=20,
+        packet_number=2,
+        continuation=True,
+    )
+    last = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"LAST",
+        sequence=20,
+        packet_number=3,
+        continuation=False,
+    )
+    (row,) = _egc_rows(_bulletin() + first + last, path)
+    assert row["text"] == "FIRST LAST"
+    assert row["packet_numbers"] == [1, 3]
+    assert row["frame_hex"] == (first + last).hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"] == "missing EGC packet"
+
+    (complete,) = _egc_rows(_bulletin() + first + middle + last, "signalling")
+    assert complete["text"] == "FIRST MIDDLE LAST"
+    assert complete["packet_numbers"] == [1, 2, 3]
+    assert complete["frame_hex"] == (first + middle + last).hex()
+    assert "incomplete" not in complete
+    assert "payload_state" not in complete
+    assert "payload_reason" not in complete
+
+
+@pytest.mark.parametrize("path", ["signalling", "native"])
+def test_egc_b2_without_b1_is_incomplete(path):
+    address = bytes((0x13, 2, ord("C"), ord("A"), 0, 0))
+    b1 = _egc_packet(0x13, address, b"FIRST HALF", descriptor=0xB1, sequence=30, packet_number=0)
+    b2 = _egc_packet(0x13, address, b"SECOND HALF", descriptor=0xB2, sequence=30, packet_number=0)
+    (row,) = _egc_rows(_bulletin() + b2, path)
+    assert row["descriptor"] == "0xB2"
+    assert row["text"] == "SECOND HALF"
+    assert row["frame_hex"] == b2.hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"] == "missing EGC fragment"
+
+    (complete,) = _egc_rows(_bulletin() + b1 + b2, "signalling")
+    assert complete["text"] == "FIRST HALFSECOND HALF"
+    assert complete["packet_numbers"] == [0]
+    assert complete["frame_hex"] == (b1 + b2).hex()
+    assert "incomplete" not in complete
+    assert "payload_state" not in complete
+    assert "payload_reason" not in complete
+
+
 def test_inmarsat_non_egc_packets():
     def medium(descriptor, body):
         return _packet(bytes((descriptor, len(body) + 2)) + body)
