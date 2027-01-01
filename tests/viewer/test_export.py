@@ -637,6 +637,119 @@ def test_redaction_padding_stays_bounded(exports: Exports, format_: str) -> None
     assert text not in reply.text
 
 
+def _rewrite_source(folder: Path, format_: str, rows: int) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / f"source.{format_}"
+    if format_ == "json":
+        with source.open("wb") as file:
+            header = {"export": {"version": 1, "made": "2025-01-01T00:00:00Z", "items": rows}}
+            file.write(export._json(header).encode() + b',\n"items":[\n')
+            for place in range(1, rows + 1):
+                row = {
+                    "key": f"{place:064x}",
+                    "state": "present",
+                    "texts": {"message": f"invented text {place}"},
+                    "raw_hex": "5ec2e7",
+                    "links": {"item": "invented", "audio": "invented", "clips": "invented"},
+                    "fields": {"decoded": {"text": f"invented text {place}"}},
+                }
+                file.write(export._json(row).encode() + (b",\n" if place < rows else b"\n"))
+            file.write(b"]}\n")
+    else:
+        columns = [
+            "key",
+            "state",
+            "encrypted",
+            "texts.message",
+            "raw_hex",
+            "links.audio",
+            "links.clips",
+            "tags",
+        ]
+        with source.open("w", newline="") as file:
+            writer = csv.writer(file, quoting=csv.QUOTE_STRINGS, lineterminator="\r\n")
+            writer.writerow(columns)
+            for place in range(1, rows + 1):
+                writer.writerow(
+                    [
+                        f"{place:064x}",
+                        "present",
+                        "false",
+                        f"invented text {place}",
+                        "5ec2e7",
+                        "invented",
+                        "invented",
+                        "[]",
+                    ]
+                )
+    return source
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_rewrite_tracks_only_changed_rows(tmp_path: Path, format_: str) -> None:
+    rows = 150_000
+    changed = {rows}
+    source = _rewrite_source(tmp_path / "large", format_, rows)
+    target = tmp_path / f"target.{format_}"
+    gc.collect()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        with source.open("rb") as reader, target.open("wb") as writer:
+            if format_ == "json":
+                found = export._rewrite_json(reader, writer, changed)
+            else:
+                found = export._rewrite_csv(reader, writer, changed)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert found == changed
+    assert peak < 1 << 20, f"row tracking allocated {peak} bytes"
+
+    changed_line = rows + (2 if format_ == "json" else 1)
+    changed_output = b""
+    with source.open("rb") as old, target.open("rb") as new:
+        number = 0
+        while True:
+            left, right = old.readline(), new.readline()
+            if not left and not right:
+                break
+            number += 1
+            assert left and right, "rewrite changed the number of rows"
+            if number == changed_line:
+                changed_output = right
+            else:
+                assert left == right
+    assert changed_output
+    if format_ == "json":
+        row = json.loads(changed_output)
+        assert row["encrypted"] is True
+        assert row["texts"] == {} and row["raw_hex"] is None
+        assert row["links"]["audio"] is None and row["links"]["clips"] is None
+        assert "invented text" not in json.dumps(row)
+    else:
+        with target.open("r", newline="") as file:
+            header = next(csv.reader(file, quoting=csv.QUOTE_STRINGS))
+        cells = next(
+            csv.reader(io.StringIO(changed_output.decode(), newline=""), quoting=csv.QUOTE_STRINGS)
+        )
+        row = dict(zip(header, cells, strict=True))
+        assert row["encrypted"] == "true"
+        assert not row["texts.message"] and not row["raw_hex"]
+        assert not row["links.audio"] and not row["links.clips"]
+
+    short = _rewrite_source(tmp_path / "short", format_, 3)
+    missing = tmp_path / f"missing.{format_}"
+    with short.open("rb") as reader, missing.open("wb") as writer:
+        found = (
+            export._rewrite_json(reader, writer, {4})
+            if format_ == "json"
+            else export._rewrite_csv(reader, writer, {4})
+        )
+    assert found == set()
+    assert not {4} <= found
+
+
 @pytest.mark.parametrize("format_", ["json", "csv"])
 def test_redaction_keeps_the_disk_reserve(
     exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str

@@ -966,7 +966,9 @@ def _write_json_row(target, line: bytes) -> None:
 
 
 def _rewrite_json(source, target, changed: set[int]) -> set[int]:
+    """Rewrite changed rows; return which of the changed places were present."""
     seen = set()
+    place = 0
     marker = b'{"key":'
     mode = "prefix"
     prefix = bytearray()
@@ -990,9 +992,9 @@ def _rewrite_json(source, target, changed: set[int]) -> set[int]:
                 if len(prefix) < len(marker):
                     continue
                 if bytes(prefix) == marker:
-                    place = len(seen) + 1
-                    seen.add(place)
+                    place += 1
                     if place in changed:
+                        seen.add(place)
                         row = bytearray(prefix)
                         mode = "buffer"
                     else:
@@ -1099,6 +1101,7 @@ def _csv_field_action(header: list[str | None], field: int) -> str:
 
 
 def _rewrite_csv(source, target, changed: set[int]) -> set[int]:
+    """Rewrite changed rows; return which of the changed places were present."""
     header_raw, header = _csv_header(source)
     target.write(header_raw)
     seen = set()
@@ -1114,8 +1117,9 @@ def _rewrite_csv(source, target, changed: set[int]) -> set[int]:
         while pos < len(chunk):
             if at_start:
                 place += 1
-                seen.add(place)
                 row_changed = place in changed
+                if row_changed:
+                    seen.add(place)
                 in_quotes = False
                 field = 0
                 action = _csv_field_action(header, 0) if row_changed else "skip"
