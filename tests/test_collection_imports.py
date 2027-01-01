@@ -128,7 +128,7 @@ def test_reader_rules(tmp_path: Path, reader: str):
         return json.loads((site / "index.json").read_text())["entries"]
 
     entries = build()
-    assert len(entries) == 6
+    assert len(entries) == len(KINDS)
     assert all(not e["examples"] for e in entries)
     write_iq(
         tmp_path / "recordings",
@@ -137,12 +137,12 @@ def test_reader_rules(tmp_path: Path, reader: str):
     )
     (tmp_path / "test.mp3").write_bytes(b"fixture")
     entries = build()
-    assert sum(not e["examples"] for e in entries) == 3
+    assert all(e["examples"] for e in entries)
     assert all(
         e["certainty"] == ("decoded" if reader == "messages" else "measured") for e in entries
     )
-    clips = {e["examples"][0]["f"]: e for e in entries if e["examples"]}
-    assert set(clips) == {150, 150.001, 150.002}
+    clips = {e["examples"][0]["f"]: e for e in entries}
+    assert set(clips) == {HZ / 1e6 + i / 1000 for i in range(len(KINDS))}
     for freq, entry in clips.items():
         (sample,) = entry["examples"]
         assert ("audio" in sample) == (freq != 150)

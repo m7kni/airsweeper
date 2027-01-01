@@ -107,17 +107,24 @@ def test_tetra_public_saved_signalling_and_text(tmp_path):
         ("Café", 130, 1),
         ("雪", 130, 26),
     }
-    for row in [*calls.values(), *text]:
-        assert not row.keys() & {
-            "call_id",
-            "source",
-            "destination",
-            "data_hex",
-            "frame_hex",
-            "message_reference",
-            "timestamp",
-        }
+    for row in calls.values():
+        assert row["call_id"] == 17
+        assert row["frame_hex"] and row["certainty"] == "decoded"
+        assert row.keys().isdisjoint({"source", "destination", "data_hex"})
         assert {p["role"] for p in row["parties"]} == {"network"}
+    sender = {"scheme": "tetra-ssi", "role": "sender", "value": str(_ALL_STATIONS)}
+    for row in text:
+        assert row["source"] == _ALL_STATIONS
+        assert row["data_hex"] and row["frame_hex"]
+        assert row["certainty"] == "decoded"
+        assert sender in row["parties"]
+        assert {p["role"] for p in row["parties"]} == {"network", "sender"}
+    tl_rows = {row["message_reference"]: row for row in text if row["protocol_id"] == 130}
+    assert set(tl_rows) == {0xA5, 0x35}
+    assert tl_rows[0xA5]["short_form_report"] is False
+    assert tl_rows[0x35]["short_form_report"] is True
+    assert tl_rows[0x35]["timestamp"] == 0x410800
+    assert "timestamp" not in tl_rows[0xA5]
 
 
 def test_tetra_public_rejects_private_unsupported_and_malformed_frames():
@@ -125,18 +132,25 @@ def test_tetra_public_rejects_private_unsupported_and_malformed_frames():
     release = "01000110" + call + "001010"
     malformed = _resource(release)
     malformed[76] = 1  # A second one after the real marker is not fill.
+    # An encrypted MAC-RESOURCE keeps its clear header and withholds only the ciphertext.
+    encrypted = [
+        row
+        for _, row in blocks(_downlink(_resource(release, encrypted=True)))
+        if row["type"] != "sync"
+    ]
+    assert encrypted and all(row["type"] == "mac-resource" for row in encrypted)
+    assert all(row["broadcast_address"] == _ALL_STATIONS for row in encrypted)
+    assert all(row["encrypted"] is True and row["payload_skipped"] is True for row in encrypted)
+    assert all("frame_hex" not in row and "data_hex" not in row for row in encrypted)
     # ITSI attach has no SSI option here and the resource has no individual recipient.
     registration = "00101010110"
     frames = [
-        _resource(release, encrypted=True),
         _resource(release[:-1] + "1" + "1001010"),  # optional elements on all-stations summary
         _resource(registration),  # all-stations MM is not addressed registration
         malformed,
-        _resource(_sds(b"\x02\x00\xc1", sender=42)),
-        _resource(_sds(b"\x82\x00\x35\x01OK"), address=42),
+        _resource(_sds(b"\x02\x00\xc1", sender=42)),  # invalid GSM padding
         _resource(_sds(b"\x82\x10\x35\x01OK")),  # report, not transfer
-        _resource(_sds(b"\x82\x01\x35\x01OK")),  # store and forward
-        _resource(_sds(b"\x82\x04\x35\x01OK")),  # asks for delivery report
+        _resource(_sds(b"\x82\x01\x35\x01OK")),  # truncated store and forward control
         _resource(_sds(b"\x82\x00\x35\x81OK")),  # timestamp takes three octets
         _resource(_sds(b"\x82\x00\x35\x81\x41\x08\x3cOK")),  # invalid minute
         _resource(_sds(b"\x09\x1aA")),  # odd UTF-16BE length
@@ -248,7 +262,7 @@ def test_tetra_clear_mm_attach_and_cmce_point_to_point(tmp_path):
     assert attach["ssi"] == 1001
     assert attach["groups"][0]["gssi"] == 5001
     assert {"scheme": "tetra-ssi", "role": "receiver", "value": "1001"} in attach["parties"]
-    assert attach["certainty"] == "measured" and attach["frame_hex"] and "content" not in attach
+    assert attach["certainty"] == "decoded" and attach["frame_hex"] and "content" not in attach
     assert rows["d-location-update-reject"]["reject_cause"] == 5
     assert (
         rows["d-location-update-proceeding"]["ssi"],
@@ -309,7 +323,8 @@ def test_tetra_addressed_signalling_without_options(tmp_path):
         assert {key: row[key] for key in expected} == expected
         assert row["destination"] == 42 and row["optional_elements"] is False
         assert {"scheme": "tetra-ssi", "role": "receiver", "value": "42"} in row["parties"]
-        assert row["encryption_mode"] == 0 and row["certainty"] == "measured"
+        assert row["encryption_mode"] == 0
+        assert row["certainty"] == "decoded"
         assert row["frame_hex"] and row.keys().isdisjoint({"content", "text"})
         if name == "d-location-update-accept":
             assert "ssi" not in row
@@ -317,14 +332,22 @@ def test_tetra_addressed_signalling_without_options(tmp_path):
             assert row["call_id"] == 17
 
     marked_frames = [_resource(pdu, address=42, encrypted=True) for pdu, _, _ in cases]
-    assert {row["type"] for _, row in blocks(_downlink(*marked_frames))} == {"sync"}
+    marked = [row for _, row in blocks(_downlink(*marked_frames)) if row["type"] != "sync"]
+    assert marked and all(row["type"] == "mac-resource" for row in marked)
+    assert all(row["destination"] == 42 and row["encryption_mode"] == 1 for row in marked)
+    assert all(row["encrypted"] is True and row["payload_skipped"] is True for row in marked)
+    assert all("frame_hex" not in row and "data_hex" not in row for row in marked)
+    assert all(
+        {"scheme": "tetra-ssi", "role": "receiver", "value": "42"} in row["parties"]
+        for row in marked
+    )
 
 
-def test_tetra_mm_and_cmce_reject_encrypted_security_and_near_miss():
+def test_tetra_clear_headers_beside_encryption_bits_and_reject_near_miss():
     call = f"{29:014b}"
     # Security MM PDUs (D-OTAR=0, D-AUTHENTICATION=1), ciphered MM reject,
     # encrypted CMCE D-TX-INTERRUPT (enc=1), encrypted D-CONNECT basic service,
-    # and MAC-encrypted D-LOCATION UPDATE ACCEPT must all be rejected.
+    # and MAC-encrypted D-LOCATION UPDATE ACCEPT all retain their clear headers.
     d_otar = "001" + "0000" + "00000000"
     d_auth = "001" + "0001" + "00000000"
     ciphered_reject = "001" + "0111" + "011" + "00101" + "1" + "0000000000" + "0"
@@ -351,16 +374,36 @@ def test_tetra_mm_and_cmce_reject_encrypted_security_and_near_miss():
     truncated_connect = "01000010" + call + "01001001011" + "01" + "0000"
     # A D-RELEASE with O=0 cannot have extra data before the fill marker.
     extra_release = "01000110" + call + "000010" + "01010101"
-    frames = [
-        _resource(d_otar, address=42),
-        _resource(d_auth, address=42),
+    accepted = [
         _resource(ciphered_reject, address=42),
         _resource(enc_interrupt, address=42),
         _resource(enc_connect, address=42),
         _resource(loc_accept, address=42, encrypted=True),
+    ]
+    rows = {}
+    for _, row in blocks(_downlink(*accepted)):
+        if row["type"] != "sync":
+            rows.setdefault(row["type"], row)
+    assert set(rows) == {"d-location-update-reject", "d-tx-interrupt", "d-connect", "mac-resource"}
+    reject = rows["d-location-update-reject"]
+    assert reject["cipher_control"] is True and reject["ciphering_parameters"] == 0
+    assert reject["reject_cause"] == 5 and reject["certainty"] == "decoded"
+    assert reject["frame_hex"]
+    interrupt = rows["d-tx-interrupt"]
+    assert interrupt["encryption_control"] is True and interrupt["reserved"] is False
+    assert interrupt["call_id"] == 29 and interrupt["certainty"] == "decoded"
+    assert interrupt["frame_hex"]
+    connect = rows["d-connect"]
+    assert connect["basic_service"] == 16 and connect["call_id"] == 29
+    assert connect["certainty"] == "decoded" and connect["frame_hex"]
+    mac = rows["mac-resource"]
+    assert mac["encrypted"] is True and mac["payload_skipped"] is True
+    assert mac["destination"] == 42 and "frame_hex" not in mac and "data_hex" not in mac
+    rejected = [
+        _resource(d_otar, address=42),
+        _resource(d_auth, address=42),
         _resource(security_option, address=42),
         _resource(truncated_connect, address=42),
         _resource(extra_release, address=42),
     ]
-    rows = [row for _, row in blocks(_downlink(*frames)) if row["type"] != "sync"]
-    assert not rows
+    assert {row["type"] for _, row in blocks(_downlink(*rejected))} == {"sync"}

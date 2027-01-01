@@ -11,6 +11,7 @@ from starlette.responses import Response
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import create_app
+from airsweeper.viewer.query.parse import _LISTS
 from airsweeper.web.app import Guard
 from tests.viewer.test_app import settings
 
@@ -96,6 +97,22 @@ def test_busy_content_keeps_full_contrast(tmp_path: Path) -> None:
 
 def test_shared_scripts() -> None:
     _scripts()
+
+
+def test_list_filters_match_backend() -> None:
+    source = (
+        Path(__file__).resolve().parents[2] / "src/airsweeper/viewer/static/core/search-complete.js"
+    ).read_text()
+    match = re.search(r"const LISTS = new Set\(\[(.*?)\]\);", source, re.DOTALL)
+    assert match, "search-complete.js has no LISTS set"
+    frontend = set(re.findall(r'"([^"]+)"', match.group(1)))
+    assert frontend == set(_LISTS)
+
+
+def test_transcript_state_autocomplete() -> None:
+    _scripts(
+        "--test-name-pattern=search autocomplete splits transcript_state comma lists and keeps quoted values whole"
+    )
 
 
 def test_readable_identity_names() -> None:

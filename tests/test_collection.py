@@ -85,7 +85,8 @@ def test_static_import_and_edit(tmp_path: Path):
     page = (site / "e/old.html").read_text()
     assert "&lt;test&gt;" in page and "Corrected" in page
     items = {e["slug"]: e for e in json.loads((site / "index.json").read_text())["entries"]}
-    assert "skip" not in items and items["no"]["examples"] == []
+    assert set(items) == {"old", "skip", "no"}
+    assert all(items[slug]["examples"] for slug in items)
     assert items["old"]["count"] == 5
     (sample,) = items["old"]["examples"]
     assert sample["pinned"] and (site / sample["iqmeta"]).read_bytes() == b"fixture"
@@ -193,20 +194,33 @@ def test_published_gallery_presentation(tmp_path: Path):
     assert (library / DB).read_bytes() == stored
 
 
-@pytest.mark.parametrize("name", ["ACARS", "VDL2", "VDL Mode 2", "ADS-B", "adsb", "Mode S", "AIS"])
-def test_exclusions(name: str):
-    from airsweeper.web.collection import policy
-
-    assert policy(name) == "omit"
-
-
 @pytest.mark.parametrize(
-    "name", ["FM broadcast", "Broadcast FM", "DAB+", "GSM", "5G", "LTE", "mobile-network", "NR"]
+    "name",
+    [
+        "ACARS",
+        "VDL2",
+        "VDL Mode 2",
+        "ADS-B",
+        "adsb",
+        "Mode S",
+        "AIS",
+        "FM broadcast",
+        "Broadcast FM",
+        "DAB+",
+        "GSM",
+        "5G",
+        "LTE",
+        "mobile-network",
+        "NR",
+        "UMTS",
+        "FRMCS",
+        "NB-IoT",
+    ],
 )
-def test_metadata(name: str):
+def test_previously_excluded_or_metadata_names_keep(name: str):
     from airsweeper.web.collection import policy
 
-    assert policy(name) == "metadata"
+    assert policy(name) == "keep"
 
 
 @pytest.mark.parametrize("new_name", ["DAB", "AIS", "Better identification"])
@@ -247,17 +261,12 @@ def test_reclassified_legacy_snapshot(tmp_path: Path, new_name: str):
     (original,) = build()
     iq = tmp_path / "private/site" / original["examples"][0]["iq"]
     entry.update(name=new_name, certainty="measured", examples=[])
-    updated = build()
-    if new_name == "AIS":
-        assert updated == [] and not iq.exists()
-    else:
-        (current,) = updated
-        assert current["name"] == new_name
-        assert iq.exists() == (new_name != "DAB")
-        if new_name == "DAB":
-            entry.update(name="Original", certainty="likely", examples=[{"iq": "test.sigmf-data"}])
-            (replayed,) = build()
-            assert replayed["name"] == "DAB" and not replayed["examples"]
+    (current,) = build()
+    assert current["name"] == new_name
+    assert current["examples"] and iq.exists()
+    entry.update(name="Original", certainty="likely", examples=[{"iq": "test.sigmf-data"}])
+    (replayed,) = build()
+    assert replayed["name"] == new_name and replayed["examples"]
 
 
 def import_cases():
@@ -267,30 +276,30 @@ def import_cases():
     clear = ("Confirmed", "measured")
     strong = ("Confirmed", "decoded")
     forbidden = ("ACARS", "decoded")
-    metadata = ("DAB", "measured")
+    broadcast = ("DAB digital radio", "measured")
     # Three snapshots, expected identification, expected publication policy.
     return [
-        ((weak, blocked, weak), blocked, "omit"),
+        ((weak, blocked, weak), blocked, "keep"),
         ((suspect, clear, strong), strong, "keep"),
-        ((suspect, clear, forbidden), forbidden, "omit"),
+        ((suspect, clear, forbidden), forbidden, "keep"),
         ((suspect, blocked, strong), strong, "keep"),
-        ((suspect, blocked, forbidden), forbidden, "omit"),
+        ((suspect, blocked, forbidden), forbidden, "keep"),
         ((suspect, weak, suspect), weak, "keep"),
-        ((suspect, weak, blocked), blocked, "omit"),
+        ((suspect, weak, blocked), blocked, "keep"),
         ((weak, blocked, strong), strong, "keep"),
         ((weak, blocked, clear), clear, "keep"),
-        ((weak, clear, forbidden), forbidden, "omit"),
-        ((weak, blocked, forbidden), forbidden, "omit"),
-        ((blocked, clear, forbidden), forbidden, "omit"),
+        ((weak, clear, forbidden), forbidden, "keep"),
+        ((weak, blocked, forbidden), forbidden, "keep"),
+        ((blocked, clear, forbidden), forbidden, "keep"),
         ((blocked, clear, strong), strong, "keep"),
         ((blocked, strong, forbidden), strong, "keep"),
-        ((weak, metadata, blocked), metadata, "metadata"),
-        ((metadata, clear, blocked), clear, "keep"),
-        ((metadata, strong, weak), strong, "keep"),
-        ((weak, metadata, weak), metadata, "metadata"),
+        ((weak, broadcast, blocked), broadcast, "keep"),
+        ((broadcast, clear, blocked), broadcast, "keep"),
+        ((broadcast, strong, weak), strong, "keep"),
+        ((weak, broadcast, weak), broadcast, "keep"),
         ((weak, clear, strong), strong, "keep"),
         ((weak, clear, ("Another", "measured")), clear, "keep"),
-        ((blocked, ("ACARS", "measured"), weak), blocked, "omit"),
+        ((blocked, ("ACARS", "measured"), weak), blocked, "keep"),
     ]
 
 
@@ -419,12 +428,43 @@ def test_upgrade_unknown_exclusion(tmp_path: Path):
         for name, level, visible in (
             ("Original", "likely", False),
             ("AIS", "measured", False),
-            ("Original", "measured", True),
+            ("Original", "measured", False),
+            ("Original", "decoded", True),
         ):
             entry.update(name=name, certainty=level)
             (tmp_path / "index.json").write_text(json.dumps({"entries": [entry]}))
             migrate(db, tmp_path)
             assert db.execute("SELECT count(*) FROM sightings").fetchone()[0] == int(visible)
+
+
+def test_known_legacy_omission_restored_when_policy_keeps(tmp_path: Path):
+    import json
+
+    from airsweeper.web.gallery import migrate
+
+    with closing(connect(tmp_path)) as db, db:
+        db.execute("INSERT INTO omitted VALUES('item','AIS',2)")
+        entry = {
+            "slug": "item",
+            "name": "AIS",
+            "certainty": "measured",
+            "category": "signal",
+            "bands": ["VHF"],
+            "methods": [],
+            "measurements": {},
+            "where": "VHF",
+            "frequencies": [],
+            "alternatives": [],
+            "first": "2025",
+            "last": "2025",
+            "count": 1,
+            "strength": 12,
+            "examples": [],
+        }
+        (tmp_path / "index.json").write_text(json.dumps({"entries": [entry]}))
+        migrate(db, tmp_path)
+        assert db.execute("SELECT count(*) FROM sightings").fetchone()[0] == 1
+        assert not db.execute("SELECT 1 FROM omitted").fetchone()
 
 
 @pytest.mark.parametrize("edited", [False, True])
@@ -581,10 +621,14 @@ def test_added_audio_survives_encryption_and_reclassification(tmp_path: Path):
         publish(db, site)
         audio = site / "media/event-audio.mp3"
         assert audio.read_bytes() == b"added"
-        for kind, level, encrypted in (("Test", 1, True), ("DAB", 2, False), ("AIS", 3, False)):
+        for kind, level, encrypted, audible in (
+            ("Test", 1, True, False),
+            ("DAB", 2, False, True),
+            ("AIS", 3, False, True),
+        ):
             add(db, replace(original, kind=kind, level=level, encrypted=encrypted))
             publish(db, site)
-            assert not audio.exists()
+            assert audio.exists() == audible
             assert (
                 db.execute("SELECT data FROM media WHERE example='event'").fetchone()[0] == b"added"
             )
@@ -593,7 +637,7 @@ def test_added_audio_survives_encryption_and_reclassification(tmp_path: Path):
         assert audio.read_bytes() == b"added"
 
 
-def test_excluding_one_merged_event_keeps_the_other_visible(tmp_path: Path):
+def test_reclassified_events_keep_examples_visible(tmp_path: Path):
     import json
     from dataclasses import replace
 
@@ -624,15 +668,11 @@ def test_excluding_one_merged_event_keeps_the_other_visible(tmp_path: Path):
         groups = dict(db.execute("SELECT id,slug FROM sightings"))
         edit(db, "pin", groups["a"], "a")
         edit(db, "merge", groups["a"], groups["b"])
-        for event, expected in (
-            (replace(a, kind="AIS", level=2), {"b"}),
-            (a, {"b"}),
-            (replace(a, level=3), {"a", "b"}),
-        ):
+        for event in (replace(a, kind="AIS", level=2), a, replace(a, level=3)):
             add(db, event)
             publish(db, tmp_path / "site")
-            (entry,) = json.loads((tmp_path / "site/index.json").read_text())["entries"]
-            assert {ex["id"] for ex in entry["examples"]} == expected
-            assert entry["slug"] == groups["b"]
-            assert entry["count"] == len(expected)
+            entries = json.loads((tmp_path / "site/index.json").read_text())["entries"]
+            examples = {ex["id"] for entry in entries for ex in entry["examples"]}
+            assert examples == {"a", "b"}
             assert db.execute("SELECT count(*) FROM media").fetchone()[0] == 2
+            assert not db.execute("SELECT 1 FROM withheld").fetchone()

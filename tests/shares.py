@@ -149,12 +149,22 @@ def balanced_share(
     return sorted(chosen)
 
 
+# Pure unit tests under tests/viewer/ that need neither PostgreSQL nor the search extra.
+ORDINARY_VIEWER = {"test_identity_schemes"}
+
+
 def files(search: bool, part: str) -> list[str]:
     """Select whole modules so module fixtures and all parameter values stay together."""
     tests = Path("tests")
     paths = set(tests.rglob("test_*.py")) | set(tests.rglob("*_test.py"))
     selected = [
-        str(p) for p in paths if (p.stem in SEARCH or p.is_relative_to(tests / "viewer")) == search
+        str(p)
+        for p in paths
+        if (
+            p.stem in SEARCH
+            or (p.is_relative_to(tests / "viewer") and p.stem not in ORDINARY_VIEWER)
+        )
+        == search
     ]
     chosen = share(selected, part, SECONDS, 6)
     # xdist takes whole modules for search and short batches for ordinary

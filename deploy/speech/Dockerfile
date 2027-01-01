@@ -6,7 +6,7 @@ WORKDIR /speech
 
 FROM build-python AS prepare
 COPY deploy/speech/export.lock ./
-RUN uv pip install --only-binary :all: --system --no-cache -r export.lock && optimum-cli export openvino --help >/dev/null
+RUN uv pip install --require-hashes --only-binary :all: --system --no-cache -r export.lock && optimum-cli export openvino --help >/dev/null
 COPY deploy/speech/models.py deploy/speech/sources.sha256 ./
 ENV HOME=/tmp HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_DISABLED=1 \
     TOKENIZERS_PARALLELISM=false OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=2 OMP_NUM_THREADS=2
@@ -24,7 +24,7 @@ RUN python -m pip uninstall -y pip && rm -r /usr/local/lib/python3.12/ensurepip
 FROM model-python AS model
 COPY deploy/speech/runtime.lock ./
 # Do not redistribute the optional bundled FFmpeg. Build the MP3 reader below.
-RUN uv pip install --only-binary :all: --system --no-cache -r runtime.lock && \
+RUN uv pip install --require-hashes --only-binary :all: --system --no-cache -r runtime.lock && \
     rm -f /usr/local/lib/python3.12/site-packages/imageio_ffmpeg/binaries/ffmpeg-*
 
 FROM python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS job-python

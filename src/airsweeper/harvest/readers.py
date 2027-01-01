@@ -34,8 +34,10 @@ BY_TYPE = {
     "ax25-9600": ("packet-ax25",),
     "aprs": ("packet-ax25", "listen-aprs"),
     "pocsag": ("packet-pocsag", "packet-pocsag-512-batch"),
-    "am-voice": ("listen-am",),
+    "am-voice": ("listen-am", "listen-airband-am", "listen-military-am"),
     "nfm-voice": ("listen-nfm", "packet-dcs"),
+    "ssb-voice": ("listen-usb", "listen-lsb", "listen-wefax"),
+    "fsk-device": ("packet-slotted-fsk", "packet-repeated-block-fsk"),
     **dict.fromkeys(
         ("mdc1200", "fleetsync", "dtmf", "zvei", "ccir", "eea"),
         (f"listen-{events.FM_SIGNALLING}",),
@@ -72,8 +74,6 @@ MANUAL = {
     ),
     **dict.fromkeys(
         (
-            "listen-airband-am",
-            "listen-military-am",
             "listen-amateur-fm",
             "listen-business-fm",
             "listen-repeater-fm",
@@ -82,15 +82,11 @@ MANUAL = {
         ),
         "Choose a service profile for this voice channel.",
     ),
-    **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
-    "listen-wefax": "Choose the weather fax USB dial and tune 1900 Hz above it.",
     **dict.fromkeys(
         (
             "packet-beacon-homing",
-            "packet-slotted-fsk",
             "packet-short-sync-fsk",
             "packet-paired-mark-ook",
-            "packet-repeated-block-fsk",
             "listen-x2-tdma",
         ),
         "No distinct scan type for this mode.",

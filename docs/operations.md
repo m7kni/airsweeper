@@ -356,12 +356,10 @@ Reed-Solomon identifier has already identified PSK63 on that channel.
 Use `detector` only for an independent detection of that mode on the
 requested channel, or `checked-frame` for a previous checked message in
 a checked mode. These are assertions from the channel planner. Use
-`manual` for a targeted trial inside a supported amateur band. Neither
-manual selection nor a band-plan entry suffices for fldigi text. Only
+`manual` for a targeted trial inside a supported amateur band. A
+band-plan entry alone does not suffice for fldigi text: `manual`,
 `detector` or `rsid` can enable it. The native Morse reader looks for
 keying first. RTTY and PSK31 require their own framing or phase evidence.
-The harvest rejects unchecked text if the reader also produces text from
-a frequency-shifted copy. It never stores the control output.
 
 The work settings and accepted events include `admission_reason`.
 The `amateur_rejections` table records counts by channel, reader, minute,
@@ -1322,13 +1320,12 @@ Open `my-signals/site/index.html` locally. Each page gives the entry and example
 The site includes downloadable samples and may contain speech. Keep it private.
 A merge keeps the destination name if both names were corrected, combines notes and keeps the old link.
 Use `unpin` to put an automatically generated example back into selection.
-Imports preserve pinned clips and media you added yourself. If a stronger identification
-excludes a format or limits it to metadata, those clips stay in the private database
-and its backups. The next build removes them from the site. The same rule hides
-sound for encrypted calls. A weaker identification cannot undo the stronger one.
+Imports preserve pinned clips and media you added yourself. The collection keeps all
+signal types and their sample media. Sound for encrypted calls is hidden from the site.
+A weaker identification cannot undo the stronger one.
 
 The legacy importer reads the original static index and its media together.
-Imported examples start pinned. Excluded formats leave an explanation at the old address.
+Imported examples start pinned. Older excluded entries keep an explanation at the old address.
 Use `restore BACKUP_FOLDER` with a configuration pointing at a new, absent collection folder.
 Restore checks the SHA-256 digest before copying. Use only your own trusted backups.
 Keep the database even if you discard the generated site. Run `build` to recreate the pages.
@@ -1423,5 +1420,5 @@ their original size. Allow space for both the collection and the offline site.
 
 The plots show time from left to right. Download both SigMF files with matching names to open a cut.
 AM and FM previews show what demodulation sounds like. Digital calls use available decoded audio.
-The collection skips ACARS, VDL2, ADS-B, Mode S and AIS. Broadcast FM, DAB and mobile networks
-keep metadata only. Encrypted calls have no sound. The rules depend on the identification supplied by the source.
+The collection keeps all sighting types and their sample media, including ACARS, VDL2, ADS-B,
+Mode S, AIS, broadcast and mobile signals. Encrypted calls have no sound.

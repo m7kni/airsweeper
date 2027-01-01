@@ -5,6 +5,7 @@ import importlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -21,6 +22,24 @@ from packaging.tags import compatible_tags, cpython_tags
 from packaging.utils import parse_wheel_filename
 
 SPEECH = Path("deploy/speech")
+
+
+def _lock_entries(lock):
+    """Join hashed continuations, then separate each requirement from its digests."""
+    entries = []
+    current = ""
+    for raw in (SPEECH / lock).read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        current += line.removesuffix("\\").rstrip() + " "
+        if line.endswith("\\"):
+            continue
+        requirement, *hashes = current.strip().split(" --hash=sha256:")
+        entries.append((Requirement(requirement), hashes))
+        current = ""
+    assert not current, f"unterminated requirement in {lock}"
+    return entries
 
 
 def test_speech_interpreters(monkeypatch):
@@ -42,10 +61,10 @@ def test_speech_interpreters(monkeypatch):
         version = stages[stage].removeprefix("python:").split("-")[0]
         minor = version.rsplit(".", 1)[0]
         python = tuple(map(int, minor.split(".")))
-        wheels = [line for line in (SPEECH / lock).read_text().splitlines() if " @ " in line]
+        wheels = [requirement for requirement, _ in _lock_entries(lock) if requirement.url]
         assert wheels
-        for line in wheels:
-            url = Requirement(line).url
+        for requirement in wheels:
+            url = requirement.url
             assert url
             path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
             tags = parse_wheel_filename(Path(path).name)[3]
@@ -55,6 +74,29 @@ def test_speech_interpreters(monkeypatch):
             assert tags & supported, f"{stage} Python incompatible with {lock}"
         if stage == "model":
             assert worker["PYTHON"] == f"/opt/model/bin/python{minor}"
+
+
+@pytest.mark.parametrize("lock", ("runtime.lock", "export.lock"))
+def test_speech_install_requires_hashes(lock):
+    dockerfile = (SPEECH / "Dockerfile").read_text().splitlines()
+    [command] = [
+        line
+        for line in dockerfile
+        if line.startswith("RUN uv pip install") and f"-r {lock}" in line
+    ]
+    assert "--require-hashes" in command.split("&&", 1)[0]
+
+
+@pytest.mark.parametrize("lock", ("runtime.lock", "export.lock", "nvidia.lock"))
+def test_speech_locks_have_complete_sha256_hashes(lock):
+    entries = _lock_entries(lock)
+    assert entries
+    for requirement, hashes in entries:
+        assert hashes, f"{requirement.name} has no SHA-256 hash in {lock}"
+        for digest in hashes:
+            assert re.fullmatch(r"[0-9a-f]{64}", digest), (
+                f"invalid SHA-256 hash for {requirement.name} in {lock}"
+            )
 
 
 @pytest.fixture

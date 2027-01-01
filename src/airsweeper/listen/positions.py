@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.signal import firwin
@@ -30,6 +30,7 @@ class Fix:
     altitude_m: float | None = None
     speed_kmh: float | None = None
     course_deg: int | None = None
+    slot: int | None = None
 
 
 def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
@@ -190,10 +191,17 @@ def checked(mode: str, log: str) -> Iterator[Fix]:
             if fix := _m17(bytes.fromhex("".join(re.findall(r"\[([0-9A-F]{2})\]", match[1])))):
                 yield fix
     if mode == "dmr":
+        slot_marks = [
+            (match.start(), int(match[1]))
+            for match in re.finditer(r"\bSLOT ([12])\b", log, re.IGNORECASE)
+        ]
         for match in re.finditer(r"Multi Block PDU Message((?:\n  [0-9A-F]{2,24})+)", log):
             text = "".join(match[1].split())
             if len(text) % 2 == 0 and (fix := _lrrp(bytes.fromhex(text))):
-                yield fix
+                slot = next(
+                    (number for at, number in reversed(slot_marks) if at < match.start()), None
+                )
+                yield replace(fix, slot=slot)
     if mode == "dstar":
         for match in re.finditer(r"DATA: \$\$CRC([0-9A-Fa-f]{4}),([ -~]+)", log):
             body = match[2].encode("ascii")
@@ -228,7 +236,7 @@ def checked(mode: str, log: str) -> Iterator[Fix]:
 def embedded(bank: radio.Bank) -> Iterator[Fix]:
     """ETSI TS 102 361-2 location LC. Require FEC, column parity and the five-bit check."""
     reading = radio.read_dmr(bank)
-    if not reading or reading.private:
+    if not reading:
         return
     symbols = bank.symbols(radio.DMR)
     for hit in reading.hits:
