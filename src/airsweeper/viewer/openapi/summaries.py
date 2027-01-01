@@ -603,25 +603,53 @@ OPERATIONS = {
         description="Use full item keys in omit. A merge needs a different group with members.",
     ),
     "GET /devices": op(
-        obj(
-            devices=arr(_DEVICE),
-            after=nullable(AFTER),
-            next=nullable(S),
-            series=arr(_SERIES),
-            more_series=B,
-            recent=arr(_RECEPTION),
+        either(
+            obj(
+                devices=arr(_DEVICE),
+                after=nullable(AFTER),
+                next=nullable(S),
+                series=arr(_SERIES),
+                more_series=B,
+                recent=arr(_RECEPTION),
+            ),
+            obj(
+                channels=arr(
+                    obj(
+                        protocol=S,
+                        title=S,
+                        freq_hz=I,
+                        latest=T,
+                        metrics=arr(
+                            obj(
+                                name=S,
+                                unit=nullable(S),
+                                readings=I,
+                                min=N,
+                                max=N,
+                            )
+                        ),
+                    )
+                ),
+                after=nullable(AFTER),
+                next=nullable(S),
+                series=arr(_SERIES),
+                more_series=B,
+            ),
         ),
         query={
             **_SPAN,
-            "tab": enum("sensors", "meters") | {"default": "sensors"},
+            "tab": enum("sensors", "meters", "telemetry") | {"default": "sensors"},
             "device": _WHO,
+            "protocol": _TEXT | {"description": "For one telemetry channel, also supply freq_hz."},
+            "freq_hz": I | {"minimum": 0, "maximum": 2**63 - 1},
             "name": _TEXT,
             "unit": _TEXT,
             "after": AFTER,
         },
         description="Next is an alias for after. A device adds up to 12 series and 25 recent receptions. "
-        "Series above 240 readings use buckets instead of points. Name and unit filter readings "
-        "without lowering reception counts.",
+        "The telemetry tab groups unattributed readings by protocol and frequency. Selecting a channel "
+        "adds up to 12 series. Series above 240 readings use buckets instead of points. Name and unit "
+        "filter readings without lowering a device's reception count.",
     ),
     "GET /packets": op(
         obj(
