@@ -299,7 +299,14 @@ def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
     assert capsys.readouterr().out == a
     row = json.loads(a)
     assert row["channels"][:2] == [first[1], second[1]]
-    assert row["cost"] == 8
+    assert [channel.rsplit(":", 1)[1] for channel in row["channels"][2:]] == [
+        "packet-pocsag",
+        "packet-pocsag-512-batch",
+        "pocsag",
+    ]
+    # The detected 512 baud batch adds one reader, not another pass.
+    assert row["seconds"] == 2 and row["passes"] == 1
+    assert row["cost"] == 10
 
 
 def test_manual_width_replaces_duplicate_tunings(scan, capsys):
