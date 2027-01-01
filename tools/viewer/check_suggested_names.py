@@ -5,13 +5,15 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 from playwright.sync_api import Page, expect
 
 from airsweeper import reference
 from tests.test_reference import HEAD
+from tests.viewer.data import calls
 from tools.viewer import check_calls, check_suggestions
 from tools.viewer.check_edits import activate
 from tools.viewer.check_search import settled, visit
@@ -170,6 +172,39 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     visit(page, viewer, "#/calls?tab=calls&freq=451000000")
     settled(page)
     expect(page.locator(f"#view .rows [data-key='{three}']")).to_contain_text("Example Council")
+
+    # Adopting from the Trunked channels table refreshes the row at once, and Undo reverts it.
+    dates = {"from": (calls.SIX - timedelta(minutes=10)).isoformat(), "to": calls.DAY.isoformat()}
+    visit(
+        page,
+        viewer,
+        "#/trunked?" + urlencode(dates | {"tab": "channels", "freq": CHANNEL_HZ}),
+    )
+    table = page.get_by_role("table", name="Trunked channels")
+    expect(table).to_be_visible()
+    row = table.locator("tbody tr").filter(has_text="451.000 MHz")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("Example Council")
+    press(row.get_by_role("button", name="Register lookup"))
+    register = page.get_by_role("dialog", name="Register lookup")
+    press(
+        register_row(register, "Example Network Ltd").get_by_role(
+            "button", name="Use as name...", exact=True
+        )
+    )
+    naming = page.get_by_role("dialog").filter(has_text="Name 451000000 on Channel")
+    expect(naming.get_by_role("textbox", name="Name")).to_have_value("Example Network Ltd")
+    press(naming.get_by_role("button", name="Save", exact=True))
+    expect(row).to_contain_text("Example Network Ltd")
+    expect(row).not_to_contain_text("Example Council")
+    assert named(viewer, CHANNEL_WHO) == "Example Network Ltd"
+
+    toast = page.locator("#toast")
+    press(toast.get_by_role("button", name="Undo", exact=True))
+    expect(toast).to_contain_text("1 of 1 undone")
+    expect(row).to_contain_text("Example Council")
+    expect(row).not_to_contain_text("Example Network Ltd")
+    assert named(viewer, CHANNEL_WHO) == "Example Council"
 
 
 def check(page: Page, viewer: Viewer) -> None:

@@ -3,6 +3,7 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { bars } from "../core/chart.js";
 import { h } from "../core/dom.js";
+import { editEvents } from "../core/editing.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { systemName } from "../core/names.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
@@ -417,6 +418,7 @@ function activity(view, ctx, selected, href, filters) {
       }
     },
     show(page) {
+      run?.stop();
       const { marker } = page;
       ctx.freeze(marker);
       const summary = h("div", { class: "trunk-breakdown", "aria-live": "polite" });
@@ -602,6 +604,9 @@ function render(view, source) {
   }), "Voice calls only");
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
     nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), voice, timeline && h("h2", {}, title), chosen.node));
+  editEvents.addEventListener("edited", () => {
+    if (view.isConnected) chosen.reload();
+  }, { signal: ctx.signal });
   views.set(view, chosen);
   chosen.reload();
 }
