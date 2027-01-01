@@ -863,6 +863,8 @@ def _decode_thermopro(row: dict, body: bytes, local_name: str) -> bool | None:
         return False
     if size >= 6 and local_name.startswith(("TP3", "TP59")):
         if body[0:2] in (b"\x88\xec", b"\xec\x88"):
+            if size < 7:
+                return None
             temp_raw = int.from_bytes(body[3:5], "little", signed=True)
             humidity = body[5]
             battery_value = body[6] & 3
@@ -1004,7 +1006,9 @@ def _advertisement(pdu, kind, raw, channel) -> dict | None:
         row["service_uuids"] = list(dict.fromkeys(uuids))
     if local_name is not None:
         row["local_name"] = local_name
-    if not withhold:
+    if withhold:
+        row["encrypted"] = True
+    else:
         row["frame_hex"] = raw.hex()
     return row
 

@@ -697,35 +697,39 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                 output.append(("messages", marked))
             continue
         if decoded.get("encrypted") or decoded.get("protected"):
-            if mode != "dmr" or not check:
+            if mode == "dmr" and check:
+                decoded = {
+                    k: decoded[k]
+                    for k in (
+                        "protected",
+                        "type",
+                        "slot_type",
+                        "slot",
+                        "colour",
+                        "level_db",
+                        "width_hz",
+                        "crc",
+                        # Who sent an encrypted message, to whom and how much. Never its content.
+                        "source",
+                        "destination",
+                        "group",
+                        "sap",
+                        "extended_sap",
+                        "packet_format",
+                        "manufacturer",
+                        "algorithm",
+                        "key_id",
+                        "blocks",
+                        "sequence",
+                        "payload_state",
+                    )
+                    if k in decoded
+                }
+            elif mode in CLEAR_BROADCAST_RATES and check:
+                # The reader already withheld the ciphertext and kept clear outer fields.
+                decoded = {k: v for k, v in decoded.items() if k not in ("frame_hex", "text")}
+            else:
                 continue
-            decoded = {
-                k: decoded[k]
-                for k in (
-                    "protected",
-                    "type",
-                    "slot_type",
-                    "slot",
-                    "colour",
-                    "level_db",
-                    "width_hz",
-                    "crc",
-                    # Who sent an encrypted message, to whom and how much. Never its content.
-                    "source",
-                    "destination",
-                    "group",
-                    "sap",
-                    "extended_sap",
-                    "packet_format",
-                    "manufacturer",
-                    "algorithm",
-                    "key_id",
-                    "blocks",
-                    "sequence",
-                    "payload_state",
-                )
-                if k in decoded
-            }
         if decoded.get("certainty") == "measured" and not check:
             item.update(
                 timing="measurement",
