@@ -189,6 +189,59 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         )
 
 
+@pytest.mark.parametrize("first_corroborated", [False, True], ids=["measured-only", "mixed"])
+def test_clear_broadcast_harvest_certainty_across_cuts(tmp_path, first_corroborated):
+    from tests.test_clear_payload_readers import _dect_burst
+
+    rate, hz, width = 4_608_000, 1_897_344_000, 1_728_000
+    iq = np.zeros(3 * rate, np.complex64)
+    expected = []
+    # Two trains land in different harvest cuts but in the same minute row.
+    for start, number, corroborated in ((0.2, 100, first_corroborated), (2.8, 200, False)):
+        for burst in range(3):
+            checked = corroborated or burst == 0
+            wave = _dect_burst(0x8E, 0x6F0F000000 | (number + burst), corrupt=not checked)
+            first = round(start * rate) + 201 + burst * 46_080
+            iq[first : first + len(wave)] = wave
+            if checked:
+                expected.append((number + burst, "decoded" if corroborated else "measured"))
+    write_scene(tmp_path, "trains", iq, hz, rate)
+    source = tmp_path / "trains.sigmf-meta"
+
+    for retain in (True, False):
+        folder = tmp_path / ("retained" if retain else "summary")
+        args = [
+            "harvest",
+            "--data",
+            str(folder),
+            "--jobs",
+            "1",
+            "--channel",
+            f"{hz}:{width}:packet-dect",
+        ]
+        assert cli.main([*args, *(["--retain"] if retain else []), str(source)]) == 0
+        with closing(sqlite3.connect(folder / "harvest.db")) as db:
+            [(state, certainty, count)] = db.execute(
+                "SELECT state,certainty,frames FROM harvest WHERE protocol='dect'"
+            ).fetchall()
+            frames = db.execute(
+                "SELECT passed,check_kind,fields FROM messages WHERE protocol='dect' ORDER BY sample_offset"
+            ).fetchall()
+        assert state == "found" and count == len(expected)
+        if retain:
+            fields = [json.loads(row[2]) for row in frames]
+            assert len({event["window_first"] for event in fields}) == 2
+            assert all((passed, check) == (1, "DECT A-field R-CRC") for passed, check, _ in frames)
+            assert [
+                (event["decoded"]["multiframe_number"], event["certainty"]) for event in fields
+            ] == expected
+            assert all(event["certainty"] == event["decoded"]["certainty"] for event in fields)
+        else:
+            assert not frames
+        want = "decoded" if first_corroborated else "measured"
+        assert certainty == want, "harvest certainty must reflect the strongest checked cut"
+
+
 def test_802154_secured_frame_keeps_clear_header_without_raw_payload(tmp_path):
     from airsweeper.harvest import decode, parse
     from airsweeper.model import Certainty
