@@ -70,8 +70,9 @@ def read(iq, rate, mode):
             for start, bits, offset, word in burst_formats._ppm_word_bursts(part, rate, taps):
                 if start < step:
                     at = i + start
-                    last = previous.get(bits)
-                    previous[bits] = at
+                    key = bits, word.tobytes()
+                    last = previous.get(key)
+                    previous[key] = at
                     if (
                         last is not None
                         and at - last <= step

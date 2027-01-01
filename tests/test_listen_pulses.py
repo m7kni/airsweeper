@@ -119,6 +119,23 @@ def test_ppm_corroborated_word_survives_a_later_row():
         assert row["decoded"]["frame_hex"] == expected
 
 
+def test_ppm_distinct_corroborated_words_in_one_train_are_kept():
+    rng = np.random.default_rng(5)
+    first = 0x123456789
+    second = 0x987654321
+    left, rate = pulses.ppm(rng, 36, 3, word=first)
+    right, _ = pulses.ppm(rng, 36, 3, word=second)
+    # Remove the generator padding so the two trains meet without a quiet gap.
+    iq = np.pad(np.concatenate([left[5000:-5000], right[5000:-5000]]), 5000)
+    rows = list(listen_pulses.read(iq, rate, "repeated-ppm"))
+    assert len(rows) == 2
+    assert [row["decoded"]["frame_hex"] for _, _, row in rows] == [
+        np.packbits(np.array([int(bit) for bit in f"{word:036b}"], dtype=np.uint8)).tobytes().hex()
+        for word in (first, second)
+    ]
+    assert all(row["partial_decode"]["reason"] == "repeat_only" for _, _, row in rows)
+
+
 @pytest.mark.parametrize("carrier", [0.0, 0.5])
 def test_quiet_gap_keeps_both_ppm_trains(carrier):
     separate, rate = pulses.ppm(np.random.default_rng(4), 36, 4)
