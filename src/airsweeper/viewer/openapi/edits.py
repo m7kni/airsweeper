@@ -468,7 +468,7 @@ OPERATIONS = {
     ),
     "GET /jobs": op(
         obj(
-            jobs=arr(obj(**JOB_FIELDS, optional={"file": S})) | {"maxItems": 100},
+            jobs=arr(obj(**JOB_FIELDS, optional={"file": S, "cancellable": B})) | {"maxItems": 100},
             optional={
                 "writable": B,
                 "actions": arr(
@@ -477,7 +477,7 @@ OPERATIONS = {
             },
         ),
         query={"controls": enum("1")},
-        description="Supply controls=1 for control versions and links to kept exports. "
+        description="Supply controls=1 for available controls and links to kept exports. "
         "The exports route still checks that each file is available and safe to download.",
     ),
     "GET /jobs/{id}": op(ref("Job")),

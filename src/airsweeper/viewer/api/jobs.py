@@ -16,11 +16,11 @@ async def newest(request: Request) -> JSONResponse:
     """List the newest jobs, with an opt-in summary of controls and export links."""
     settings = request.app.state.settings
     details = request.query_params.get("controls") == "1"
+    writable = bool(settings.edit_dsn)
     async with tables(request.app.state.db.read()) as conn:
-        rows = await jobs.newest(conn)
+        rows = await jobs.newest(conn, include_cancel=details and writable)
         if not details:
             return JSONResponse({"jobs": rows})
-        writable = bool(settings.edit_dsn)
         actions = (
             await operations.actionable(conn, clips=redecode.enabled(settings)) if writable else []
         )

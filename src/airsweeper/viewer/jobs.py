@@ -228,7 +228,17 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
     return _public(row)
 
 
-async def newest(conn: AsyncConnection, limit: int = 100) -> list[dict[str, Any]]:
+async def newest(
+    conn: AsyncConnection, limit: int = 100, *, include_cancel: bool = False
+) -> list[dict[str, Any]]:
+    """List recent jobs and, when requested by an editor, offer cancellation."""
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute("SELECT * FROM viewer.job ORDER BY seq DESC LIMIT %s", (limit,))
-        return [_public(row) for row in await cursor.fetchall()]
+        return [
+            _public(row) | ({"cancellable": True} if include_cancel and _cancellable(row) else {})
+            for row in await cursor.fetchall()
+        ]
+
+
+def _cancellable(row: dict[str, Any]) -> bool:
+    return row["state"] in ("waiting", "running") and not row["cancel"]
