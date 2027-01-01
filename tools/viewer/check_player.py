@@ -336,7 +336,7 @@ def end_and_seek(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(page.locator("dialog")).to_have_count(0)
     says(page, "Paused 2 of 2")
     assert place(page) == before
-    slider = player(page).get_by_role("slider")
+    slider = player(page).get_by_role("slider", name="Place in the call")
     slider.press("Home")
     expect(slider).to_have_value("0")
     press(page, "Play")
@@ -486,7 +486,7 @@ def controls(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
         page.evaluate("navigator.mediaSession.metadata.title")
         == player(page).locator(".player-title").inner_text()
     )
-    player(page).get_by_role("slider").fill("5")
+    player(page).get_by_role("slider", name="Place in the call").fill("5")
     press(page, "Audio controls")
     dialog = page.get_by_role("dialog")
     href = dialog.get_by_role("link", name="Link at").get_attribute("href")
@@ -502,7 +502,7 @@ def controls(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
         page.screenshot(path=Path(folder) / f"audio-{viewer.theme}.png")
     shut(page)
     watch(page)
-    player(page).get_by_role("slider").press("End")
+    player(page).get_by_role("slider", name="Place in the call").press("End")
     until(page, f"window.starts.length > 0 && {AUDIO}.currentTime < 2")
     assert starts(page) == [key["ex-night-early"]]
     press(page, "Replay Last")
