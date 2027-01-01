@@ -14,7 +14,7 @@ MODE = "inmarsat-c"
 def _packet(body):
     # Choose two octets that make the plain and weighted sums vanish modulo 256.
     n = len(body)
-    first = -sum((n - i) * byte for i, byte in enumerate(body)) % 256
+    first = -sum((n + 1 - i) * byte for i, byte in enumerate(body)) % 256
     return body + bytes((first, (-sum(body) - first) % 256))
 
 
