@@ -20,6 +20,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 from airsweeper.viewer import migrate
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import media
+from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.test_edits import digest
 from tests.viewer.test_media_catalogue import CENTRE, FAINT, SECRET, message
@@ -309,7 +310,10 @@ def _from_rows(page: Page, viewer: Viewer) -> None:
         first()
     visit("#/recordings")
     table = page.get_by_role("table", name="Recordings", exact=True)
-    table.locator("tbody tr").last.get_by_role("link").click()
+    [evening] = [recording for recording in data.recordings() if recording.name == "evening"]
+    last = table.locator("tbody tr").last
+    details = last.locator(f'a[href="#/recordings?recording={evening.source["uid"][:32]}"]')
+    last.get_by_role("link").and_(details).click()
     page.get_by_role("link", name="See its items").click()
     first()
 
