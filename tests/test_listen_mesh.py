@@ -1073,6 +1073,47 @@ def test_meshcore_advert_and_public_channel_and_store(tmp_path):
         assert stored_text == "EX-Node: hello public mesh"
 
 
+def test_meshcore_path_keeps_clear_fields_without_ciphertext(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from airsweeper import listen_store
+
+    header = 2 | (0x08 << 2)  # direct route, PATH payload, v1
+    dest_source_mac = bytes([0x01, 0x02, 0xAA, 0xBB])
+    ciphertext = b"invented-returned-path-ciphertext"
+    frame = bytes([header, 0x00]) + dest_source_mac + ciphertext
+    iq = np.pad(packet(list(frame), 8, 62500, 0x12, 16), 5000)
+    [(kind, row)] = _harvest(iq, 125000, "meshcore")
+    assert kind == "messages"
+    decoded = row["decoded"]
+    assert decoded["payload_type"] == "path"
+    assert decoded["destination_hash"] == "01"
+    assert decoded["source_hash"] == "02"
+    assert decoded["cipher_mac"] == "aabb"
+    assert "frame_hex" not in decoded
+    assert ciphertext.hex() not in repr(row)
+
+    db_path = tmp_path / "meshcore-path.db"
+    with listen_store.run(db_path, {}) as (db, run_id):
+        listen_store.write(
+            db,
+            run_id,
+            tmp_path,
+            [(kind, row)],
+            {"path": str(tmp_path / "invented.sigmf-meta")},
+        )
+    with closing(sqlite3.connect(db_path)) as db:
+        [(raw, fields)] = db.execute("SELECT raw, fields FROM messages").fetchall()
+    assert raw is None
+    assert "frame_hex" not in fields and ciphertext.hex() not in fields
+    stored = json.loads(fields)
+    assert stored["decoded"]["cipher_mac"] == "aabb"
+    assert stored["decoded"]["destination_hash"] == "01"
+    assert stored["decoded"]["source_hash"] == "02"
+
+
 def test_meshcore_same_hash_private_damaged_and_noise():
     import hashlib
 
