@@ -671,7 +671,9 @@ class PacketOverlap:
         self.counted = False
         self.previous: dict[tuple, list[dict]] = {}
 
-    def reconcile(self, first, stop, row, reports, *, identities=None, counted=False) -> None:
+    def reconcile(
+        self, first, stop, row, reports, *, identities=None, counted=False, retain=True
+    ) -> None:
         from airsweeper.listen_metadata import packet_identity
 
         current = defaultdict(list)
@@ -704,7 +706,7 @@ class PacketOverlap:
                     if prior is None:
                         break
                     if abs(sample - at(prior)) < self.tolerance:
-                        if identities is None:
+                        if retain:
                             # As with stored observation conflicts, the later cut owns the row.
                             prior["_packet_copy"] = True
                         self.row.frames -= 1
@@ -978,6 +980,14 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
 
 
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
+    if (
+        work.checkpoint
+        and not work.retain
+        and any(req.decoder == "listen-nxdn-data" for req in work.requests)
+    ):
+        # The control reader hands back private rows before summary reduction.
+        # An internal summary may count them in memory but must not journal them.
+        work = replace(work, checkpoint=False)
     try:
         return _attempt(work, parent)
     except _AcceleratorError:
@@ -1628,8 +1638,9 @@ def _scan(
                     counts = None
                     tracked_hit = False
                     overlap = packet_overlaps.get(request)
+                    # Only packet_events drops decoded fields before overlap matching.
                     identities: dict[int, tuple] | None = (
-                        {} if overlap is not None and not work.retain else None
+                        {} if name in PACKETS and overlap is not None and not work.retain else None
                     )
                     with job.reader(name):
                         if request in tracks:
@@ -1879,6 +1890,7 @@ def _scan(
                             accepted,
                             identities=identities,
                             counted=counts is not None,
+                            retain=work.retain,
                         )
                     if present and name in EXTRA and name not in signalling.MODULES:
                         row.state = "found"
