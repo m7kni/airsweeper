@@ -420,6 +420,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
  * sort: the order to pass to this list's page endpoint, if it offers a choice.
  * scope: a worklist that owns its request, response check, freeze body and matching playback.
+ * It can supply an expiry action when reloading the same address cannot recover.
  *
  * Call pause() from the screen's leave() and resume() from its resume(). A list that was thrown away
  * stops on its own.
@@ -771,7 +772,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   function trouble(error) {
     const known = error.retry !== undefined; // an ApiError, whose sentence is meant for the reader
     if (error.code === "list_expired") {
-      return message("error", { title: "This list has expired", text: scope ? "The speech worklist changed." : "The viewer was started again meanwhile.", actions: [button("Load the list again", reload, { cls: "main" })] });
+      const action = scope?.expiryAction?.(filters) ?? button("Load the list again", reload, { cls: "main" });
+      return message("error", { title: "This list has expired", text: scope ? "The speech worklist changed." : "The viewer was started again meanwhile.", actions: [action] });
     }
     if (error.suggest) {
       const { from, to: end } = error.suggest;

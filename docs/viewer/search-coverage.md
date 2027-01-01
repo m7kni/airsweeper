@@ -24,7 +24,9 @@ In **Calls**, open **Transcript status / confidence** and choose a model and, if
 
 Worklists use **Newest** and can be narrowed with call filters such as time and channel. They cannot be combined with word searches, **Has transcript** or saved structured searches, or saved as searches or alerts. A conversation card lists and plays only matching calls in the worklist. Opening a call shows its full conversation separately.
 
-If the viewer cannot read the shared queue or the model is unavailable, it does not show a worklist. More than 1,000 calls in the copy also makes this feature unavailable, even with a narrow filter. The viewer gives no partial speech totals in either case. Ordinary call and word searches still use their own results.
+The [background worker](setup.md#start-the-background-worker) recounts the archive on a timer. **Counted at** shows the last complete count, which stays available if a recount fails. Calls that have changed since then can be left out of the list. If a new count replaces the list while you are paging, reopen it from the totals.
+
+On a large copy, archive totals and their links are available after the first complete recount. Additional call filters, conversation cards and score thresholds still need a small copy for a live worklist. If the viewer cannot read the shared queue, it does not show partial totals. Ordinary call and word searches are unchanged.
 
 ## Check the shared vector index
 

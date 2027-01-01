@@ -74,6 +74,10 @@ Read `/follows/{id}` to get unseen calls and late imports. Its queue calls the
 recording field `rec`. Only when the listener chooses to mark the results as seen,
 post the report's `marker` to `/follows/{id}/seen`. Refresh on `409 stale`.
 
+## Follow speech progress
+
+`GET /coverage/speech` counts work units by model and state. When it returns a `generation`, use its `as_of` time to show the age of the totals. Pass the generation with the model and state in the JSON `speech` parameter of `GET /calls/conversations`, with `view=rows` and no other filters. The page total refers to that recount. Calls that no longer match or cannot be shown are omitted, so follow `after` even on an empty page. On `410 list_expired`, fetch new totals before reopening the list. See [Review transcripts](search-coverage.md#review-transcripts) for live review filters.
+
 ## Alert on new matches
 
 [Preview an alert rule](search.md#alert-rules) and show the count before saving. Poll
