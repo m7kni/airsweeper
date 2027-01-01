@@ -12,7 +12,8 @@ const rate = (n) => n.toLocaleString("en-GB", { maximumSignificantDigits: 4 });
 const perHour = (sample) => rate(3600 * sample.transmissions / sample.seconds);
 
 function row(data, { samples, identity, hz, increase }) {
-  const label = identity ? `${identity.value} · ${schemeName(identity.scheme)}` : mhz(hz);
+  const who = identity?.name ? `${identity.name} (${identity.value})` : identity?.value;
+  const label = identity ? `${who} · ${schemeName(identity.scheme)}` : mhz(hz);
   const title = identity ? h("a", { href: link("identity", { filters: { id: identity.id } }) }, label) : label;
   const earlier = samples.slice(1);
   const sum = (key) => earlier.reduce((total, sample) => total + sample[key], 0);
@@ -25,14 +26,14 @@ function row(data, { samples, identity, hz, increase }) {
     const aria = `${label}, ${dateOf(from)}, ${text}, open ${sample.receptions} receptions in Search`;
     return h("td", {}, h("a", { href: link("search", { filters }), "aria-label": aria }, text));
   });
-  return h("tr", {}, h("th", { scope: "row" }, title), h("td", {}, `+${rate(increase)}`),
+  return h("tr", {}, h("th", { scope: "row" }, title), h("td", {}, `${increase > 0 ? "+" : ""}${rate(increase)}`),
     h("td", {}, perHour(samples[0])), h("td", {}, before), cells);
 }
 
 function table(data, key, title) {
   const entries = data[key];
-  if (!entries.length) return null;
-  const columns = [key === "channels" ? "Channel" : "Identity", "Rise/h", "Now/h", "Past/h", ...data.periods.map((p) => dateOf(p.from))];
+  if (!entries?.length) return null;
+  const columns = [entries[0].identity ? "Identity" : "Channel", "Change/h", "Now/h", "Past/h", ...data.periods.map((p) => dateOf(p.from))];
   return h("section", { class: "card scroll unusual" },
     h("h2", {}, title, data.totals[key] > entries.length && ` · first ${entries.length} of ${data.totals[key]}`),
     h("table", { "aria-label": title, class: "num" },
@@ -52,26 +53,40 @@ function results(view, status, data) {
     status.append(note(`${data.omitted ? `${data.omitted} channels or identities left out` : "No ranking"}: not enough matching coverage. Each channel needs coverage that evening and at least an hour across two or more earlier evenings.`));
     if (!ranked) return;
   }
-  if (!ranked) return status.append(note("No increases in transmissions per covered hour."));
-  view.append(h("p", { class: "quiet" }, "Rates count transmissions per covered hour. Past pools the earlier evenings. Each date shows transmissions and time recorded on the relevant channels. Choose a count to see all receptions, including copies. Frames excluded."),
-    ...[table(data, "channels", "Busier channels"), table(data, "busier", "Busier identities"), table(data, "new", "New identities in this comparison")].filter(Boolean));
+  if (!ranked) return status.append(note("No changes in transmissions per covered hour."));
+  view.append(h("p", { class: "quiet" }, "Rates count transmissions per covered hour. Past pools the earlier evenings. Each date shows transmissions and time recorded on the relevant channels. Choose a count to see all matching receptions, including copies. Frames and unknown signals are excluded."),
+    ...[table(data, "channels", "Busier channels"), table(data, "quieter_channels", "Quieter channels"),
+      table(data, "busier", "Busier identities"), table(data, "quieter_identities", "Quieter identities"),
+      table(data, "new", "New identities in this comparison")].filter(Boolean));
 }
 
 async function render(view, ctx) {
   const status = h("div", { role: "status" }, "Reading the recordings…");
-  view.append(...ctx.head(`Compare 18:00 to midnight in ${zone()} with the same weekday in the previous four weeks.`), status);
+  view.append(...ctx.head(`Compare the same local times in ${zone()} with the same weekday in the previous four weeks. An end earlier than the start means the following day.`), status);
   try {
-    const date = ctx.address.filters.date?.[0] || dateOf((await get("/analysis/choices", {}, ctx.signal)).latest || Date.now());
-    const form = h("form", { class: "controls unusual-date" }, field("Evening", { type: "date", value: date, name: "evening", required: true }), h("button", { class: "btn main" }, "Compare"));
+    const filters = ctx.address.filters;
+    const date = filters.date?.[0] || dateOf((await get("/analysis/choices", {}, ctx.signal)).latest || Date.now());
+    const start = filters.start?.[0] ?? "18:00";
+    const end = filters.end?.[0] ?? "00:00";
+    const form = h("form", { class: "controls unusual-date" },
+      field("Evening", { type: "date", value: date, name: "evening", required: true }),
+      field("From", { type: "time", value: start, name: "start", required: true }),
+      field("Before", { type: "time", value: end, name: "end", required: true }),
+      h("button", { class: "btn main" }, "Compare"));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const selected = form.elements.evening.value;
-      form.elements.evening.value = date; // Back restores this form with the old results.
-      ctx.go(link("unusual", { filters: { date: selected } }));
+      const after = form.elements.start.value;
+      const before = form.elements.end.value;
+      // Back restores the form that made the previous results.
+      form.elements.evening.value = date;
+      form.elements.start.value = start;
+      form.elements.end.value = end;
+      ctx.go(link("unusual", { filters: { date: selected, start: after, end: before } }));
     });
     if (ctx.signal.aborted) return;
     view.insertBefore(form, status);
-    const data = await get("/unusual", { date, zone: zone() }, ctx.signal);
+    const data = await get("/unusual", { date, start, end, zone: zone() }, ctx.signal);
     if (!ctx.signal.aborted) results(view, status, data);
   } catch (error) {
     if (!ctx.signal.aborted) status.replaceChildren(note(error.message));

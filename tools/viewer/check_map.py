@@ -146,6 +146,13 @@ def _centre(node: Locator) -> tuple[float, float]:
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
+def _on_grid(node: Locator, grid: Locator) -> tuple[float, float]:
+    """Camera position should not depend on the page scroll from reaching a control."""
+    x, y = _centre(node)
+    left, top = _centre(grid)
+    return x - left, y - top
+
+
 def _theme(page: Page, grid: Locator, coast: Locator, viewer: Viewer) -> None:
     # The land itself changes colour, not a filter over the finished canvas.
     before = _centre(coast)
@@ -172,6 +179,7 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
     grid.scroll_into_view_if_needed()
     anchor, coast = unknown.first, unknown.last
     before = _centre(coast)
+    original = _on_grid(coast, grid)
     fixed = _centre(anchor)
 
     def aligned() -> None:
@@ -221,7 +229,8 @@ def _move(page: Page, grid: Locator, unknown: Locator) -> None:
         "([node, x]) => node.getBoundingClientRect().left < x",
         arg=[coast.element_handle(), before[0]],
     )
-    assert math.dist(_centre(coast), before) < 1
+    fitted = _on_grid(coast, grid)
+    assert math.dist(fitted, original) < 1, (fitted, original)
     aligned()
 
 
@@ -376,14 +385,11 @@ def _playback(page: Page, grid: Locator) -> None:
         east.locator("i").evaluate("node => new DOMMatrix(getComputedStyle(node).transform).b") == 1
     )
     colour = page.get_by_label("Colour by")
+    legend = page.get_by_role("list", name="Map colour legend")
     colour.select_option("altitude_m")
-    hue = "node => getComputedStyle(node, '::before').backgroundColor"
-    until(
-        page, "n => n.style.getPropertyValue('--station-hue') === '240'", arg=east.element_handle()
-    )
-    height = east.evaluate(hue)
+    expect(legend.get_by_text("0 m", exact=True)).to_be_visible()
     colour.select_option("speed_kmh")
-    until(page, f"n => ({hue})(n) !== '{height}'", arg=east.element_handle())
+    expect(legend.get_by_text("300 km/h", exact=True)).to_be_visible()
     _shortcuts(page, grid, east)
     grid.focus()
     page.keyboard.press("t")
@@ -519,7 +525,9 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(dots).to_have_count(2)
     assert "/api/v1/positions" not in requests, "station selection fetched positions again"
     expect(station).to_be_focused()
-    expect(page.locator(".map-legend")).to_contain_text("2 points")
+    expect(page.get_by_role("complementary", name="Stations on this page")).to_contain_text(
+        "2 points"
+    )
     expect(unknown).to_have_count(0)
     # The smaller extent is fit again to the stage, not drawn at the original coordinates.
     xs = dots.evaluate_all("nodes => nodes.map(n => parseFloat(n.style.left))")
@@ -529,10 +537,10 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(heard).to_contain_text("Point 1 of 2")
     earlier = heard.inner_text()
     # The selected station starts on the oldest point. Zoom should keep that point fixed.
-    oldest = _centre(dots.last)
+    oldest = _on_grid(dots.last, grid)
     page.get_by_role("button", name="Zoom in").click()
     expect(dots).to_have_count(1)
-    assert math.dist(oldest, _centre(dots.first)) < 1
+    assert math.dist(oldest, _on_grid(dots.first, grid)) < 1
     step.click()
     expect(heard).to_contain_text("Point 2 of 2")
     expect(dots.first).to_be_in_viewport()

@@ -2,10 +2,12 @@ import { cut } from "../core/cut.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h, svg } from "../core/dom.js";
-import { count, hz, mhz } from "../core/format.js";
-import { anchor, button, field, note } from "../core/parts.js";
-import { identityLabel } from "../core/results.js";
+import { count, hz, mhz, seconds } from "../core/format.js";
+import { anchor, badge, button, field, fieldErrors, note } from "../core/parts.js";
+import { identityLabel, identityParts } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
+import { keep, settings as preferences } from "../core/settings.js";
+import { singleKeysEnabled } from "../core/shortcuts.js";
 import { full } from "../core/time.js";
 import { spectrumSlice } from "../core/spectrum-slice.js";
 import { inspection } from "../core/inspect.js";
@@ -17,6 +19,8 @@ const CHECKS = { passed: "Passed", failed: "Failed", none: "No check" };
 const NO_RAW = "Raw settings need a view wholly inside a clip with retained samples.";
 const NO_STORE = "No clip storage is set up. Recorded items can still be explored.";
 const SOURCE = { raw: "Raw samples", stored: "Stored spectrum", none: "No spectrum" };
+const TOOLS = [["m", "Move"], ["z", "Zoom box"], ["r", "Reference"]];
+const PAGE = 30;
 const blank = () => ({ mode: "items", items: [] });
 const labelOffset = (t, digits = t < 60 ? 3 : 1) => `${Number(t.toFixed(digits))} s`;
 const precision = (span) => span < 1 ? Math.max(3, Math.ceil(-Math.log10(span)) + 1) : undefined;
@@ -180,6 +184,67 @@ function ticks(make) {
   return Array.from({ length: 5 }, (_, i) => make(i / 4));
 }
 
+/** Width of the local peak at the cursor time, without bridging missing bins or view edges. */
+function thresholdWidths(pieces, area, frequency, time) {
+  const rows = [];
+  for (const { about: a, bytes } of pieces) {
+    const row = Math.round((time - a.first_row_second) / a.row_seconds);
+    if (row < 0 || row >= a.rows) continue;
+    const first = Math.max(0, Math.ceil((area.f0 - a.low_hz) / a.bin_hz));
+    const last = Math.min(a.columns - 1, Math.floor((area.f1 - a.low_hz) / a.bin_hz));
+    if (first <= last) rows.push({ a, bytes, row, first, last });
+  }
+  const step = rows[0]?.a.bin_hz;
+  if (!step) return [null, null];
+  const origin = rows[0].a.low_hz;
+  const spans = rows.map(({ a, ...row }) => ({ ...row, a, offset: Math.round((a.low_hz - origin) / step) }));
+  const level = (bin) => {
+    for (const { a, bytes, row, first, last, offset } of spans) {
+      const column = bin - offset;
+      if (column >= first && column <= last) return a.level_low + bytes[row * a.columns + column] * a.level_step;
+    }
+    return -Infinity;
+  };
+  let peak = Math.round((frequency - origin) / step), top = level(peak);
+  if (!Number.isFinite(top)) return [null, null];
+  const direction = level(peak + 1) > level(peak - 1) ? 1 : -1;
+  for (let next; (next = level(peak + direction)) > top;) { peak += direction; top = next; }
+  function edge(threshold, side) {
+    let bin = peak, inside = top, outside = level(bin + side);
+    while (outside > threshold) { bin += side; inside = outside; outside = level(bin + side); }
+    if (!Number.isFinite(outside)) return null;
+    return bin + side * (inside - threshold) / (inside - outside);
+  }
+  return [3, 20].map((drop) => {
+    const left = edge(top - drop, -1), right = edge(top - drop, 1);
+    return left === null || right === null ? null : (right - left) * step;
+  });
+}
+
+async function snapshot(canvas, overlay, background) {
+  const out = h("canvas", { width: canvas.width, height: canvas.height });
+  const draw = out.getContext("2d");
+  draw.fillStyle = background;
+  draw.fillRect(0, 0, out.width, out.height);
+  draw.drawImage(canvas, 0, 0);
+  const copy = overlay.cloneNode(true);
+  copy.setAttribute("width", out.width);
+  copy.setAttribute("height", out.height);
+  const originals = overlay.querySelectorAll("*");
+  copy.querySelectorAll("*").forEach((node, i) => {
+    const style = getComputedStyle(originals[i]);
+    for (const name of ["fill", "stroke", "stroke-width", "stroke-dasharray", "paint-order", "vector-effect", "font-size", "font-family"]) {
+      node.setAttribute(name, style.getPropertyValue(name));
+    }
+  });
+  // The viewer's image policy allows data URLs, not blob URLs. The SVG contains only plot marks.
+  const image = new Image();
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+  await image.decode();
+  draw.drawImage(image, 0, 0, out.width, out.height);
+  return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+}
+
 const SERIES = ["Noise", "Mean", "Peak"];
 const channelKey = ({ freq_hz, width_hz }) => `${freq_hz}:${width_hz}`;
 
@@ -260,7 +325,7 @@ function build(view, ctx, source) {
   let layers = overlayFilters(ctx.filters), settings = pictureSettings(ctx.filters);
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
   let anchorClips = [], clipInfo, clipWork;
-  const types = new Map(), people = new Set();
+  const types = new Map(), people = new Set(layers.id ? [layers.id] : []);
   const canvas = h("canvas", { width: WIDTH, height: HEIGHT, "aria-hidden": "true" });
   const svgPlot = svg("svg", { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   const picture = painter(canvas);
@@ -281,7 +346,8 @@ function build(view, ctx, source) {
   const bandList = h("details", { class: "wb-bands", hidden: true, open: true }, h("summary", {}, "UK band plan in this view"), bandBody);
   const picked = h("div", { class: "wb-picked" });
   const list = h("div", { class: "wb-table" });
-  const help = h("p", { id: "wb-keys", class: "quiet small" }, "Drag to move or choose Zoom box. With Reference, click then move to compare times, harmonics and sidebands. Or press Space to pin, then use arrows. Scroll to pan; Shift + scroll to zoom. Use arrow keys to pan, + or − to zoom, and Enter to reach the visible items.");
+  const widths = h("p", { class: "wb-widths small", hidden: true });
+  const help = h("p", { id: "wb-keys", class: "quiet small" }, "Drag to move or choose Zoom box. With Reference, click then move to compare times, harmonics and sidebands and read widths around the cursor’s local peak. Or press Space to pin, then use arrows. Scroll to pan; Shift + scroll to zoom. On the plot: arrows to pan, + or − to zoom, Enter for visible items, M for Move, Z for Zoom box, R for Reference and A for Auto-range.");
   const plot = h("div", { class: "wb-plot", tabindex: "0", role: "group", "aria-label": "Waterfall", "aria-describedby": help.id }, canvas, svgPlot);
   const rawButton = button("Open raw clip", () => {
     const one = clipInfo?.areas.find((one) => !one.silent);
@@ -317,15 +383,25 @@ function build(view, ctx, source) {
   // A linked type must still be visible when no item matches all the filters.
   if (layers.type) types.set(layers.type, layers.type);
   const type = control("Type", [["", "All types"], ...types], layers.type, (type) => filter({ type }));
-  const who = field("Identity", { name: "id", value: layers.id, list: "wb-identities", placeholder: "scheme:network:value", on: {
-    change: (event) => filter({ id: event.target.value.trim() }),
-    keydown: (event) => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      if ((layers.id || "") !== event.target.value.trim()) filter({ id: event.target.value.trim() });
-    },
-  } });
+  const who = field("Identity", { name: "id", value: layers.id ? identityLabel(layers.id) : "", list: "wb-identities",
+    "aria-label": "Identity", "aria-describedby": "wb-identity-tip",
+    hint: h("span", { id: "wb-identity-tip" }, "Zoom in for identities in visible items."), placeholder: "Identity name or number" });
+  const identityInput = who.querySelector("input");
   const identities = h("datalist", { id: "wb-identities" });
+  const identityProblem = h("p", { class: "quiet small", role: "status" });
+  const errors = fieldErrors(identityProblem);
+  identityInput.addEventListener("input", errors.edited);
+  const entityFilter = h("form", { class: "wb-controls wb-identity", on: { submit(event) {
+    event.preventDefault();
+    const text = identityInput.value.trim(), typed = text.toLowerCase();
+    const matches = [...people].filter((id) => identityLabel(id).toLowerCase() === typed || identityParts(id)?.value.toLowerCase() === typed);
+    const id = !text || identityParts(text) ? text : matches.length === 1 ? matches[0] : null;
+    if (id === null) return errors.show("Choose an identity from the suggestions, or clear the field for all identities.", identityInput);
+    errors.clear();
+    if (id) people.add(id);
+    identityInput.value = id ? identityLabel(id) : "";
+    if ((layers.id || "") !== id) filter({ id });
+  } } }, who, identities, h("button", { class: "btn small", type: "submit" }, "Apply identity"), identityProblem);
   const tools = h("div", { class: "seg", role: "group", "aria-label": "Pointer tool" });
   let tool = "Move", zoomAxis = "Both", uk = false;
   let cursor = [WIDTH / 2, HEIGHT / 2];
@@ -335,13 +411,17 @@ function build(view, ctx, source) {
     if (zoomAxis === "Time") Object.assign(next, { f0: area.f0, f1: area.f1 });
     move(next);
   }
-  for (const name of ["Move", "Zoom box", "Reference"]) {
-    tools.append(button(name, (event) => {
-      tool = name;
-      cursor = [WIDTH / 2, HEIGHT / 2];
-      slice.reset();
-      for (const node of tools.children) node.setAttribute("aria-pressed", String(node === event.currentTarget));
-    }, { pressed: name === tool }));
+  function pickTool(name) {
+    tool = name;
+    cursor = [WIDTH / 2, HEIGHT / 2];
+    slice.reset();
+    widths.hidden = true;
+    for (const node of tools.children) node.setAttribute("aria-pressed", String(node.textContent === name));
+  }
+  for (const [key, name] of TOOLS) {
+    const select = button(name, () => pickTool(name), { pressed: name === tool });
+    select.setAttribute("aria-keyshortcuts", key.toUpperCase());
+    tools.append(select);
   }
 
   function transform(label, key, choices) {
@@ -372,6 +452,21 @@ function build(view, ctx, source) {
     colour();
     remember();
   });
+  auto.setAttribute("aria-keyshortcuts", "A");
+  const exportStatus = h("span", { class: "quiet small", role: "status" });
+  const exportPng = button("Download waterfall PNG", async () => {
+    try {
+      const blob = await snapshot(canvas, svgPlot, getComputedStyle(plot).backgroundColor);
+      if (!blob) throw new Error("No PNG was produced.");
+      if (ctx.signal.aborted) return;
+      const href = URL.createObjectURL(blob);
+      h("a", { href, download: "waterfall.png" }).click();
+      setTimeout(() => URL.revokeObjectURL(href), 10000);
+      exportStatus.textContent = "Waterfall PNG downloaded.";
+    } catch {
+      exportStatus.textContent = "Could not make a PNG of this waterfall.";
+    }
+  }, { cls: "small", icon: "down", disabled: true });
   const gaps = h("div", { class: "small" }), lab = h("div");
   const withheldNote = h("p", { class: "quiet small wb-withheld-key", hidden: true });
   const levels = levelPlot();
@@ -386,17 +481,18 @@ function build(view, ctx, source) {
     control("Zoom axis", [["Both", "Both"], ["Frequency", "Frequency"], ["Time", "Time"]], zoomAxis, (value) => { zoomAxis = value; }),
     h("label", {}, h("input", { type: "checkbox", on: { change: (e) => { uk = e.target.checked; updateBands(); paintMarks(); } } }), " UK band plan"),
     (item || range) && button(range ? "Back to the linked range" : "Back to the item", () => move(startView)), rawButton, measure),
-  h("details", { class: "card wb-settings", open: true }, h("summary", {}, "Picture settings"),
+  h("details", { class: "card wb-settings", open: preferences.workbenchPictureOpen === true,
+    on: { toggle: ({ currentTarget }) => keep({ workbenchPictureOpen: currentTarget.open }) } }, h("summary", {}, "Picture settings"),
     h("div", { class: "wb-controls" },
       control("Colours", palettes.map((name) => [name, name]), settings.palette, (palette) => { settings = { ...settings, palette }; colour(); remember(); }),
       slider("Contrast", "contrast", 0.4, 2.5, 0.1), dark, bright, auto, avg,
       transform("Stored plane", "plane", ["peak", "mean"])), stft, rawReason),
   h("section", { class: "card wb-pane", "aria-label": "Signal picture" },
     h("div", { class: "wb-head" }, windowText, spectrumState),
-    h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover, slice.element), gaps,
+    h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover, h("div", {}, slice.element, widths)), gaps,
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
-    withheldNote, levels.node, bandList, message, help,
+    withheldNote, levels.node, bandList, message, help, h("div", { class: "acts" }, exportPng, exportStatus),
     source.storage && rate && cut("Download visible range (SigMF tar)", recording, item?.key, () => ({
       ...samples(area, rate), low: Math.ceil(area.f0), high: Math.floor(area.f1),
       clip: area === startView && linkedClip ? linkedClip : settingClip?.id,
@@ -404,13 +500,13 @@ function build(view, ctx, source) {
   h("section", { class: "card wb-items", "aria-label": "Recorded items" }, h("h2", {}, "Recorded items"),
     h("div", { class: "wb-controls" }, type,
       control("Check", [["", "All checks"], ...Object.entries(CHECKS)], layers.check, (check) => filter({ check })),
-      who, identities, control("Control frames", [["fold", "Fold repeats"], ["show", "Show all"], ["hide", "Hide"]], layers.frames, (frames) => filter({ frames }))),
-    overlayState, list));
+      control("Control frames", [["fold", "Fold repeats"], ["show", "Show all"], ["hide", "Hide"]], layers.frames, (frames) => filter({ frames }))),
+    entityFilter, overlayState, list));
 
   function colour() {
     picture(null);
     slice.draw(area, pieces, settings);
-    auto.disabled = !pieces.length;
+    auto.disabled = exportPng.disabled = !pieces.length;
     if (pieces.length) {
       for (const tile of pieces) picture(tile, area, settings);
       saved.clearRect(0, 0, bitmap.width, bitmap.height);
@@ -425,6 +521,7 @@ function build(view, ctx, source) {
   }
 
   function showPicture(tiles = []) {
+    widths.hidden = true;
     pieces = tiles;
     painted = null;
     colour();
@@ -593,7 +690,8 @@ function build(view, ctx, source) {
       select.replaceChildren(h("option", { value: "" }, "All types"), ...[...types].sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, text]) => h("option", { value }, text)));
       select.value = layers.type || "";
-      identities.replaceChildren(...[...people].sort().map((value) => h("option", { value }, identityLabel(value))));
+      const labels = [...new Set([...people].map(identityLabel))].sort((a, b) => a.localeCompare(b));
+      identities.replaceChildren(...labels.map((value) => h("option", { value })));
       table();
     } catch (error) {
       if (!signal.aborted) overlayState.textContent = error.message;
@@ -639,21 +737,26 @@ function build(view, ctx, source) {
     const feedback = h("span", { role: "status" });
     const find = button("Find another spectrum", async () => {
       find.disabled = true;
-      feedback.textContent = "Checking recent recordings…";
+      feedback.textContent = "Checking retained spectra…";
       try {
-        const { recordings } = await get("/recordings", { limit: 5 }, signal);
-        for (const row of recordings) {
-          if (row.recording === recording || !row.seconds || !row.rate) continue;
-          try {
-            await get(`/recordings/${row.recording}/spectrum`, {}, signal);
-          } catch (error) {
-            if (signal.aborted || error.retry) throw error;
-            continue;
+        let after;
+        do {
+          const page = await get("/recordings", { has_spectrum: 1, limit: PAGE, after }, signal);
+          after = page.after;
+          for (const row of page.recordings) {
+            if (row.recording === recording || !hasBounds(row)) continue;
+            try {
+              await get(`/recordings/${row.recording}/spectrum`, {}, signal);
+            } catch (error) {
+              // The catalogue may still say available after a file goes missing.
+              if (signal.aborted || error.retry || !([404, 409, 422].includes(error.status) || error.code === "bad_format")) throw error;
+              continue;
+            }
+            if (!signal.aborted) ctx.go(link("workbench", { filters: { recording: row.recording } }));
+            return;
           }
-          if (!signal.aborted) ctx.go(link("workbench", { filters: { recording: row.recording } }));
-          return;
-        }
-        feedback.textContent = "No other spectrum was available in the latest five recordings.";
+        } while (after && !signal.aborted);
+        if (!signal.aborted) feedback.textContent = "No other retained spectrum could be opened.";
       } catch (error) {
         if (!signal.aborted) feedback.textContent = error.message;
       } finally { find.disabled = false; }
@@ -763,7 +866,11 @@ function build(view, ctx, source) {
         if (signal.aborted) return;
         showPicture(tiles);
         spectrumState.textContent = found ? SOURCE.stored : SOURCE.none;
-        message.textContent = found ? `Fixed resolution from stored tiles. Plane: ${found}.` : "No stored tiles fit this view.";
+        if (found) message.textContent = `Fixed resolution from stored tiles. Plane: ${found}.`;
+        else {
+          unavailable("No stored tiles fit this view.", signal);
+          void channelLevels(at, signal);
+        }
       } else {
         showPicture();
         spectrumState.textContent = SOURCE.none;
@@ -776,6 +883,7 @@ function build(view, ctx, source) {
         spectrumState.textContent = SOURCE.none;
         setRaw(null, clipInfo?.why);
         unavailable(error.message, signal);
+        void channelLevels(at, signal);
       }
     }
   }
@@ -806,11 +914,13 @@ function build(view, ctx, source) {
     rawButton.hidden = true;
     measure.hidden = true;
     pieces = [];
+    widths.hidden = true;
+    exportStatus.textContent = "";
     colour();
     // Keep the averaging control usable while redrawing the same verified clip.
-    if (!settingClip || !fits(area, settingClip.area)) setRaw(null, source.storage ? NO_RAW : NO_STORE);
+    if (!settingClip || !fits(area, settingClip.area)) setRaw(null, NO_RAW);
     spectrumState.textContent = source.storage ? "Loading spectrum…" : SOURCE.none;
-    message.textContent = "";
+    message.textContent = source.storage ? "" : NO_STORE;
     windowText.textContent = rangeText(area);
     const freqDigits = Math.max(5, Math.ceil(Math.log10(4e6 / Math.max(0.01, area.f1 - area.f0))));
     scaleF.replaceChildren(...ticks((part) => h("span", {}, (axes(area).hz(WIDTH * part) / 1e6).toFixed(freqDigits))));
@@ -837,9 +947,19 @@ function build(view, ctx, source) {
     if (!drag) remember();
   }
 
+  function readPointer([x, y], pin) {
+    slice.point(x, y, pin);
+    if (tool !== "Reference" || !pieces.length) return;
+    const scale = axes(area);
+    const [narrow, wide] = thresholdWidths(pieces, area, scale.hz(x), scale.second(y));
+    const text = (width) => width === null ? "not resolved" : hz(width);
+    widths.textContent = `Peak widths at cursor: −3 dB ${text(narrow)} · −20 dB ${text(wide)}`;
+    widths.hidden = false;
+  }
+
   function point(event) {
     const at = coordinates(event, plot);
-    slice.point(...at, tool === "Reference" && event.type === "pointerdown");
+    readPointer(at, tool === "Reference" && event.type === "pointerdown");
     return at;
   }
 
@@ -893,7 +1013,7 @@ function build(view, ctx, source) {
     }
     paintMarks();
   });
-  plot.addEventListener("pointerleave", () => { slice.clear(); dismissedHits = ""; hideHoverSoon(); });
+  plot.addEventListener("pointerleave", () => { slice.clear(); widths.hidden = true; dismissedHits = ""; hideHoverSoon(); });
   plot.addEventListener("wheel", (event) => {
     event.preventDefault();
     // Browsers can turn Shift + vertical scroll into a horizontal wheel event.
@@ -903,11 +1023,22 @@ function build(view, ctx, source) {
     } else move(panView(area, event.deltaX / 850, event.deltaY / 850));
   }, { passive: false });
   plot.addEventListener("keydown", (event) => {
+    if (event.target !== plot || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    const nextTool = TOOLS.find(([shortcut]) => shortcut === key)?.[1];
+    if (singleKeysEnabled() && !event.shiftKey && (nextTool || key === "a")) {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (nextTool) pickTool(nextTool);
+        else auto.click();
+      }
+      return;
+    }
     const pans = { ArrowUp: [0, -0.2], ArrowDown: [0, 0.2], ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0] };
     if (tool === "Reference" && (event.key === " " || Object.hasOwn(pans, event.key))) {
       const [dx, dy] = pans[event.key] || [0, 0];
       cursor = [Math.max(0, Math.min(WIDTH - 1, cursor[0] + dx * 5)), Math.max(0, Math.min(HEIGHT - 1, cursor[1] + dy * 5))];
-      slice.point(...cursor, event.key === " ");
+      readPointer(cursor, event.key === " ");
     } else if (Object.hasOwn(pans, event.key)) move(panView(area, ...pans[event.key]));
     else if (event.key === "+" || event.key === "=") zoom(0.5);
     else if (event.key === "-" || event.key === "−") zoom(2);
@@ -944,8 +1075,98 @@ function build(view, ctx, source) {
   };
 }
 
+const hasBounds = (row) => row.rate > 0 && row.seconds > 0 && row.high_hz > row.low_hz;
+
+function picker(view, ctx) {
+  const query = ctx.filters.q?.[0] || "";
+  const sort = ctx.filters.order?.[0] || "newest";
+  const choices = [["", "Any"], ["1", "Yes"], ["0", "No"]];
+  const orders = [["newest", "Newest first"], ["oldest", "Oldest first"], ["frequency", "Centre frequency"], ["longest", "Longest first"]];
+  const columns = ["Recording", "Receiver", "Centre frequency", "Band", "Duration", "Items", "Retained media"];
+  const body = h("tbody");
+  const table = h("div", { class: "wb-archive-table", tabindex: "0", role: "region", "aria-label": "Recording results", hidden: true },
+    h("table", { "aria-label": "Recording archive" }, h("thead", {}, h("tr", {}, columns.map((label) => h("th", { scope: "col" }, label)))), body));
+  const status = h("p", { role: "status", class: "quiet" });
+  const more = button("More recordings", () => load(true));
+  more.hidden = true;
+  let after, listed = false, pending;
+  const form = h("form", { class: "wb-controls", role: "search", "aria-label": "Find recordings", on: { submit(event) {
+    event.preventDefault();
+    void load();
+  } } },
+  field("Search recordings", { name: "q", type: "search", value: query, maxlength: 100, placeholder: "Receiver, date, MHz or recording ID",
+    "aria-describedby": "wb-search-tip" }),
+  field("Has spectrum", { name: "has_spectrum", options: choices, value: ctx.filters.has_spectrum?.[0], "aria-label": "Has spectrum" }),
+  field("Has clips", { name: "has_clips", options: choices, value: ctx.filters.has_clips?.[0], "aria-label": "Has clips" }),
+  field("Sort recordings", { name: "order", options: orders, value: sort, "aria-label": "Sort recordings" }),
+  h("button", { type: "submit", class: "btn" }, "Search"));
+  form.addEventListener("change", (event) => { if (event.target.matches("select")) form.requestSubmit(); });
+  view.replaceChildren(...ctx.head("Choose a recording"), h("section", { class: "card wb-picker", "aria-label": "Choose a recording" },
+    form, h("p", { id: "wb-search-tip", class: "quiet small" }, "Search by receiver or stage, UTC date (YYYY-MM-DD), centre frequency in MHz, or recording ID."),
+    status, table, h("div", { class: "acts" }, more, anchor("Browse recordings", link("recordings")))));
+
+  function record(row) {
+    const filters = { recording: row.recording };
+    const bands = row.low_hz == null || row.high_hz == null ? "Not known" : `${mhz(row.low_hz)} to ${mhz(row.high_hz)}`;
+    const media = [];
+    if (row.coverage?.spectrum?.state === "available") media.push(badge("Has spectrum", { tone: "good" }));
+    if (row.coverage?.clips?.available > 0) media.push(badge("Has clips", { tone: "good" }));
+    const time = full(row.start);
+    return h("tr", {}, h("th", { scope: "row" }, anchor(time, link(hasBounds(row) ? "workbench" : "recordings", { filters }),
+      { cls: "", aria: hasBounds(row) ? undefined : `${time}, recording details` })),
+    h("td", {}, row.receiver || "Not known"), h("td", {}, row.centre_hz == null ? "Not known" : mhz(row.centre_hz)),
+    h("td", {}, bands), h("td", {}, seconds(row.seconds)), h("td", {}, count(row.rows)),
+    h("td", {}, h("div", { class: "wb-badges" }, media.length ? media : row.coverage ? "No retained media" : "Not catalogued")));
+  }
+
+  let applied;
+  async function load(append = false) {
+    pending?.abort();
+    pending = new AbortController();
+    const { signal } = pending;
+    const advanceFocus = append && document.activeElement === more;
+    if (!append) {
+      applied = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      if (applied.order === "newest") delete applied.order;
+      rememberFilters(ctx, applied);
+      after = undefined;
+      listed = false;
+      body.replaceChildren();
+      table.hidden = more.hidden = true;
+    }
+    status.textContent = "Loading recordings…";
+    more.disabled = true;
+    try {
+      const { order: sort, ...filters } = applied;
+      const page = await get("/recordings", { ...filters, sort, coverage: 1, limit: PAGE, after }, signal);
+      if (signal.aborted) return;
+      const rows = page.recordings.map(record);
+      body.append(...rows);
+      after = page.after;
+      listed = true;
+      const n = body.childElementCount;
+      table.hidden = !n;
+      status.textContent = n ? `${count(n)} ${n === 1 ? "recording" : "recordings"} shown.` : "No recordings match. Change the search or filters.";
+      if (advanceFocus && [document.body, more].includes(document.activeElement)) rows[0]?.querySelector("a").focus();
+      more.hidden = !after;
+    } catch (error) {
+      if (!signal.aborted) status.textContent = error.message;
+    } finally {
+      if (!signal.aborted) more.disabled = false;
+    }
+  }
+  return { start() {
+    if (!listed) void load();
+    else {
+      more.disabled = false;
+      status.textContent = `${count(body.childElementCount)} recordings shown.`;
+    }
+  }, stop() { pending?.abort(); } };
+}
+
 function ready(view, ctx) {
   const uid = ctx.filters.recording?.[0], key = ctx.filters.key?.[0];
+  if (!uid) return picker(view, ctx);
   let lifetime, built;
   async function start() {
     if (!view.isConnected || ctx.signal.aborted) return;
@@ -954,18 +1175,9 @@ function ready(view, ctx) {
     const { signal } = lifetime;
     view.replaceChildren(...ctx.head(), note("Loading the workbench…"));
     try {
-      if (!uid) {
-        const { recordings } = await get("/recordings", { limit: 30 }, signal);
-        if (signal.aborted) return;
-        view.replaceChildren(...ctx.head("Choose a recording"), recordings.length
-          ? h("ul", { class: "plain" }, recordings.map((one) => h("li", {}, anchor(`${full(one.start)} · ${one.centre_hz ? mhz(one.centre_hz) : "Frequency not known"}`,
-            link("workbench", { filters: { recording: one.recording } }), { cls: "" }))))
-          : note("There are no recordings in the search copy."), anchor("Browse recordings", link("recordings")));
-        return;
-      }
       const source = await get(`/recordings/${encodeURIComponent(uid)}/overlay-source`, { key }, signal);
       if (signal.aborted) return;
-      if (!(source.rate > 0 && source.seconds > 0 && source.high_hz > source.low_hz)) {
+      if (!hasBounds(source)) {
         view.replaceChildren(...ctx.head(), note("This recording has no known time or frequency bounds for a waterfall."));
         return;
       }

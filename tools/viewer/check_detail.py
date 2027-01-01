@@ -369,6 +369,7 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     _unfold(panel)
     expect(_state(panel, "Raw samples")).to_contain_text("Not kept")
     expect(_state(panel, "Raw samples")).to_contain_text("It was too weak.")
+    expect(panel.get_by_role("button", name="Measure and bookmark")).to_have_count(0)
     panel = show(SECRET, 40)
     expect(panel.locator("h2")).to_contain_text(panel.locator(".p-type").inner_text())
     expect(panel.locator("h2")).to_contain_text(f"{SECRET / 1e6} MHz")
@@ -379,6 +380,7 @@ def _stored(page: Page, url: str, bench: Bench, recording: str) -> None:
     panel = show(CENTRE, 20)
     samples = _state(panel, "Raw samples")
     expect(samples).to_contain_text("Available")
+    expect(panel.get_by_role("button", name="Measure and bookmark")).to_be_visible()
     expect(samples).to_contain_text("3.0 s, 12.0 kHz wide, 192,000 bytes")
     expect(_state(panel, "Stored spectrum")).to_contain_text("Available")
     # The preview has its own status inside the clip's controls.

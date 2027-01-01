@@ -12,6 +12,7 @@ from playwright.sync_api import Page, expect
 from airsweeper import listen_search, listen_store
 from tests.viewer import data
 from tools.viewer.check_edits import activate
+from tools.viewer.check_live_fields import empty_live
 from tools.viewer.check_player import until
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
@@ -44,6 +45,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     page.goto(f"{viewer.url}#/packets?type=ax25")
     until(page, "typeof window.packetChoices === 'function'")
     form = page.get_by_role("search", name="Filter packets")
+    alert = form.get_by_role("alert", include_hidden=True)
+    empty_live(alert, "Packet date alert")
     start = form.get_by_label("From (London)", exact=True)
     stop = form.get_by_label("Until (London)", exact=True)
     try:
@@ -59,9 +62,15 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press = activate(page, viewer, keys)
     submit = form.get_by_role("button", name="Filter packets")
     press(submit)
-    expect(form.get_by_role("alert")).to_be_visible()
+    expect(alert).to_have_text("From must be before Until.")
+    expect(alert).to_be_visible()
     expect(stop).to_be_focused()
+    expect(stop).to_have_accessible_description("From must be before Until.")
+    expect(stop).to_have_attribute("aria-invalid", "true")
     stop.fill("2026-02-02T03:01")
+    empty_live(alert, "Cleared packet date alert")
+    expect(stop).not_to_have_attribute("aria-invalid", "true")
+    expect(stop).not_to_have_attribute("aria-describedby", "packet-date-error")
     press(submit)
     expect(packets.get_by_role("cell", name="EX02", exact=True)).to_be_visible()
     expect(page.get_by_text("1 packet", exact=True)).to_be_visible()

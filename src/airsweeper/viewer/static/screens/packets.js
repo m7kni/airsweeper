@@ -31,9 +31,9 @@ function local(value) {
 }
 
 function controls(ctx, filters, sort, group) {
-  const problem = h("p", { id: "packet-date-error", class: "problem", role: "alert", hidden: true });
+  const problem = h("p", { id: "packet-date-error", class: "problem live-empty", role: "alert" });
   const clear = () => {
-    problem.hidden = true;
+    problem.textContent = "";
     form.elements.to.removeAttribute("aria-invalid");
     form.elements.to.removeAttribute("aria-describedby");
   };
@@ -54,7 +54,6 @@ function controls(ctx, filters, sort, group) {
     }
     if (Date.parse(given.from) >= Date.parse(given.to)) {
       problem.textContent = "From must be before Until.";
-      problem.hidden = false;
       form.elements.to.setAttribute("aria-invalid", "true");
       form.elements.to.setAttribute("aria-describedby", problem.id);
       form.elements.to.focus();

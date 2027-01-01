@@ -5,12 +5,28 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from airsweeper.viewer.api.summary import _open, _rows
-from airsweeper.viewer.api.sweep import _page, _params
+from airsweeper.viewer.api.sweep import _order, _page, _params
 from airsweeper.viewer.errors import Problem
 
 
 async def slices(request: Request) -> JSONResponse:
     """Survey slices by centre frequency, receiver and usable width, 50 at a time."""
+    order = _order(
+        request,
+        {
+            "centre": "centre_hz",
+            "radio": "radio",
+            "width": "usable_hz",
+            "visits": "visits",
+            "seconds": "seconds",
+            "floor": "floor_db",
+            "gain": "gain",
+            "clip": "clip",
+            "not-examined": "not_examined",
+        },
+        "centre",
+        "centre_hz,radio,usable_hz",
+    )
     async with _open(request) as conn:
         values = await _params(request, conn)
         receiver = request.query_params.get("receiver")
@@ -26,7 +42,7 @@ async def slices(request: Request) -> JSONResponse:
         # rows for the displayed tunings, after aggregating the visit measurements.
         rows = await _rows(
             conn,
-            """WITH grouped AS MATERIALIZED (
+            f"""WITH grouped AS MATERIALIZED (
                 SELECT centre_hz, radio, usable_hz, count(*) AS visits,
                     CASE WHEN count(seconds)=count(*) THEN sum(seconds::float8) END AS seconds,
                     avg(floor_db) AS floor_db, avg(gain) AS gain, max(clip) AS clip,
@@ -36,7 +52,7 @@ async def slices(request: Request) -> JSONResponse:
                 WHERE sweep=%(id)s AND (%(receiver)s::text IS NULL OR radio=%(receiver)s)
                 GROUP BY centre_hz, radio, usable_hz
             ), page AS (
-                SELECT * FROM grouped ORDER BY centre_hz, radio, usable_hz
+                SELECT * FROM grouped ORDER BY {order}
                 LIMIT %(limit)s OFFSET %(offset)s
             )
             SELECT count(*) AS total, coalesce(sum(visits),0)::int AS visits,
@@ -44,7 +60,7 @@ async def slices(request: Request) -> JSONResponse:
                     CASE WHEN p.not_examined IS NOT NULL THEN ARRAY(
                         SELECT DISTINCT detector FROM viewer_derived.sweep_outcome
                         WHERE sweep=%(id)s AND position=ANY(p.positions) AND state='disabled'
-                        ORDER BY detector) END) ORDER BY centre_hz, radio, usable_hz)
+                        ORDER BY detector) END) ORDER BY {order})
                 FROM page p) AS slices
             FROM grouped""",
             values,

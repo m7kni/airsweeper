@@ -51,6 +51,9 @@ Telemetry = "telemetry.md"
 "Export calls" = "listen.md"
 
 [[site.nav]]
+"Find cellular broadcasts" = "station-search.md"
+
+[[site.nav]]
 "Extra decoder programs" = "extra-decoders.md"
 
 [[site.nav]]

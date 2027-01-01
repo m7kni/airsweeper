@@ -223,8 +223,12 @@ def test_ci_paths_full_gate(tmp_path: Path, event: str) -> None:
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        # Meter reader, viewer search state, browser visits and mesh reader.
-        (("src/airsweeper/listen_meters.py", "tests/test_listen_meters.py"), {"ordinary", "image"}),
+        # The offline replay integration in the database job uses the meter reader.
+        pytest.param(
+            ("src/airsweeper/listen_meters.py", "tests/test_listen_meters.py"),
+            {"ordinary", "database", "image"},
+            id="meter-replay",
+        ),
         (
             (
                 "src/airsweeper/viewer/query/match.py",

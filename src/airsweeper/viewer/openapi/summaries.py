@@ -68,7 +68,13 @@ _CHANGE = {
     "increase": N,
     "samples": arr(obj(receptions=I, transmissions=I, seconds=N)) | _FIVE,
 }
-_CHANGED_ID = arr(obj(**_CHANGE, identity=obj(id=S, scheme=S, value=S, network=nullable(S))))
+_CHANGED_ID = arr(
+    obj(
+        **_CHANGE,
+        identity=obj(id=S, scheme=S, value=S, network=nullable(S), optional={"name": nullable(S)}),
+    )
+)
+_LOCAL_TIME = S | {"pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"}
 
 _SYSTEM = enum("DMR", "dPMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
 _TRUNKED = {
@@ -478,20 +484,39 @@ OPERATIONS = {
                 periods=arr(obj(**_SPAN, seconds=N)) | _FIVE,
                 kinds=arr(enum("call", "message", "signal")),
                 omitted=I,
-                totals=obj(channels=I, busier=I, new=I),
+                totals=obj(
+                    channels=I,
+                    busier=I,
+                    new=I,
+                    optional={"quieter_channels": I, "quieter_identities": I},
+                ),
                 channels=arr(obj(**_CHANGE, hz=I)),
                 busier=_CHANGED_ID,
                 new=_CHANGED_ID,
+                optional={
+                    "quieter_channels": arr(obj(**_CHANGE, hz=I)),
+                    "quieter_identities": _CHANGED_ID,
+                },
             ),
         ),
         query={
             "date": required(S | {"format": "date"}),
             "zone": S | {"default": "Europe/London"},
+            "start": _LOCAL_TIME | {"default": "18:00"},
+            "end": _LOCAL_TIME | {"default": "00:00"},
         },
-        description="Compare 18:00 to midnight with the four previous weeks. "
-        "Samples follow periods, newest first. Increase is in transmissions per covered hour.",
+        description="Compare local times with the four previous weeks. An earlier end falls on the following day. "
+        "Samples follow periods, newest first. Increase is signed and counts transmissions per covered hour.",
     ),
-    "GET /analysis/choices": op(obj(receivers=arr(S), latest=nullable(T))),
+    "GET /analysis/choices": op(
+        obj(
+            receivers=arr(S),
+            latest=nullable(T),
+            optional={"periods": arr(obj(**_SPAN)) | {"maxItems": 2}},
+        ),
+        query=SEARCH,
+        description="Suggested recording spans, newest first. Receiver, frequency and recording filters narrow the choices.",
+    ),
     "GET /analysis": op(
         either(
             obj(complete={"const": False}, message=S),
@@ -505,10 +530,13 @@ OPERATIONS = {
                 days=arr(_CELL),
                 channels=arr(_CELL),
                 gaps=arr(obj(**_SPAN, hz=I, seconds=N)),
+                optional={"comparison_channels": arr(_CELL)},
             ),
         ),
-        query=SEARCH,
+        query=SEARCH | {"channel": arr(_HZ) | {"maxItems": 10}},
         description="Supply from and to in q or filter, up to eight days apart. "
+        "The default counts calls and messages. Use an explicit signal scope to include unknown signals. "
+        "Repeat channel for additional exact frequencies, including quiet channels. "
         "Narrow the search if complete is false. A period can hold up to 25000 matches.",
     ),
     "GET /summary/counts": op(_COUNTS, query=_HOURS),

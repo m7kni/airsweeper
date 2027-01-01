@@ -115,11 +115,18 @@ def _x3d(bits):
     fields = {"length": data[0], "type": srd.X3D_MESSAGES[data[3]]}
     frame = next(srd._x3d(bits[: size + data[0] * 8]), None)
     if frame and frame.checked:
-        return (
-            key,
-            "CRC-16/XMODEM + 1" if frame.mode == "XMODEM+1" else "CRC-16",
-            {"model": "DeltaDore-X3D", **fields, "frame_hex": data[: data[0]].hex()},
-        )
+        fields = {"model": "DeltaDore-X3D", **fields, "frame_hex": data[: data[0]].hex()}
+        # The address is the 24-bit little-endian device ID, not the
+        # following header octet. Do not promote an absent device header.
+        if 4 <= (data[4] & 31) <= data[0] - 7 and any(data[5:8]):
+            fields["parties"] = [
+                {
+                    "scheme": "rtl433/DeltaDore-X3D",
+                    "value": data[5:8][::-1].hex(),
+                    "role": "device",
+                }
+            ]
+        return key, "CRC-16/XMODEM + 1" if frame.mode == "XMODEM+1" else "CRC-16", fields
     reason = "truncated" if len(data) < data[0] else "check_failed"
     return key, None, partial(bits[: size + data[0] * 8], fields, reason)
 
