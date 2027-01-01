@@ -340,8 +340,8 @@ def test_zwave_clear_commands_routed_and_security_header_only():
     assert routed["repeaters"] == [9] and routed["hop"] == 1
     assert routed["temperature_C"] == 21.5
 
-    for cc in (0x98, 0x9F):
-        body = [cc, 0x03, 0xAA, 0xBB]
+    for cc, command in ((0x98, 0x81), (0x98, 0xC1), (0x9F, 0x03)):
+        body = [cc, command, 0xAA, 0xBB]
         frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
         wave = np.pad(zwave_wave(frame), 4000)
         [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
@@ -349,6 +349,65 @@ def test_zwave_clear_commands_routed_and_security_header_only():
         assert row["header_only"] is True and not row.get("frame_hex")
         assert not {"body_hex", "parameters_hex", "payload_hex"} & row.keys()
         assert not list(listen_fields.packets(wave, 400000, "zwave"))
+
+
+def test_zwave_security_commands_classified_before_redacting():
+    # Routed clear Security NonceGet keeps its frame and parties.
+    payload = [0x98, 0x40]
+    routing = [5, 0x00, 0x11, 9, *payload]
+    frame = [1, 2, 3, 4, 1, 0xC1, 0x07, 0, *routing]
+    frame[7] = len(frame) + 1
+    check_byte = 0xFF
+    for byte in frame:
+        check_byte ^= byte
+    frame.append(check_byte)
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8"
+    assert row["command_class"] == 0x98 and row["command"] == 0x40
+    assert row.get("encrypted") is None and "header_only" not in row
+    assert row["frame_hex"] == bytes(frame).hex()
+    assert row["parties"] == [
+        {"scheme": "zwave", "value": "01020304/1", "role": "sender"},
+        {"scheme": "zwave", "value": "01020304/5", "role": "receiver"},
+    ]
+    [(_, check, visible)] = list(listen_fields.packets(wave, 400000, "zwave"))
+    assert check == "XOR-8" and visible["frame_hex"] == row["frame_hex"]
+    assert visible["parties"] == row["parties"]
+
+    # Clear Security and Security 2 signalling commands stay clear.
+    for cc, command in (
+        (0x98, 0x02),
+        (0x98, 0x03),
+        (0x98, 0x04),
+        (0x98, 0x05),
+        (0x98, 0x40),
+        (0x98, 0x80),
+        (0x9F, 0x01),
+        (0x9F, 0x02),
+    ):
+        body = [cc, command, 0x01, 0x02]
+        frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+        wave = np.pad(zwave_wave(frame), 4000)
+        [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+        assert check and row["command_class"] == cc and row["command"] == command
+        assert row.get("encrypted") is None and row["frame_hex"] == bytes(frame).hex()
+
+    # An S0 encapsulated command with an unknown key keeps only clear outer headers.
+    body = [0x98, 0x81, 0xAA, 0xBB, 0xCC]
+    frame = srd.zwave_frame([1, 2, 3, 4], 1, body, "R2")
+    wave = np.pad(zwave_wave(frame), 4000)
+    [(_, check, row)] = list(listen_home.read(wave, 400000, "zwave"))
+    assert check == "XOR-8" and row["command_class"] == 0x98 and row["command"] == 0x81
+    assert row["encrypted"] is True and row["body_encrypted"] is True
+    assert row["header_only"] is True
+    assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & row.keys()
+    assert row["parties"] == [
+        {"scheme": "zwave", "value": "01020304/1", "role": "sender"},
+        {"scheme": "zwave", "value": "01020304/5", "role": "receiver"},
+    ]
+    assert row["home"] == "01020304" and row["source"] == 1 and row["destination"] == 5
+    assert not list(listen_fields.packets(wave, 400000, "zwave"))
 
 
 def _ram_frame(opcode, payload, header=0x34):
@@ -479,6 +538,21 @@ def test_knx_group_value_dpts_and_x3d_fields():
     assert row["register_high"] == 0x16 and row["register_low"] == 0x31
     assert row["measurements"] == [{"name": "setpoint_C", "unit": "°C", "value": 21.0}]
     persisted(row, "x3d")
+
+
+def test_knx_dpt11_date_century_rollover_and_range():
+    for payload, expected in (
+        ("01015a", "1990-01-01"),
+        ("1f0c63", "1999-12-31"),
+        ("010100", "2000-01-01"),
+        ("1f0c59", "2089-12-31"),
+    ):
+        row = listen_knx.link(_knx_link(bytes.fromhex(payload)), dpt="11.001")
+        assert row["dpt"] == "11.001" and row["date"] == expected
+        persisted(row, "knx-rf")
+    row = listen_knx.link(_knx_link(bytes.fromhex("010164")), dpt="11.001")
+    assert row["raw_int"] == int.from_bytes(bytes.fromhex("010164"), "big")
+    assert not {"dpt", "date"} & row.keys()
 
 
 def test_knx_group_value_requires_explicit_dpt():

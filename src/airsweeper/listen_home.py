@@ -900,6 +900,14 @@ def _zwave_command_class(cc, command, params):
     return facts, measurements
 
 
+# zwave-js SecurityCommand / Security2Command encapsulation values. Security
+# command classes also carry clear signalling (scheme, nonce, KEX, supported).
+_ZWAVE_ENCAPSULATION_COMMANDS = {
+    0x98: frozenset({0x81, 0xC1}),
+    0x9F: frozenset({0x03}),
+}
+
+
 def _zwave_route(body, *, classic3=False):
     """Read a G.9959 routed MPDU routing header from bytes after destination."""
     if len(body) < 3:
@@ -1033,7 +1041,7 @@ def _read(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
                             command=command,
                             parameters_hex=parameters.hex(),
                         )
-                        if command_class in (0x98, 0x9F):
+                        if command in _ZWAVE_ENCAPSULATION_COMMANDS.get(command_class, ()):
                             # S0/S2 encapsulates an encrypted command. Keep only
                             # the clear MAC and security outer header.
                             data.update(
