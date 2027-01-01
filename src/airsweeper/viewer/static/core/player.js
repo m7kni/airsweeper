@@ -468,7 +468,7 @@ function stepSpeed(by) {
 
 function seekBy(by) {
   if (Number(bar.seek.max) <= 0) return;
-  bar.seek.valueAsNumber += by; // the range clamps to the ends of the call
+  bar.seek.valueAsNumber = now() + by; // the range clamps to the ends of the call
   bar.seek.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
@@ -837,9 +837,9 @@ function draw() {
   command("player-mute", current && mix.toggleMute);
   command("player-slower", current && (() => stepSpeed(-1)));
   command("player-faster", current && (() => stepSpeed(1)));
-  command("player-cleaned", current && (() => {
-    if (selectedCopy() === "cleaned" || canClean()) choose(selectedCopy() !== "cleaned");
-  }));
+  const can = canClean();
+  const mine = selectedCopy();
+  command("player-cleaned", current && (mine === "cleaned" || can) && (() => choose(mine !== "cleaned")));
   if (!current) return;
   const label = wanted ? "Pause" : ended ? "Play from the start" : now() > 0 ? "Resume" : "Play";
   if (bar.play.getAttribute("aria-label") !== label) {
@@ -859,9 +859,7 @@ function draw() {
   if (bar.says.textContent !== says) bar.says.textContent = says;
   $("span", bar.count).textContent = `Queue: ${n}`;
   bar.silence.setAttribute("aria-pressed", String(Boolean(settings.silence)));
-  const mine = selectedCopy();
   for (const name of ["original", "cleaned"]) bar[name].setAttribute("aria-pressed", String(name === mine));
-  const can = canClean();
   turn(bar.cleaned, can);
   const why = can ? "" : `Cleaned sound is not available. ${states.cleaned.message}`;
   bar.why.textContent = message.includes(states?.cleaned.message) ? "" : why;

@@ -1,7 +1,7 @@
 // Keyboard shortcuts. They do nothing while typing or while a dialog is open.
 //
-// The player, the edit parts and others add what they can do: command("play", run). The names are
-// in KEYS. A shortcut whose command nobody has added does nothing and is not in the help.
+// The player, the edit parts and others add what they can do: command("play", run).
+// A shortcut whose command nobody has added does nothing and is not in the help.
 import { inform } from "./dialog.js";
 import { $, $$, h } from "./dom.js";
 import { check } from "./parts.js";
@@ -19,6 +19,16 @@ const KEYS = {
   " ": ["play", "Play or pause"],
   Escape: ["close", "Close details"],
   "?": ["help", "Show these shortcuts"],
+};
+const PLAYER_KEYS = {
+  n: ["player-next", "Next queued call"],
+  p: ["player-previous", "Previous queued call"],
+  ",": ["player-seek-back", "Seek back 5 seconds"],
+  ".": ["player-seek-forward", "Seek forward 5 seconds"],
+  m: ["player-mute", "Mute or unmute"],
+  c: ["player-cleaned", "Switch between original and cleaned sound"],
+  "<": ["player-slower", "Lower playback speed"],
+  ">": ["player-faster", "Raise playback speed"],
 };
 const PLACES = { h: "home", s: "search", c: "calls", w: "workbench", l: "live" };
 const commands = new Map();
@@ -40,6 +50,12 @@ export function drawShortcuts() {
 const typing = (el) =>
   el.isContentEditable || el.matches("textarea, select, input:not([type=checkbox], [type=radio], [type=range])");
 
+function blocked(event) {
+  const { target } = event;
+  return event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+    !(target instanceof Element) || $("dialog[open]") || typing(target);
+}
+
 function step(by) {
   const rows = $$("#view [data-open]");
   const from = rows.includes(document.activeElement) ? document.activeElement : $("#view .open [data-open]");
@@ -48,7 +64,7 @@ function step(by) {
 }
 
 export function help() {
-  const rows = Object.entries(KEYS)
+  const rows = [...Object.entries(KEYS), ...Object.entries(PLAYER_KEYS)]
     .filter(([, [name]]) => commands.has(name))
     .map(([key, [, text]]) => [key === " " ? "Space" : key, text]);
   rows.push(["g then h, s, c, w, l", "Home, Search, Calls, Workbench, Live"]);
@@ -73,14 +89,23 @@ export function startShortcuts(go) {
   drawShortcuts();
   document.addEventListener("keydown", (event) => {
     const { key, target } = event;
-    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-    if ($("dialog[open]") || typing(target)) return;
+    if (blocked(event)) return;
     if (!singleKeysEnabled() && key.length === 1) return;
-    if (key === " " && target.closest("button, a, summary, input, [tabindex='0']")) return;
+    if (key === " " && target.closest("button, a, summary, input, audio[controls], [tabindex='0']")) return;
     if (event.repeat && key !== "j" && key !== "k") return;
     const place = chordAt && Date.now() - chordAt < 1200 && Object.hasOwn(PLACES, key) && PLACES[key];
     chordAt = key === "g" ? Date.now() : 0;
     const run = place ? () => go(place) : Object.hasOwn(KEYS, key) && commands.get(KEYS[key][0]);
+    if (!run) return;
+    event.preventDefault();
+    run();
+  });
+  // Let navigation prefixes and screen-specific bindings claim the key before the queue.
+  window.addEventListener("keydown", (event) => {
+    const { key, target } = event;
+    if (!Object.hasOwn(PLAYER_KEYS, key) || blocked(event) || !singleKeysEnabled() || event.repeat ||
+        target.closest("input, audio[controls], video[controls], [role=slider], [role=separator]")) return;
+    const run = commands.get(PLAYER_KEYS[key][0]);
     if (!run) return;
     event.preventDefault();
     run();
