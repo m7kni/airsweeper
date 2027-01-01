@@ -204,8 +204,8 @@ async def _hourly(request: Request, day: str) -> JSONResponse:
                         AND hour<%(end)s OFFSET 0) s
                 JOIN bins b ON s.hour<b.hi AND s.hour+interval '1 hour'>b.lo"""
         else:
-            slices = f"""SELECT b.lo,b.hi,{counts.TEXT} AS ready,count(*) AS items
-                {counts.JOIN} JOIN bins b ON e.t>=b.lo AND e.t<b.hi
+            slices = f"""SELECT bucket.lo,bucket.hi,{counts.TEXT} AS ready,count(*) AS items
+                {counts.JOIN} JOIN bins bucket ON e.t>=bucket.lo AND e.t<bucket.hi
                 WHERE e.kind IN ('message','call') AND e.t>=%(start)s AND e.t<%(end)s GROUP BY 1,2,3"""
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
