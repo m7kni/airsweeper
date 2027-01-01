@@ -367,3 +367,9 @@ def test_reading_predicates_are_conjunctive_over_http(language_world: World) -> 
         "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 reading.humidity>=50"
     )
     assert both == keys("kind:frame field.opcode=22h")
+    excluded = keys("kind:frame -reading.temperature_C<20 -reading.temperature_C>25")
+    assert excluded == in_range, "Each excluded reading must veto its own matches"
+    assert keys("kind:frame -reading.temperature_C<20 field.opcode=10") == set()
+    assert keys("kind:frame -reading.temperature_C<20 field.opcode=30") == keys(
+        "kind:frame field.opcode=30"
+    )
