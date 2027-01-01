@@ -237,13 +237,13 @@ def test_nxdn_only_checked_clear_short_text():
         return [row for _, row in nxdn.frames(receive(iq))]
 
     header, packet = read(b"\x83\0")
-    assert packet.get("content") == "DEMO TEXT", "missing checked NXDN short data text"
+    assert packet.get("text") == "DEMO TEXT", "missing checked NXDN short data text"
     assert packet["data_hex"] == b"\x83\0DEMO TEXT".hex()
     assert read(b"\x83\0", damage=True) == [header]
     (private,) = read(b"\x83\0", protected=True)
-    assert private["encrypted"] and "content" not in private and "data_hex" not in private
+    assert private["encrypted"] and not {"content", "text", "data_hex"} & private.keys()
     _, unknown = read(b"\x82\0")
-    assert unknown["type"] == "data-packet" and "content" not in unknown
+    assert unknown["type"] == "data-packet" and not {"content", "text"} & unknown.keys()
 
 
 def _smartnet_signalling_iq():
@@ -488,7 +488,7 @@ def test_mpt_head_complete_ascii_only():
         [control, head, lead, body, control, head, lead, body ^ 1, control, head, lead]
     )
     rows = [row for _, _, row in listen_fields.narrow(capture, 48_000, "mpt")]
-    decoded = [row for row in rows if row.get("content") == text]
+    decoded = [row for row in rows if row.get("text") == text]
     assert len(decoded) == 1, "missing complete checked MPT short data text"
     assert decoded[0]["control_system"] == 41 and decoded[0]["message"] == "HEAD"
     assert decoded[0]["assembled_words"] == 2

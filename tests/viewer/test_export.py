@@ -491,9 +491,12 @@ def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
         "text":"invented secret","measurements":[{"name":"x","unit":"y","value":77.125}]}}'
         WHERE event_key=%s"""
     pg.execute(say, (items[0]["key"],))
-    # The file that was written before has the content, so it is not given out any more.
+    # A download redacts only the row whose protection changed after it was written.
     reply = exports.client.get(f"/api/v1/exports/{clear['id']}/file")
-    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+    assert reply.status_code == 200 and "invented secret" not in reply.text
+    revised = json.loads(reply.content)["items"]
+    changed = next(row for row in revised if row["key"] == items[0]["key"])
+    assert changed["encrypted"] and changed["texts"] == {}
     # A new one leaves the content out, and finish() gets it.
     rows = json.loads(exports.write("json", items))["items"]
     row = next(row for row in rows if row["key"] == items[0]["key"])
@@ -503,17 +506,20 @@ def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
     assert panel["encrypted"] and "invented secret" not in json.dumps(panel)
 
 
-def test_an_item_that_turns_out_encrypted_closes_the_file(exports: Exports) -> None:
+def test_an_item_that_turns_out_encrypted_is_redacted(exports: Exports) -> None:
     items = exports.items("e.kind='call'")
     made = exports.ask(format="json", items=items)
     exports.claim()
     exports.finish(made)
+    changed_key = exports.items("e.kind='call' AND NOT e.encrypted")[0]["key"]
     exports.world.pg.execute(
-        "UPDATE radio.event SET encrypted=true WHERE event_key=%s",
-        (exports.items("e.kind='call' AND NOT e.encrypted")[0]["key"],),
+        "UPDATE radio.event SET encrypted=true WHERE event_key=%s", (changed_key,)
     )
     reply = exports.client.get(f"/api/v1/exports/{made['id']}/file")
-    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+    assert reply.status_code == 200
+    rows = json.loads(reply.content)["items"]
+    changed = next(row for row in rows if row["key"] == changed_key)
+    assert changed["encrypted"] and changed["texts"] == {} and changed["raw_hex"] is None
 
 
 def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: Exports) -> None:
@@ -536,11 +542,9 @@ def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: E
     )
     assert pg.execute("SELECT count(*) FROM radio.event WHERE encrypted").fetchone() == (6,)
     reply = exports.client.get(f"{address}/file")
-    assert reply.status_code == 410, "the file was given out"
-    assert reply.json()["error"]["code"] == "now_encrypted"
-    assert "Export the items again" in reply.json()["error"]["message"]
-    assert exports.client.head(f"{address}/file").status_code == 410
-    assert exports.client.get(f"{address}/check").json() == reply.json()
+    assert reply.status_code == 200
+    assert exports.client.head(f"{address}/file").status_code == 200
+    assert exports.client.get(f"{address}/check").status_code == 200
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
@@ -558,7 +562,7 @@ def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
     address = f"/api/v1/exports/{made['id']}/check"
     assert exports.client.get(address).json() == exports.show(made)
     pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[4]["key"],))
-    assert exports.client.get(address).status_code == 410
+    assert exports.client.get(address).status_code == 200
     # Without the notes of what was withheld nobody can tell, so the file stays here.
     pg.execute("UPDATE radio.event SET encrypted=false WHERE event_key=%s", (items[4]["key"],))
     (notes,) = exports.folder.glob("*.withheld")
