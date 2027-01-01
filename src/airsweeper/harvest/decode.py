@@ -1474,7 +1474,13 @@ def _scan(
                 and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
-                and not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
+                and (
+                    not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
+                    or any(
+                        r.decoder not in signalling.BROADCAST and r.decoder not in DECLARED
+                        for r in by_tune[tune]
+                    )
+                )
             ):
                 encoded = slices.quantise(channel)
             reported = set()

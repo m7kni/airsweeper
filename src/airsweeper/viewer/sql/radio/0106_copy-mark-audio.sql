@@ -15,19 +15,28 @@ CREATE OR REPLACE FUNCTION radio.encrypted_copy_call() RETURNS trigger LANGUAGE 
 BEGIN
   PERFORM radio.encrypted_copy_mark(ARRAY(SELECT event_id FROM arrived));
   -- Restore the ledger's reference here as well, so either marking function
-  -- leaves clear audio intact.
-  UPDATE radio.call c SET mp3=m.mp3 FROM radio.encrypted_copy m,radio.event e,radio.recording r
-    WHERE c.event_id IN (SELECT event_id FROM arrived) AND e.id=c.event_id
-    AND r.id=e.recording_id AND m.recording=r.uid AND m.event_key=e.event_key
-    AND NOT m.encrypted AND c.mp3 IS NULL;
+  -- leaves clear audio intact. Look up each arrived event by id rather than
+  -- scanning the whole event view.
+  WITH looked AS MATERIALIZED (
+    SELECT a.event_id,e.recording_id,e.event_key
+    FROM arrived a CROSS JOIN LATERAL (
+      SELECT recording_id,event_key FROM radio.event WHERE id=a.event_id OFFSET 0) e
+  )
+  UPDATE radio.call c SET mp3=m.mp3 FROM looked l
+    JOIN radio.recording r ON r.id=l.recording_id
+    JOIN radio.encrypted_copy m ON m.recording=r.uid AND m.event_key=l.event_key
+    WHERE c.event_id=l.event_id AND NOT m.encrypted AND c.mp3 IS NULL AND m.mp3 IS NOT NULL;
   RETURN NULL;
 END $$;
 CREATE OR REPLACE FUNCTION radio.encrypted_copy_restore_audio() RETURNS trigger LANGUAGE plpgsql SET search_path=radio,public AS $$
 BEGIN
-  UPDATE radio.call c SET mp3=m.mp3 FROM radio.encrypted_copy m,radio.event e,radio.recording r
-    WHERE c.event_id=new.event_id AND e.id=c.event_id
-    AND r.id=e.recording_id AND m.recording=r.uid AND m.event_key=e.event_key
-    AND NOT m.encrypted AND c.mp3 IS NULL AND m.mp3 IS NOT NULL;
+  WITH source AS MATERIALIZED (
+    SELECT recording_id,event_key FROM radio.event WHERE id=NEW.event_id OFFSET 0
+  )
+  UPDATE radio.call c SET mp3=m.mp3 FROM source e
+    JOIN radio.recording r ON r.id=e.recording_id
+    JOIN radio.encrypted_copy m ON m.recording=r.uid AND m.event_key=e.event_key
+    WHERE c.event_id=NEW.event_id AND NOT m.encrypted AND c.mp3 IS NULL AND m.mp3 IS NOT NULL;
   RETURN new;
 END $$;
 DROP TRIGGER IF EXISTS encrypted_copy_restore_audio ON radio.call;

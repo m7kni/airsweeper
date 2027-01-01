@@ -6,11 +6,10 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 from airsweeper import listen_store
 from airsweeper.harvest import decode, media_set, parse, store
-from airsweeper.harvest.media_set import Item
+from airsweeper.harvest.media_set import Item, Source
 from airsweeper.sigmf import Meta
 from airsweeper.synth import generators
 from airsweeper.synth.scene import Placement
@@ -103,7 +102,7 @@ def test_scope_media_withholding_is_frequency_and_time_bounded() -> None:
         "invented.sigmf-data",
         usable_hz=100_000,
     )
-    source = SimpleNamespace(meta=meta)
+    source = Source(Path("invented.sigmf-meta"), meta, (), ())
     when = datetime(2026, 1, 1, tzinfo=UTC)
 
     def item(kind, protocol, hz, first, seconds, encrypted=False) -> Item:

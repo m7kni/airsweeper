@@ -103,6 +103,13 @@ RESTORE = """UPDATE calls SET encrypted=o.encrypted,
         CASE WHEN o.available THEN 'audio' ELSE 'unknown' END)
     FROM call_observations o WHERE o.call=calls.id AND NOT o.restricted
     AND (calls.encrypted IS NOT o.encrypted OR calls.status='encrypted-skip')"""
+REPLACE_CALL = f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
+                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
+                UPDATE call_observations SET encrypted=new.encrypted,
+                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
+                    WHERE call=new.id;
+                END"""
 
 
 def require_observations(db, *, initialise=False):
@@ -121,13 +128,7 @@ def require_observations(db, *, initialise=False):
                     new.mp3 IS NOT NULL AND NOT new.encrypted,new.encrypted);
                 END""")
             # Only the source UPSERT assigns run. A regroup never fires this trigger.
-            db.execute(f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
-                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
-                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
-                UPDATE call_observations SET encrypted=new.encrypted,
-                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
-                    WHERE call=new.id;
-                END""")
+            db.execute(REPLACE_CALL)
         return
     if (
         not {"call", "encrypted", "available", "restricted"} <= columns
@@ -136,6 +137,22 @@ def require_observations(db, *, initialise=False):
             WHERE o.encrypted IS NULL OR o.available IS NULL LIMIT 1""").fetchone()
     ):
         raise MissingObservations
+    trigger = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='replace_call'"
+    ).fetchone()
+    if trigger is None or trigger[0] != REPLACE_CALL:
+        # Older stores carry the destructive WITHHOLD SQL in their persisted
+        # trigger. Upgrade it before accepting any replacement write.
+        def upgrade():
+            db.execute("DROP TRIGGER IF EXISTS replace_call")
+            db.execute(REPLACE_CALL)
+
+        if db.in_transaction:
+            upgrade()
+        else:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                upgrade()
 
 
 def _connect(
