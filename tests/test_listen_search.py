@@ -90,7 +90,7 @@ def test_sync_checks_broadcast_observations(postgres, tmp_path):
         )
         == 0
     )
-    # Populate the same observation shapes the NR and TPS writers produce,
+    # Populate the observation shapes produced by the other broadcast writers,
     # including declarations and measurements without an in-signal check.
     measurements = [
         (
@@ -105,6 +105,32 @@ def test_sync_checks_broadcast_observations(postgres, tmp_path):
         ("lte", "metadata-lte", "declared", {}),
         ("nr", "other", "broadcast", {"transmitters": [{"pci": 2}]}),
     ]
+    rds = {"check": "RDS block checks and offset sequence", "pi": "FACE", "blocks": 5}
+    dab = {"check": "DAB FIB CRC", "fic_blocks": 2, "eid": 0xF0F1}
+    gsm = {
+        "check": "GSM SCH parity and SI3 Fire code",
+        "bsic": 37,
+        "lac": 42,
+        "cell_id": 17,
+        "mcc": "001",
+        "mnc": "01",
+        "arfcn": 15,
+    }
+    public = [
+        ("rds", "metadata-rds", "checked", rds),
+        ("rds", "metadata-wfm", "checked", rds),
+        ("dab", "metadata-dab", "checked", dab),
+        ("gsm", "metadata-gsm", "checked", gsm),
+        ("rds", "metadata-rds", "declared", rds),  # a passing flag cannot certify a declaration
+        ("dab", "metadata-gsm", "checked", dab),  # correct check, wrong writer
+        ("dab", "metadata-dab", "checked", {**dab, "fic_blocks": 1}),
+        ("gsm", "metadata-gsm", "checked", {**gsm, "cell_id": None}),
+    ]
+    inputs = [
+        (mode, decoder, kind, {"facts": facts}) for mode, decoder, kind, facts in measurements
+    ] + [
+        (mode, decoder, kind, {"passed": True, **fields}) for mode, decoder, kind, fields in public
+    ]
     with listen_store.run(path, {}) as (db, run), db:
         listen_store.insert(
             db,
@@ -117,14 +143,14 @@ def test_sync_checks_broadcast_observations(postgres, tmp_path):
                         "mode": mode,
                         "decoder": decoder,
                         "classification": kind,
-                        "facts": facts,
                         "metadata_only": True,
                         "utc": "2025-01-01T00:00:00Z",
                         "frequency_hz": centre,
                         "sample_offset": i,
+                        **fields,
                     },
                 )
-                for i, (mode, decoder, kind, facts) in enumerate(measurements)
+                for i, (mode, decoder, kind, fields) in enumerate(inputs)
             ],
             {"path": "invented-observations"},
         )
@@ -140,6 +166,14 @@ def test_sync_checks_broadcast_observations(postgres, tmp_path):
             ("dvbt-tps", "checked", "passed", "DVB-T TPS BCH"),
             ("dvbt-tps", "measured", "none", None),
             ("other", "broadcast", "none", None),
+            ("metadata-rds", "checked", "passed", rds["check"]),
+            ("metadata-wfm", "checked", "passed", rds["check"]),
+            ("metadata-dab", "checked", "passed", dab["check"]),
+            ("metadata-gsm", "checked", "passed", gsm["check"]),
+            ("metadata-rds", "declared", "none", rds["check"]),
+            ("metadata-gsm", "checked", "none", dab["check"]),
+            ("metadata-dab", "checked", "none", dab["check"]),
+            ("metadata-gsm", "checked", "none", gsm["check"]),
         ]
     ), "expected native broadcast CRC and BCH verdicts in the search copy"
 

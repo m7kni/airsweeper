@@ -744,10 +744,38 @@ def listed_modes() -> dict[str, list[str]]:
 
 
 KNOWN = load()
+HARVEST_BROADCAST = {
+    "rds": Detail(
+        "FM Radio Data System",
+        "Built-in FM multiplex and RDS block checks",
+        "Checked public service fields, including station name and RadioText by default",
+        SYNTH,
+    ),
+    "wfm": Detail(
+        "FM broadcast metadata",
+        "Built-in FM multiplex and RDS block checks",
+        "Checked public RDS observations, not programme audio",
+        SYNTH,
+    ),
+    "dab": Detail(
+        "DAB metadata",
+        "Built-in Mode I synchronisation and FIB CRC",
+        "Checked ensemble, service and other public FIC fields, not programme audio",
+        SYNTH,
+    ),
+    "gsm": Detail(
+        "GSM and GSM-R metadata",
+        "Built-in FCCH acquisition, SCH parity and SI3 Fire code",
+        "Checked cell broadcast fields, not subscriber or traffic data",
+        SYNTH,
+    ),
+}
 
 
 def detail(mode: str, family: str) -> Detail:
     mode = SAME_DETAIL.get(mode, mode)
+    if family == "metadata" and mode in HARVEST_BROADCAST:
+        return HARVEST_BROADCAST[mode]
     if mode in MODE_NOTES:
         return MODE_NOTES[mode]
     if family == "analogue voice":

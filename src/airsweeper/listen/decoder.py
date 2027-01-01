@@ -259,7 +259,12 @@ def _locate(
     from airsweeper import listen_dmr
     from airsweeper.listen import dstar, fusion, m17
 
-    samples: dict[tuple[float, float], list[int]] = defaultdict(list)
+    position_fields = ("latitude", "longitude")
+    if tx.mode in ("dstar", "m17"):
+        # Both sides decode the same checked motion fields. Missing motion
+        # is part of the match, not a wildcard for another report at this point.
+        position_fields += ("altitude_m", "speed_kmh", "course_deg")
+    samples: dict[tuple[float | None, ...], list[int]] = defaultdict(list)
     headers = defaultdict(list)
     part = iq[tx.first : tx.stop]
     if tx.mode == "dmr":
@@ -273,7 +278,7 @@ def _locate(
     for offset, fields in frames:
         at = tx.first + offset
         if "latitude" in fields and fields.get("type") != "nmea":
-            samples[fields["latitude"], fields["longitude"]].append(at)
+            samples[tuple(fields.get(name) for name in position_fields)].append(at)
         if fields.get("type") == "voice link header" and not fields.get("protected"):
             pair = str(fields["source"]), str(fields["destination"])
             headers[pair].append((at, fields))
@@ -321,7 +326,7 @@ def _locate(
         timed = listen_dmr.locate_voice(timed, dmr_rows, tx)
     placed = []
     for fix in fixes:
-        offsets = samples.get((fix.latitude, fix.longitude), [])
+        offsets = samples.get(tuple(getattr(fix, name) for name in position_fields), [])
         if offsets:
             placed.extend(replace(fix, sample=s - tx.onset) for s in offsets)
         else:

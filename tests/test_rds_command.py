@@ -90,10 +90,17 @@ def test_rds_harvest_checked_metadata(tmp_path, monkeypatch, extra):
         ).fetchall()
         fields = json.loads(row[0])
         _checked(fields)
-        assert fields["metadata_only"] and fields["check"] and "station" not in fields
+        assert fields["metadata_only"] and fields["check"]
         assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM intervals").fetchone() == (0,)
-        _private(db)
+        if "metadata-rds" in extra:
+            assert fields["decoder"] == "metadata-rds"
+            assert fields["station"] == STATION
+            assert fields["radiotext"] == "TEST1 RADIOTEXT ON AIRSWEEPER"
+            assert db.execute("SELECT count(*) FROM calls").fetchone() == (0,)
+        else:
+            assert "station" not in fields
+            _private(db)
     assert not list(tmp_path.rglob("*.mp3"))
 
 

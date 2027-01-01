@@ -11,6 +11,7 @@ from .decode import EXTRA, PACKETS, registry
 BY_TYPE = {
     **{kind: ("packet-" + kind,) for kind in load() if "packet-" + kind in PACKETS},
     **{mode: ("metadata-" + mode,) for mode in ("dab", "gsm", "lte", "nr", "rds", "umts", "wfm")},
+    "gsm-r": ("metadata-gsm",),
     **dict.fromkeys(
         ("sensor-alarm", "sensor-meter", "sensor-other"),
         ("packet-sensor-rtl433",),
