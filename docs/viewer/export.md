@@ -6,18 +6,22 @@ reader: user
 
 # Export results
 
-An export writes the items of a list to a file that you can use without the viewer. Each item gives one row.
+A result-list export writes one row per item to a file you can use without the viewer. A table download instead writes the rows the screen has already displayed or loaded.
 
 ## Make a file
 
-1. Search, and set the filters that you want.
+1. In **Search**, choose **Exact** or **Fuzzy** and set the filters you want.
 2. To export only some items, tick them.
-3. Press **Export 70 matches** or **Export 5 selected**.
+3. Choose **Export** for the selected items, or for every match across pages if none are selected. Check the count on the button.
 4. Choose CSV for a spreadsheet, or JSON for a program.
 
 A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. If your browser does not let the page store anything, the card goes when you close the page or load it again. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for up to one day.
 
 If the page has stopped counting, or the list has changed, the dialog first says the exact number. Press **Export** again to go on.
+
+## Download a table or page
+
+Use the export controls next to a table in **Analysis**, **Unknown signals** or **Trunked radio** for the displayed or loaded rows, in table order. A ranking can cover the whole period while its download contains only the ranked rows shown. Check the scope beside the buttons. In **Packets**, **Download page as CSV** and **Download page as JSON** use the current page. In **Sensors** and **Meters**, **Download this page as CSV** uses the current page's device readings. These downloads do not fetch other pages. For all matching items, use the result-list export above instead.
 
 ## What is in the file
 

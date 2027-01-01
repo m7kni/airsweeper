@@ -10,6 +10,12 @@ One page shows everything that one identity did, whatever its role: `#/identity?
 
 Link to this address wherever an identity is shown. `from` and `to` in it limit the page to a time. Without `id` the page lists the identities that have a name. A bare number, `id=EX-101`, lists the systems that use it.
 
+## Find and compare devices
+
+Under **Messages and data**, open **Sensors** or **Meters**. On the card list, use **Device ID or name**, **Protocol**, **Identity scheme**, reading name, unit or time, then choose **Filter readings**. **Frequency (Hz)** and **Last reception check** apply to the latest reception in scope, not to every reading. Set **Low battery** to **Yes** to find devices whose latest report is checked, clear and complete and says the battery is low. **Stale heartbeat** depends on the observed interval and the end of the range, or now if you did not set an end. Neither badge proves the current state of a device.
+
+Sort the cards before opening **More sensors** or **More meters**. Open a card for its recent receptions and readings. **Last heard** can be newer than **Last measured**. **Compare device trends** compares devices on the current page with the same reading name and unit. [Table downloads](export.md#download-a-table-or-page) cover that page only. **Open identity** shows the other roles of the same device. **Telemetry** groups readings without a stored identity by protocol and frequency instead.
+
 ## Group identities at one station
 
 Choose **Group identities** on each identity page and enter the same entity name, including capitals.

@@ -6,13 +6,29 @@ reader: user
 
 # Search coverage and meaning
 
-Choose **Search coverage** on the search page. The table groups items by UTC date and field. Compare **Possible** with **Searchable** before treating an empty result as evidence. A call may have no speech, for example. When at least a fifth of messages and calls in the period lack text, an empty word search warns you.
+Choose **Search coverage** on the Search page. The main coverage tables group items by UTC date and field. Compare **Possible** with **Searchable** before treating an empty result as evidence. A call may have no speech, for example. When at least a fifth of messages and calls in the period lack text, an empty word search warns you.
 
 A gap is not always a queue. **Waiting** means the index or speech model still has work to do. **Failed** counts attempts that did not work. The last update is the most recent one in that group. Word counts cover items eligible for the word index. Edit counts cover items with that edit. Speech rows separate the automatic readings by model.
 
-On a large copy the viewer worker counts each recording alongside the word index. After an upgrade, run `airsweeper viewer migrate` with your viewer configuration and start the worker as in the [deployment guide](deploy.md). The first pass reads the existing recordings. When the rules for eligible text change, the worker checks the stored messages and transcripts once more, even for recordings already counted. This check does not send text or replace saved vectors. Later passes replace counts for new or changed recordings. The page shows the age of the oldest count. While the worker catches up, the table is partial and estimates and gap totals wait. Choose **Refresh coverage** to check again.
+On a large copy the [viewer worker](setup.md#start-the-background-worker) counts each recording alongside the word index. The first pass reads the existing recordings. When the rules for eligible text change, the worker checks stored messages and transcripts again. This check does not send text or replace saved vectors. Later passes replace counts for new or changed recordings. The page shows the age of the oldest count. While the worker catches up, the table is partial and estimates and gap totals wait. Choose **Refresh coverage** to check again.
 
-Edits and names are read when you open the page. A new speech reading can take two worker passes to appear as searchable: one to find the reading and another to see the word index catch up. The shared vector index has its own count time. Neither count sends text. The viewer checks the original passages again before using an estimate.
+Edits and names are read when you open the page. A new speech reading can take two worker passes to appear as searchable: one to find the reading and another to see the word index catch up. These counts send no text. The viewer checks the original passages again before using an estimate.
+
+Under **Searchable text by recording hour**, choose a date and **Show hours**. This date and its hour labels use the header time zone. Each hour links to Search for messages and calls in that exact interval, including both ready and unready items. Repeated hours when the clocks go back have separate links.
+
+## Review transcripts
+
+**Speech transcription** in **Search coverage** and under **Recordings and jobs** > **Operations** counts shared queue work by model, not calls with searchable words. **Done** and **No speech** both count as completed work. Choose a non-zero state count to open its matching calls. These links are useful for finding failures or waiting work without relying on the word index.
+
+In **Calls**, open **Transcript status / confidence** and choose a model and, if needed, a state. To review low scores, copy the exact model version shown beside a **Transcript score**, enter **Score below**, and choose **Apply speech filter**. Only finished readings with a reported score strictly below the threshold from that model and version match. Transcript scores and segment confidence use the model's own scale. They are not probabilities or counts of searchable words, and cannot be compared across models. Listen before using them to judge the words.
+
+Worklists use **Newest** and can be narrowed with call filters such as time and channel. They cannot be combined with word searches, **Has transcript** or saved structured searches, or saved as searches or alerts. A conversation card lists and plays only matching calls in the worklist. Opening a call shows its full conversation separately.
+
+If the viewer cannot read the shared queue or the model is unavailable, it does not show a worklist. More than 1,000 calls in the copy also makes this feature unavailable, even with a narrow filter. The viewer gives no partial speech totals in either case. Ordinary call and word searches still use their own results.
+
+## Check the shared vector index
+
+**Matched** vectors have the hash of a current document. **Orphaned** means no current document has that hash. An orphan can be a cached query or a passage that differs from the full document, not necessarily stale text. **Document hash coverage** counts a match to any stored model, not necessarily the model used by Meaning. For more than 10,000 vectors or documents, the corresponding numbers cover only the first 10,000 by hash, not the whole index. The stored vector totals have their own count time.
 
 ## Set up meaning search
 

@@ -6,7 +6,7 @@ description: Set up blind listening tests in airsweeper, save a transcript by ea
 
 # Listening tests
 
-Use **Manage** > **Listening tests** to compare transcripts or versions of the same sound. You can also type a reference by ear. The viewer needs [editing](edits-and-backup.md) to start a test or save an answer.
+Open **Listening tests** from the viewer sidebar to compare transcripts or versions of the same sound. You can also type a reference by ear. The viewer needs [editing](edits-and-backup.md) to start a test or save an answer.
 
 ## Choose calls
 
