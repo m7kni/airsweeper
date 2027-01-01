@@ -48,21 +48,39 @@ export function edit({ title, body, save = "Save", onSave }) {
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const errors = fieldErrors(problem);
   const submit = h("button", { type: "submit", class: "btn main" }, save);
+  let saving = false;
   const run = async (event) => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (saving) return;
     const form = event.currentTarget;
-    submit.disabled = true;
-    errors.clear();
+    // Native disabling drops focus. Keep the button focusable and guard the form instead.
+    saving = true;
+    submit.setAttribute("aria-disabled", "true");
     try {
+      errors.clear();
       await onSave(Object.fromEntries(new FormData(form)));
       box.close();
     } catch (error) {
-      const fields = error instanceof FieldError ? error.fields.map((name) => form.elements[name]) : [];
+      if (!box.open) {
+        toast(`Not saved. ${error.message}`);
+        return;
+      }
+      const fields = error instanceof FieldError ? new Set(error.fields.flatMap((name) => {
+        const control = form.elements.namedItem(name);
+        // A name may be absent or belong to a group of controls.
+        return control?.focus ? [control] : Array.from(control ?? []);
+      })) : [];
       errors.show(error.message, ...fields);
-      if (!box.open) toast(`Not saved. ${error.message}`);
+      const active = document.activeElement;
+      if (active !== submit && box.contains(active)) return;
+      for (const field of fields) {
+        field.focus();
+        if (document.activeElement === field) return;
+      }
+      if (active !== submit) submit.focus();
     } finally {
-      submit.disabled = false;
+      saving = false;
+      submit.removeAttribute("aria-disabled");
     }
   };
   const box = open(title, [body, problem], (close) => [button("Cancel", close), submit], { tag: "form", on: { submit: run, input: errors.edited } });
