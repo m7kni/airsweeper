@@ -281,18 +281,32 @@ def test_historical_speech_follows_fresh_and_updates_coverage(postgres, tmp_path
         finally:
             await db.close()
 
+    fresh_air, fresh_general = [
+        event
+        for (event,) in pg.execute(
+            "SELECT id FROM event WHERE id<>ALL(%s) ORDER BY t", ([air, general, encrypted],)
+        )
+    ]
     expected = []
-    for old, model in ((air, "atc-whisper"), (general, "cohere-transcribe-2")):
+    for old, new, model in (
+        (air, fresh_air, "atc-whisper"),
+        (general, fresh_general, "cohere-transcribe-2"),
+    ):
         jobs = transcript_queue.pending(pg, model, 5)
         assert len(jobs) == 2, "clear historical calls were skipped by the speech queue"
-        fresh, historical = jobs
-        assert fresh.event > encrypted and historical.event == old
-        expected.extend([(old, model), (fresh.event, model)])
+        assert [job.event for job in jobs] == [new, old]
+        expected.extend([(old, model), (new, model)])
     excluded = (encrypted, "cohere-transcribe-2", "not allowed")
     states("waiting", expected, excluded)
     asyncio.run(project())
     assert counts() == [("atc-whisper", 2, 0, 2), ("cohere-transcribe-2", 2, 0, 2)]
     assert _run(command) == {"waiting": 0, "done": 4, "failed": 0}
+    assert (tmp_path / "invocations").read_text().splitlines() == [
+        "cohere-transcribe-2",
+        "atc-whisper",
+        "cohere-transcribe-2",
+        "atc-whisper",
+    ]
     states("done", expected, excluded)
     assert pg.execute("SELECT count(*) FROM transcript").fetchone() == (4,)
     asyncio.run(project(after_reading=True))
