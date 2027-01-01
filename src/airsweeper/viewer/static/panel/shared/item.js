@@ -112,6 +112,24 @@ export function callParts({ kind, call_metadata: metadata, fields, readings }) {
   return { facts, fields: fields.filter((one) => !moved.has(one)), readings: readings.filter((one) => !moved.has(one)) };
 }
 
+/** Describe only observations present in the reply, never infer them from current availability. */
+export function callObservationParts(seen) {
+  if (!seen) return [];
+  const parts = [];
+  if (seen.observed_available != null) parts.push({
+    name: "observed_available", label: "Audio observation",
+    value: seen.observed_available ? "Audio available when observed" : "Audio unavailable when observed",
+  });
+  if (seen.observed_encrypted != null) parts.push({
+    name: "observed_encrypted", label: "Encryption observed", value: seen.observed_encrypted ? "Yes" : "No",
+  });
+  if (seen.restricted) parts.push({ name: "restricted", label: "Restriction", value: "Restricted" });
+  if (seen.historical_reason === "accepted_without_observations") parts.push({
+    name: "historical_reason", label: "Observation history", value: "Imported without call observations",
+  });
+  return parts;
+}
+
 /** Keep the exact values behind a disclosure and in the original search filters. */
 export function lines(parts, explain, exact = []) {
   const made = [];

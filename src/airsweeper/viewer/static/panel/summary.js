@@ -10,7 +10,7 @@ import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { toast } from "../core/toast.js";
 import { compare } from "./shared/readings.js";
-import { about, callParts, line, lines, words } from "./shared/item.js";
+import { about, callObservationParts, callParts, lines, words } from "./shared/item.js";
 
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
 const FROM = ["sender", "source", "device"];
@@ -80,16 +80,6 @@ const said = (one, _, readings) => h("div", { class: "said" },
   one.model && h("p", { class: "quiet small" }, `${one.model}, version ${one.version}${one.language ? `, ${one.language}` : ""}`),
   h("p", {}, compare(readings.find((other) => other !== one && other.state === "done")?.text, one.text) ?? (one.state === "failed" ? `This model failed: ${one.failure}` : "This model heard no speech.")));
 
-function observations(seen) {
-  if (!seen) return null;
-  return h("dl", {},
-    seen.observed_available != null && line("Audio observation",
-      seen.observed_available ? "Audio available when observed" : "Audio unavailable when observed"),
-    seen.observed_encrypted != null && line("Encryption observed", seen.observed_encrypted ? "Yes" : "No"),
-    seen.restricted && line("Restriction", "Restricted"),
-    seen.historical_reason === "accepted_without_observations" && line("Observation history", "Imported without call observations"));
-}
-
 async function copyLink(found) {
   const href = new URL(link(found.kind === "call" ? "calls" : "search", {
     item: { key: found.key, rec: found.recording },
@@ -145,7 +135,7 @@ export default {
       found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
       lines(facts),
-      kind === "call" && observations(found.call_observation),
+      kind === "call" && lines(callObservationParts(found.call_observation)),
       found.partial_decode && fields.length > 0 && lines(fields),
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),

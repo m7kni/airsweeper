@@ -15,7 +15,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from playwright.sync_api import Browser, Locator, Page, Route, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from airsweeper.viewer import migrate
 from airsweeper.viewer.db import Database
@@ -221,24 +221,6 @@ def _observed(page: Page, panel: Locator, observation: dict[str, Any]) -> int:
             expect(cell, label).to_be_visible()
             expect(cell, label).to_have_text(value)
     return sum(value is not None for value in expected.values())
-
-
-def _legacy_call(page: Page, viewer: Viewer, item: tuple[str, str]) -> None:
-    """An older API still shows the decoder fields without inventing observation status."""
-    match = re.compile(rf"/api/v1/items/{item[0]}\?")
-
-    def legacy(route: Route) -> None:
-        response = route.fetch()
-        item_reply = response.json()
-        item_reply.pop("call_metadata")
-        item_reply.pop("call_observation")
-        route.fulfill(response=response, json=item_reply)
-
-    page.route(match, legacy)
-    try:
-        _complete(page, _open(page, viewer.url, item), item)
-    finally:
-        page.unroute(match, legacy)
 
 
 def _states(page: Page) -> None:
@@ -535,7 +517,6 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(_state(panel, "Audio")).to_contain_text("Left out by policy")
 
     _complete(page, _open(page, viewer.url, call), call)
-    _legacy_call(page, viewer, call)
     for where in ("e.kind='call' AND NOT e.encrypted AND e.seconds>1", "e.kind='signal'",
                   "e.kind='frame' AND e.raw IS NOT NULL", "e.frame_type='reading'",
                   "EXISTS(SELECT FROM position o WHERE o.event_id=e.id)"):  # fmt: skip

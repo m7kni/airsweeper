@@ -677,6 +677,27 @@ test("identity controls include their visible label in the accessible name", asy
   assert.deepEqual(mismatches, [], "visible identity labels missing from accessible names");
 });
 
+test("legacy call details retain fields without inventing observations", async () => {
+  const { callObservationParts, callParts } = await load("panel/shared/item.js");
+  const reply = {
+    kind: "call", encrypted: true,
+    call: [{ name: "status", label: "Status", value: "encrypted" }],
+    fields: [{ name: "dcs_code", label: "DCS code", value: "023", find: "field.dcs_code:023" }],
+    readings: [{ name: "ctcss_hz", label: "CTCSS", value: 88.5, unit: "Hz" }],
+  };
+  const { fields, readings } = structuredClone(reply);
+  assert.deepEqual(callParts(reply), { facts: [], fields, readings });
+  assert.deepEqual(callObservationParts(reply.call_observation), []);
+
+  const historical = {
+    observed_available: null, observed_encrypted: null, restricted: false,
+    historical_reason: "accepted_without_observations",
+  };
+  assert.deepEqual(callObservationParts(historical).map(({ label, value }) => [label, value]), [
+    ["Observation history", "Imported without call observations"],
+  ]);
+});
+
 test("insertions in a reading do not mark all the following words", async () => {
   const { differences } = await load("panel/shared/readings.js");
   assert.deepEqual(differences("carry the lantern", "carry the red lantern"), new Set([2]));
