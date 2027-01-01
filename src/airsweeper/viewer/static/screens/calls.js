@@ -8,7 +8,7 @@ import { conversations } from "../core/conversations.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
-import { callWorkRows, firstPage, question, resultList } from "../core/results.js";
+import { firstPage, question, resultList } from "../core/results.js";
 import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
@@ -177,7 +177,7 @@ function render(view, ctx) {
   const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
   const sort = ctx.address.sort;
   const worklist = speechScope(filters, { rows: each, sort, during: initial });
-  const of = each ? worklist && callWorkRows(SPEECH_PATH) : conversations(Object.keys(filters).some((name) => name !== "mode"));
+  const of = each ? worklist?.of : conversations(Object.keys(filters).some((name) => name !== "mode"));
   let next = filters; // what is asked for now, so that a second quick change adds to it
   let nextTab = ctx.address.tab, nextSort = sort;
   let asking; // stops the request for a page that was not opened yet
@@ -328,6 +328,12 @@ function render(view, ctx) {
   });
   const speech = h("div");
   const drawSpeech = () => speech.replaceChildren(speechControls(filters, open, ctx.signal, speechConflict(filters, sort, initial)));
+  drawSpeech();
+  function soundControls() {
+    const sound = ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open);
+    if (worklist) sound.querySelector("#f-has-transcript").disabled = true;
+    return sound;
+  }
   function controls() {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
@@ -338,19 +344,17 @@ function render(view, ctx) {
       ...people.map((one_) => one_.node),
       pick("Status", "field.status", STATUS, filters, open),
       pick("Encrypted", "encrypted", [["", "Any"], ["yes", "Only encrypted"], ["no", "Not encrypted"]], secret ? { encrypted: [secret] } : filters, open),
-      ticks("Sound", "has", [["audio", "Has sound"], ["transcript", "Has transcript"]], filters, open),
+      soundControls(),
       lengths(filters, open),
       pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
       types,
       voices);
-    if (worklist) side.querySelector("#f-has-transcript").disabled = true;
     offer();
   }
   controls();
-  drawSpeech();
   view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
-    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main", disabled: Boolean(worklist) }, "Search")),
+    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
     problem,
     !worklist && duringCalls(ctx, initial), speech,
     worklist && h("p", { class: "quiet small" }, "Speech worklist: newest first, without word searches. Search, saving filters and alerts are unavailable for this list. Opening a call shows its full conversation separately."),
@@ -390,6 +394,7 @@ function render(view, ctx) {
       if (state === "asking") ask();
     },
   });
+  if (worklist) box.form.querySelector("button").disabled = true;
 }
 
 export default {

@@ -577,6 +577,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const why = run.empty || (run.behind || run.loading ? "indexing" : "no_matches");
     const again = button("Check again", reload, { cls: "main" });
     const clear = button("Clear all filters", () => show(() => ({})));
+    if (scope) return message("empty", { title: "No calls matched this speech worklist",
+      text: "Try another transcript state or remove a filter.", actions: [again, clear] });
     // Use the last recording allowed by this search. Before 08:00 it belongs
     // to the previous evening, even on a day when the clocks change.
     const last = run.reply.last_recorded;
@@ -681,7 +683,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     rows.append(...made);
     if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
     if (made.length) run.asked = false;
-    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: reply.loading, empty: run.empty || reply.empty });
+    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: !scope && reply.loading, empty: run.empty || reply.empty });
     run.behind ||= reply.indexing;
     // At the end the list itself is the count.
     if (run.after === null || of.page) run.count = { state: run.after ? "at least" : run.behind ? "stale" : "exact", count: run.shown };

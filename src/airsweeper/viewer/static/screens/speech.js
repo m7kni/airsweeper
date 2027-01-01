@@ -5,7 +5,7 @@ import { h } from "../core/dom.js";
 import { redraw } from "../core/focus.js";
 import { count } from "../core/format.js";
 import { anchor, button, field, fieldErrors } from "../core/parts.js";
-import { question } from "../core/results.js";
+import { callWorkRows, question } from "../core/results.js";
 import { QUALITY_NOTE, transcriptScore } from "../panel/shared/transcript-quality.js";
 
 export const SPEECH_PATH = "/calls/conversations";
@@ -52,11 +52,12 @@ export function speechScope(filters, { rows, sort, during }) {
   function ask(effective) {
     const conflict = speechConflict(filters, sort, during);
     if (conflict) throw invalid(conflict);
-    const { speech, ...structural } = effective;
+    // The service already restricts to calls. An explicit non-call kind was refused above.
+    const { speech, kind, ...structural } = effective;
     return { ...question(structural), speech: JSON.stringify(reading()), view };
   }
   return {
-    view, ask, label: speechFilterLabel, play: playSpeech,
+    view, ask, of: rows ? callWorkRows(SPEECH_PATH) : undefined, label: speechFilterLabel, play: playSpeech,
     check(reply, marker) {
       // An older viewer can silently ignore unknown query parameters and return an ordinary page.
       const { model } = reading();
