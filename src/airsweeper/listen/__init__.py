@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -232,14 +233,14 @@ def _reader_revision(mode: str) -> int | str | None:
         from airsweeper.listen.dstar import VERSION
 
         return VERSION
-    if mode == "flex":
-        from airsweeper.decoder_programs import optional_fingerprint
-
-        return f"{reader(mode).VERSION}+{optional_fingerprint('multimon-ng')}"
-    if mode in ("aprs", "ax25", "il2p", "fx25", "acars", "vdl2", "pocsag", "sensor-rtl433"):
+    if mode in ("aprs", "ax25", "il2p", "fx25"):
         return reader("ax25" if mode == "aprs" else mode).VERSION
     if mode in _STANDALONE_PACKET_ADAPTERS:
         return reader("ax25").VERSION
+    if mode == "flex":
+        return f"{reader(mode).VERSION}+{decoder_programs.optional_fingerprint('multimon-ng')}"
+    if mode in ("acars", "vdl2", "pocsag", "sensor-rtl433"):
+        return reader(mode).VERSION
     if mode in ("toyota-tpms", "x3d", "eurochron", "imet4", "imet54", "lms6", "meisei"):
         return 1  # The device decoders did not change, only the standalone writer.
     return None
@@ -729,6 +730,8 @@ def decode_channel(
     if mode in DATA_MODES or (mode == "aprs" and database and aprs_reports):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
+        if database and mode != "aprs":
+            packets = partial(packets, partials=True)
         levels = {}
         packet_mode = "ax25" if mode == "aprs" else mode
         module = reader(packet_mode) if packet_mode in PACKET_MODES else None
@@ -737,11 +740,7 @@ def decode_channel(
 
             events = listen_squelch.read(iq, RATE)[0]
         else:
-            events = (
-                packets(iq, RATE, packet_mode, partials=database and mode == packet_mode)
-                if module
-                else narrow(iq, RATE, packet_mode)
-            )
+            events = (packets if module else narrow)(iq, RATE, packet_mode)
         copies: dict[tuple[int, str], int] = {}
         for delay, check, fields in events:
             metadata = {}
@@ -757,6 +756,17 @@ def decode_channel(
                     decoder_version=module.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
+                if "partial_decode" in fields:
+                    row = {
+                        **metadata,
+                        "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
+                        "frequency_hz": hz,
+                        "mode": mode,
+                    }
+                    if check is not None or fields.keys() & row.keys():
+                        raise ValueError("invalid partial packet")
+                    batch.messages.append(partial_event({**row, **fields}))
+                    continue
             elif mode == "mpt":
                 from airsweeper import listen_mpt
 
@@ -765,17 +775,6 @@ def decode_channel(
                     decoder_version=listen_mpt.VERSION,
                     sample_offset=cut.first + round(delay * cut.rate),
                 )
-            if "partial_decode" in fields:
-                row = {
-                    **metadata,
-                    "utc": (start_utc + timedelta(seconds=delay)).isoformat(),
-                    "frequency_hz": hz,
-                    "mode": mode,
-                }
-                if check is not None or fields.keys() & row.keys():
-                    raise ValueError("invalid partial packet")
-                batch.messages.append(partial_event({**row, **fields}))
-                continue
             if mode in ("pocsag", "flex"):
                 # The writer already keys packets by checked bytes. Pages have no
                 # frame_hex. Use immutable page fields and count only identical
