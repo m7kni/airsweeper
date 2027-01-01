@@ -1,5 +1,6 @@
 """Drive the command with invented tones, a disposable replica and a model process stand-in."""
 
+import asyncio
 import json
 import os
 import select
@@ -10,9 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airsweeper import listen_search, listen_store
+from airsweeper import listen_conversations, listen_search, listen_store
 from airsweeper.listen import transcript_queue
 from airsweeper.synth.base import fm
+from airsweeper.viewer import migrate, refresh
+from airsweeper.viewer.db import Database
+from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer.data import AUDIO, Recording, calls
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -217,6 +221,104 @@ def test_job_writes_model_readings_and_check_is_read_only(postgres, tmp_path):
     assert check["atc-whisper"] == {"compared": 1, "words": 2, "edits": 1, "identical": 0}
     assert check["cohere-transcribe-2"]["identical"] == 1
     assert pg.execute("SELECT * FROM radio.transcript ORDER BY model").fetchall() == before
+
+
+def _historical(pg, count):
+    ids = [event for (event,) in pg.execute("SELECT id FROM event ORDER BY t LIMIT %s", (count,))]
+    pg.execute(
+        """UPDATE call SET historical_reason='accepted_without_observations',
+            observed_encrypted=NULL,observed_available=NULL WHERE event_id=ANY(%s)""",
+        (ids,),
+    )
+    pg.execute(
+        """UPDATE event SET fields=fields || '{"encrypted":false}' WHERE id=ANY(%s)""", (ids,)
+    )
+    pg.execute("INSERT INTO regroup SELECT id FROM recording ON CONFLICT DO NOTHING")
+    listen_conversations.rebuild(pg, replica=True)
+    return ids
+
+
+def test_historical_speech_follows_fresh_and_updates_coverage(postgres, tmp_path):
+    pg, dsn = postgres
+    command = _command(postgres, tmp_path, "airband-am", "dmr", "dmr", "airband-am", "dmr")
+    air, general, encrypted = _historical(pg, 3)
+    pg.execute("UPDATE event SET encrypted=true WHERE id=%s", (encrypted,))
+    pg.execute("UPDATE call SET restricted=true,mp3=NULL WHERE event_id=%s", (encrypted,))
+    assert (
+        pg.execute(
+            "SELECT FROM conversation_members WHERE call=ANY(%s)", ([air, general],)
+        ).fetchall()
+        == []
+    )
+    with pg.transaction():
+        for group in migrate.SCHEMAS:
+            migrate.apply(pg, group)
+    transcript_queue.register(pg, "example")
+
+    def states(state, calls, excluded):
+        assert pg.execute(
+            "SELECT event_id,model,state FROM call_transcript ORDER BY event_id"
+        ).fetchall() == sorted([(event, model, state) for event, model in calls] + [excluded])
+
+    def counts():
+        return pg.execute("""SELECT model,possible,ready,waiting FROM viewer_derived.coverage_field
+            WHERE field='Speech' ORDER BY model""").fetchall()
+
+    async def project(*, after_reading=False):
+        address = dsn.read_text()
+        db = Database(address, address)
+        await db.open()
+        try:
+            if after_reading:
+                await search_items.transcripts(db)
+                await coverage._compare(db)
+            assert await refresh.refresh(db, 15)
+        finally:
+            await db.close()
+
+    expected = []
+    for old, model in ((air, "atc-whisper"), (general, "cohere-transcribe-2")):
+        jobs = transcript_queue.pending(pg, model, 5)
+        assert len(jobs) == 2, "clear historical calls were skipped by the speech queue"
+        fresh, historical = jobs
+        assert fresh.event > encrypted and historical.event == old
+        expected.extend([(old, model), (fresh.event, model)])
+    excluded = (encrypted, "cohere-transcribe-2", "not allowed")
+    states("waiting", expected, excluded)
+    asyncio.run(project())
+    assert counts() == [("atc-whisper", 2, 0, 2), ("cohere-transcribe-2", 2, 0, 2)]
+    assert _run(command) == {"waiting": 0, "done": 4, "failed": 0}
+    states("done", expected, excluded)
+    assert pg.execute("SELECT count(*) FROM transcript").fetchone() == (4,)
+    asyncio.run(project(after_reading=True))
+    assert counts() == [("atc-whisper", 2, 2, 0), ("cohere-transcribe-2", 2, 2, 0)]
+
+
+def test_historical_speech_refuses_uncertain_restricted_and_protected_audio(postgres, tmp_path):
+    pg, _ = postgres
+    _command(postgres, tmp_path, "dmr", "dmr", "dmr", "dmr", "dmr")
+    clear, restricted, uncertain, protected, contradictory = _historical(pg, 5)
+    # Deliberately retain invented audio even on inconsistent rows, so no missing-file check
+    # can stand in for a refusal by the queue.
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (restricted,))
+    pg.execute(
+        """UPDATE event SET fields=fields || '{"encrypted":null}' WHERE id=%s""", (uncertain,)
+    )
+    pg.execute(
+        """UPDATE event SET fields=fields || '{"decoded":{"protected":true}}' WHERE id=%s""",
+        (protected,),
+    )
+    pg.execute(
+        """UPDATE event SET fields=fields || '{"encrypted":true}' WHERE id=%s""", (contradictory,)
+    )
+    [job] = transcript_queue.pending(pg, "cohere-transcribe-2", 10)
+    assert job.event == clear
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (clear,))
+    with transcript_queue.claim(pg, job, 5) as claimed:
+        assert not claimed
+    assert not transcript_queue.save(pg, job, "example", "lantern", [], None)
+    assert transcript_queue.count(pg) == (0, 0, 0)
+    assert pg.execute("SELECT count(*) FROM transcript").fetchone() == (0,)
 
 
 def test_nvidia_check_reports_safe_failure_counts(postgres, tmp_path):
