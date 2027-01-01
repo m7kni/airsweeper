@@ -291,7 +291,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
   background: linear-gradient(var(--grid), var(--grid)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--grid), var(--grid)) 0 50% / 100% 1px no-repeat;
 }
 /* Scroll the axes and bars together rather than shrinking adjacent links. */
-.columns { min-width: min-content; padding-top: 10px; }
+.columns { display: grid; grid-template-columns: max-content minmax(min-content, 1fr); gap: 4px 8px; min-width: min-content; padding-top: 10px; }
 .columns .plot { min-width: min-content; }
 .colg { flex: 1; height: 100%; display: flex; justify-content: center; min-width: min-content; }
 .colg.n2 { padding: 0 2px; gap: 1px; }
@@ -302,6 +302,8 @@ kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--axis); 
 .hit:hover { background-color: var(--wash); }
 .xax { display: flex; margin-left: 34px; font-size: 12px; color: var(--ink-2); min-height: 20px; }
 .xax span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.columns > .xax { grid-column: 2; gap: 2px; margin-left: 0; }
+.columns > .xax span { white-space: nowrap; }
 .xax.ends { justify-content: space-between; }
 .xax.ends span { flex: none; max-width: 33.33%; }
 .line .plot { display: block; }

@@ -265,7 +265,7 @@ def check(page: Page, viewer: Viewer) -> None:
     frames = page.get_by_role("link", name="control frames")
     expect(frames).to_have_text(f"{_number(viewer, 'frame')} control frames")
     expect(_card(page, "Heard for the first time").get_by_role("listitem")).to_have_count(5)
-    reach = _card(page, "What can be reached").get_by_role("listitem")
+    reach = _card(page, "System status").get_by_role("listitem")
     expect(reach).to_have_count(2)  # this viewer has no folder of files
     expect(reach.filter(has_text="Saved data")).to_contain_text("Available")
     expect(reach.filter(has_text="Live radio")).to_contain_text("Not set up")
