@@ -162,6 +162,10 @@ def packets(iq, rate, mode, **context):
         options = {"centre_hz": context.get("hz")}
     elif family in _SIGNALLING:
         options = {}
+    elif mode == "mains-energy":
+        # The reader owns its bounded demodulation windows but charges the
+        # original recording, not the window, for a decoded result.
+        options = {"context": context.get("mains_context")}
     else:
         yield from _windows(iq, rate, mode, family, module)
         return

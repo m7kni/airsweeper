@@ -37,7 +37,12 @@ def _inputs(source):
                    a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
                    (SELECT json_group_array(DISTINCT json_extract(e.facts,'$.protocol'))
                     FROM evidence e WHERE e.observation=o.id AND e.detector='sensors'
-                        AND json_type(e.facts,'$.protocol')='text')
+                        AND json_type(e.facts,'$.protocol')='text'),
+                   o.type='pocsag' AND EXISTS (
+                     SELECT 1 FROM evidence e WHERE e.observation=o.id
+                       AND e.detector='pocsag' AND e.type='pocsag'
+                       AND CASE WHEN json_valid(e.facts) THEN json_extract(e.facts,'$.rate') END=512
+                   )
             FROM recording r LEFT JOIN analysis a ON a.recording=r.id
             LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
@@ -52,8 +57,8 @@ def _inputs(source):
                 (
                     identity,
                     [
-                        (kind, hz, width, inside, set(json.loads(models)))
-                        for kind, hz, width, inside, models in findings
+                        (kind, hz, width, inside, set(json.loads(models)), batch512)
+                        for kind, hz, width, inside, models, batch512 in findings
                     ],
                 ),
             )
@@ -93,6 +98,14 @@ def _observations(reader, saved, *, step=lambda _: None):
                 and f.evidence
                 and isinstance(model := f.evidence.facts.get("protocol"), str)
             },
+            o.named.type == "pocsag"
+            and any(
+                f.detector == "pocsag"
+                and (e := f.evidence) is not None
+                and e.type == "pocsag"
+                and e.facts.get("rate") == 512
+                for f in o.findings
+            ),
         )
         for o in result.observations
     ]
@@ -101,7 +114,7 @@ def _observations(reader, saved, *, step=lambda _: None):
 def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detectors_only=False):
     known = load()
     choices = {}
-    for number, (kind, hz, width, inside, protocols) in enumerate(findings, 1):
+    for number, (kind, hz, width, inside, protocols, batch512) in enumerate(findings, 1):
         label = f"observation {number}"
         if inside:
             note(f"{label} inside a wider signal")
@@ -121,6 +134,9 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
         for name in mapping[kind]:
             if not readers.matches_model(name, protocols):
                 continue
+            if name == "packet-pocsag-512-batch" and not batch512:
+                note(f"{label} lacks a detected 512 baud batch")
+                continue
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
@@ -133,7 +149,14 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
                 continue
             chosen_width = (
                 min(width, 25000)
-                if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}
+                if name
+                in {
+                    "packet-pocsag",
+                    "packet-pocsag-512-batch",
+                    "packet-flex",
+                    "packet-dmr",
+                    "packet-dcs",
+                }
                 else width
             )
             # A scan can show only the carrier. Widen only within the usable capture.

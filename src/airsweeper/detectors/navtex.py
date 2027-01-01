@@ -27,7 +27,7 @@ less than 2e-12 extra risk. Starts need not be independent.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Literal
 
@@ -36,7 +36,7 @@ import numpy as np
 from airsweeper.channel import KEEP_S, Channel
 from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.detectors.dsc import DscMf
-from airsweeper.detectors.hdlc import Bits, slices, to_rate
+from airsweeper.detectors.hdlc import TIMINGS, Bits, slices, to_rate
 from airsweeper.model import CARRIES, Candidate, Certainty, Evidence, Fact, Span, score_count
 
 # CCIR 476 words, first transmitted bit in the low position. Recognise the
@@ -62,10 +62,10 @@ PHASING = re.compile(rb"\xff{4}")
 VALID = np.array([word.bit_count() == 4 for word in range(128)])
 
 
-def bulletin(bits: Bits) -> bool:
-    """Check both copies and the NAVTEX envelope at every bit alignment."""
+def checked_bulletins(bits: Bits) -> Iterator[tuple[int, bytes, bytes, int]]:
+    """Yield the heading, repaired traffic and end position only after the envelope check."""
     if bits.size < 16 * 14 + 28:
-        return False
+        return
     words = np.zeros(bits.size - 6, dtype=np.uint8)
     for shift in range(7):
         words |= bits[shift : shift + words.size] << shift
@@ -83,8 +83,31 @@ def bulletin(bits: Bits) -> bool:
             if match := BODY.match(stream, header.end()):
                 traffic, groups = PHASING.subn(b"", match[1])
                 if traffic and groups <= 5 and b"\xff" not in traffic:
-                    return True
-    return False
+                    yield phase + 14 * start, header[0], traffic, phase + 14 * match.end()
+
+
+def bulletin(bits: Bits) -> bool:
+    """Check both copies and the NAVTEX envelope at every bit alignment."""
+    return next(checked_bulletins(bits), None) is not None
+
+
+def decisions(subject: Channel) -> Iterator[tuple[float, Bits]]:
+    """Read the same tone pair, timings and polarities for sweep and packet readers."""
+    if subject.seconds < 3.0 or subject.rate_hz < 3200:
+        return
+    middle, share = DscMf.middle(subject)
+    if share < 0.2:
+        return
+    n = np.arange(subject.iq.size)
+    turn = np.exp(-2j * np.pi * middle / subject.rate_hz * n).astype(np.complex64)
+    iq = to_rate(subject.iq * turn, subject.rate_hz, 1000)
+    tone = np.exp(2j * np.pi * 85 / 1000 * np.arange(10))
+    low = np.abs(np.convolve(iq, tone.conj(), mode="same"))
+    high = np.abs(np.convolve(iq, tone, mode="same"))
+    for timing, bits in enumerate(slices(low - high, [], 10.0)):
+        offset = timing / (TIMINGS * 100)
+        yield offset, bits
+        yield offset, 1 - bits
 
 
 class Navtex:
@@ -99,19 +122,8 @@ class Navtex:
         return DscMf().wants(candidate)
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
-        if subject.seconds < 3.0 or subject.rate_hz < 3200:
-            return
-        middle, share = DscMf.middle(subject)
-        if share < 0.2:
-            return
-        n = np.arange(subject.iq.size)
-        turn = np.exp(-2j * np.pi * middle / subject.rate_hz * n).astype(np.complex64)
-        iq = to_rate(subject.iq * turn, subject.rate_hz, 1000)
-        tone = np.exp(2j * np.pi * 85 / 1000 * np.arange(10))
-        low = np.abs(np.convolve(iq, tone.conj(), mode="same"))
-        high = np.abs(np.convolve(iq, tone, mode="same"))
-        for bits in slices(low - high, [], 10.0):
-            if bulletin(bits) or bulletin(1 - bits):
+        for _, bits in decisions(subject):
+            if bulletin(bits):
                 yield Evidence(self.name, Certainty.DECODED, score_count(1, 1), {"carries": "data"})
                 return
 

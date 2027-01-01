@@ -490,8 +490,12 @@ OPERATIONS = {
             built=nullable(T),
             history=I,
         ),
-        query={"date": _DAY_DATE, "words": S | {"maxLength": 80}},
-        description="London day, latest by default. Words select calls with all the words in their transcript. Rates count receptions per recorded hour.",
+        query={
+            "date": _DAY_DATE,
+            "words": S | {"maxLength": 80},
+            "zone": S | {"default": "Europe/London"},
+        },
+        description="Civil day in the chosen IANA zone, latest by default. Words select calls with all the words in their transcript. Rates count receptions per recorded hour.",
     ),
     "GET /unusual": op(
         either(

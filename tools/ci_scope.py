@@ -37,7 +37,6 @@ READERS = {
         "ffsk_sync",
         "nav_ident",
         "packet_fec",
-        "paging_batch",
         "pulse_train",
         "satellite",
         "vdlreader",

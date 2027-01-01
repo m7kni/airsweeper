@@ -33,6 +33,9 @@ MEASUREMENT_READERS = {
 }
 # The file bank cuts narrow channels. Only advertise modes it can carry.
 NARROW_MODES = tuple(mode for mode in _PACKETS.narrow_modes if mode in PACKET_READERS)
+OFFLINE_PACKET_RATES = {
+    mode: rate for mode, rate in _PACKETS.offline_rates.items() if mode in PACKET_READERS
+}
 
 
 def reader(mode: str):
