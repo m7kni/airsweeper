@@ -254,6 +254,70 @@ def test_lrrp_backfill_dry_run_range_and_idempotence(world: World, capsys) -> No
     assert capsys.readouterr().out.endswith("Would update 1 LRRP positions.\n")
 
 
+def test_lrrp_backfill_plan_starts_from_the_position_range(world: World) -> None:
+    load(world, owners.recording())
+    pg = world.pg
+    first = pg.execute(
+        "SELECT min(event_id) FROM radio.position WHERE format='dmr-lrrp'"
+    ).fetchone()[0]
+    stop = first + 10_000
+    pg.execute("UPDATE radio.position SET party_id=NULL WHERE event_id=%s", (first,))
+    # Many unrelated frames have IDs inside the requested range, and many other
+    # positions are outside it. Neither should drive the event lookups.
+    pg.execute("SELECT radio.ensure_telemetry_month('2025-03-01Z'::timestamptz)")
+    pg.execute("""WITH seed AS (SELECT * FROM radio.frame LIMIT 1)
+        INSERT INTO radio.frame(id,t,freq_hz,uid,recording_id,decoder_id,kind,checked,event_key_bytes,"grant")
+        SELECT n+100,CASE WHEN n%2=0 THEN seed.t ELSE '2025-03-01Z'::timestamptz END,
+            seed.freq_hz,left(encode(k,'hex'),32)::uuid,seed.recording_id,seed.decoder_id,'frame','passed',k,false
+        FROM seed,(SELECT n,sha256(int8send(n)) k FROM generate_series(1,8000) n) numbered""")
+    pg.execute("""WITH seed AS (SELECT * FROM radio.frame LIMIT 1),
+        other AS (INSERT INTO radio.hot_event(id,t,freq_hz,uid,recording_id,decoder_id,kind,checked,event_key_bytes)
+        SELECT n+20000,seed.t,seed.freq_hz,left(encode(k,'hex'),32)::uuid,seed.recording_id,seed.decoder_id,'message','passed',k
+        FROM seed,(SELECT n,sha256(int8send(n)) k FROM generate_series(1,12000) n) numbered RETURNING id,t)
+        INSERT INTO radio.position(event_id,t,geog,format)
+        SELECT other.id,other.t,o.geog,'dmr-lrrp' FROM other CROSS JOIN
+            (SELECT geog FROM radio.position LIMIT 1) o""")
+    pg.execute("ANALYZE radio.position; ANALYZE radio.frame; ANALYZE radio.hot_event")
+
+    plans = []
+    execute = pg.execute
+
+    def explain(query, params=None, **kwargs):
+        if params is not None:
+            # EXPLAIN ANALYZE runs the write too; roll that execution back before
+            # letting the real command continue under its ordinary transaction.
+            with pg.transaction(force_rollback=True):
+                plans.append(
+                    execute("EXPLAIN (ANALYZE, FORMAT JSON) " + query, params).fetchone()[0][0][
+                        "Plan"
+                    ]
+                )
+        return execute(query, params, **kwargs)
+
+    with patch.object(pg, "execute", explain):
+        assert position_backfill.repair(pg, first, stop) == 1
+        assert position_backfill.repair(pg, first, stop, apply=True) == 1
+    assert len(plans) == 2
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    for plan in plans:
+        scans = [n for n in nodes(plan) if n.get("Actual Loops") and n.get("Relation Name")]
+        frames = [n for n in scans if n["Relation Name"].startswith("frame_")]
+        assert frames and {n["Relation Name"] for n in frames} == {"frame_202504"}, (
+            "backfill searched a frame month with no eligible position"
+        )
+        assert sum(n["Actual Loops"] for n in frames) == 1, (
+            "backfill looked up frames before filtering eligible positions"
+        )
+        assert any(n.get("Index Cond") and n["Relation Name"] == "position" for n in scans), (
+            "backfill did not use the position event ID index"
+        )
+
+
 def test_position_downloads(world: World) -> None:
     for rec in made.recordings():
         load(world, rec)
