@@ -82,6 +82,27 @@ def test_embedded_pi_needs_corroboration(tmp_path, superframes):
         assert fields["privacy_evidence"] == "EMB indication"
 
 
+def test_separate_corroborated_emb_runs_keep_time_local_evidence(tmp_path):
+    fields = {
+        "type": "privacy header",
+        "kind": "voice",
+        "protected": True,
+        "slot": 1,
+        "colour": 5,
+    }
+    indications = [(at, fields) for at in (0.24, 0.60, 10.24, 10.60, 20.24)]
+    privacy = listen_dmr._corroborated_embedded(indications)
+    assert [at for at, _ in privacy] == [0.24, 10.24]
+    calls = [
+        Call(tmp_path / f"{start}.wav", start * 48000, 1, slot=1, code="CC 05")
+        for start in (0, 10, 20)
+    ]
+    parts = listen_dmr.voice_calls(calls, [], Transmission(0, 21 * 48000, 0, "dmr"), privacy)
+    assert [call.encrypted for call, _ in parts] == [True, True, None]
+    assert parts[0][0].wav is None and parts[1][0].wav is None
+    assert parts[2][0].wav == calls[2].wav
+
+
 def test_clear_alias_and_gps_survive_an_encrypted_voice_lc():
     rows, _ = listen_dmr.read(signalling_call(np.random.default_rng(5), private=True), 48000)
     assert [fields["type"] for _, _, fields in rows] == [
