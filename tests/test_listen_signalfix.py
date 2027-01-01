@@ -149,7 +149,7 @@ def _cli_database(tmp_path, iq, mode):
         pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
         pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
         pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
-        pytest.param("dmr-data", "14", None, id="dmr-data-14"),
+        pytest.param("dmr-data", "15", None, id="dmr-data-15"),
         pytest.param("il2p", "4", None, id="il2p-4"),
         pytest.param("fx25", "4", None, id="fx25-4"),
         pytest.param("dstar-data", "4", None, id="dstar-data-4"),
