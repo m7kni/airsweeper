@@ -58,12 +58,13 @@ def _budget(context: Context) -> tuple[Certainty, int]:
     # Union bound, not assuming independent trials. Charge the entire recording
     # at every integer Hz of tuning, all phases and double for window overlap.
     trials = 2 * context.rate_hz * _PHASES * len(_OFFSETS) * math.ceil(context.seconds * BAUD)
-    # Charge each demodulation separately. Keep the original search
-    # when the wider length range and extra attempts no longer fit.
-    for attempts in (3, 2):
+    # Charge each demodulation separately. One attempt still searches every
+    # supported length, so its bound must include all of them before claiming
+    # decoded sweep evidence.
+    for attempts in (3, 2, 1):
         if 0 < trials * len(_LENGTHS) * attempts * 1_000_000 < 2**80:
             return Certainty.DECODED, attempts
-    return Certainty.DECODED, 1
+    return Certainty.MEASURED, 1
 
 
 def unmask(frame: bytes) -> bytes:
@@ -431,6 +432,9 @@ class MainsEnergy:
         seen: set[bytes] = set()
         for span, piece in zip(subject.times, subject.pieces, strict=True):
             for at, frame in _frames(subject.iq[piece], subject.rate_hz, seen, attempts):
+                if certainty != Certainty.DECODED:
+                    yield Evidence(self.types[0], certainty, 1.0)
+                    return
                 seen.add(frame)
                 yield MainsBurst(
                     self.types[0],

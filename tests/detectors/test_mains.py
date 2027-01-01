@@ -9,7 +9,9 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
+from airsweeper import listen_mains
 from airsweeper.channel import Channel
+from airsweeper.detectors import mains as detector_mains
 from airsweeper.detectors.base import Context
 from airsweeper.detectors.fast_pair import FastPair
 from airsweeper.detectors.mains import MainsEnergy
@@ -28,7 +30,7 @@ def _channel(iq, rate=mains.RATE):
     return Channel(candidate, rate, iq, spans, 0.0001)
 
 
-def _read(wave, seconds=3600):
+def _read(wave, seconds=600):
     subject = _channel(np.pad(wave, 1000))
     return list(MainsEnergy().examine(subject, Context(0, 2400000, seconds)))
 
@@ -72,8 +74,7 @@ def test_omit_implausible_values_and_withhold_on_excessive_search():
     (hit,) = _read(wave)
     assert hit.facts == {"frame_type": "long", "voltage_2_v": 241.0}
     (hit,) = _read(wave, seconds=10**7)
-    assert hit.certainty == Certainty.DECODED
-    assert hit.facts == {"frame_type": "long", "voltage_2_v": 241.0} and not hit.content
+    assert hit.certainty == Certainty.MEASURED and not hit.facts and not hit.content
 
 
 @pytest.mark.parametrize("flip", [*range(56), 62, 100, 552, 567])
@@ -90,7 +91,7 @@ def test_every_checked_length_keeps_its_frame_type(length):
 
 
 @pytest.mark.parametrize("length", [37, 39, 55, 57])
-def test_long_recordings_do_not_drop_checked_lengths(length):
+def test_checked_lengths_keep_frame_type_within_budget(length):
     (hit,) = _read(mains.burst(np.random.default_rng(7), length))
     assert hit.certainty == Certainty.DECODED
     assert hit.facts == {"frame_type": f"length-{length}"}
@@ -107,7 +108,7 @@ def test_new_lengths_require_intact_crc(length):
     assert not _read(mains.burst(np.random.default_rng(7), length, flip=8 * (8 + length)))
 
 
-def test_long_recording_limits_lengths_and_rejects_incomplete_frame_and_noise():
+def test_checked_lengths_and_rejects_incomplete_frame_and_noise():
     rng = np.random.default_rng(11)
     (hit,) = _read(mains.burst(rng, 31))
     assert hit.facts == {"frame_type": "length-31"}
@@ -235,22 +236,43 @@ def test_distinct_checked_frames_across_pieces_and_limit():
     assert hits[0].facts == {"frame_type": "length-38"}
     assert [h.facts["voltage_v"] for h in hits[1:]] == [210 + i / 10 for i in range(15)]
     long_hits = _read(channel.iq, seconds=10**7)
-    assert len(long_hits) == 16
-    assert all(hit.certainty == Certainty.DECODED for hit in long_hits)
+    assert len(long_hits) == 1
+    assert long_hits[0].certainty == Certainty.MEASURED
+    assert not long_hits[0].facts and not long_hits[0].content
 
 
 def test_full_recording_budget(tmp_path):
     iq = np.pad(_short(), 128000)
     meta = write_scene(tmp_path, "budget", iq, 868000000, 640000)
     path = tmp_path / "budget.sigmf-meta"
-    # Every recording extent keeps the checked frame decoded, not merely measured.
-    for seconds in (61000, 62000, 90000, 110000):
+    # One attempt on all 32 lengths crosses the 1e-6 bound near 9,617 s.
+    for seconds, expected in [
+        (600, Certainty.DECODED),
+        (9000, Certainty.DECODED),
+        (10000, Certainty.MEASURED),
+        (62000, Certainty.MEASURED),
+        (110000, Certainty.MEASURED),
+    ]:
         recording = replace(meta, samples=seconds * meta.rate_hz)
         ctx = Context(recording.centre_hz, recording.rate_hz, recording.seconds)
         bank = windows(path, recording, {Tuning(868000000, 200000)}, blocks=iter([iq]))
         hits = [hit for _, _, ch, _ in bank for hit in MainsEnergy().examine(ch, ctx)]
-        assert [hit.certainty for hit in hits] == [Certainty.DECODED]
-        assert hits[0].facts == {"frame_type": "short", "voltage_v": 230.1}
+        assert [hit.certainty for hit in hits] == [expected]
+        assert bool(hits[0].facts) == (expected == Certainty.DECODED)
+        if expected == Certainty.DECODED:
+            assert hits[0].facts == {"frame_type": "short", "voltage_v": 230.1}
+
+
+def test_long_recording_keeps_sweep_measured_and_private_reader_decoded():
+    iq = np.pad(mains.burst(np.random.default_rng(7), 57), 1000)
+    context = Context(0, mains.RATE, 62000)
+    assert detector_mains._budget(context) == (Certainty.MEASURED, 1)
+    hits = list(MainsEnergy().examine(_channel(iq), context))
+    assert [hit.certainty for hit in hits] == [Certainty.MEASURED]
+    assert not hits[0].facts and not hits[0].content
+    [(_, check, item)] = list(listen_mains.read(iq, mains.RATE, "mains-energy", context=context))
+    assert check == "myenergi CRC-16"
+    assert item["frame_type"] == "length-57" and item["frame_hex"]
 
 
 @pytest.mark.parametrize(

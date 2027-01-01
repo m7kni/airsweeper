@@ -38,6 +38,8 @@ def read(
     """Read one tuned cut. Pass the original recording context when processing windows."""
     if mode not in MODES or rate < MIN_RATE:
         return
+    # Sweep evidence may fall back to measured for the confidence budget, but
+    # the private reader still keeps every CRC-checked frame decoded.
     _, attempts = mains._budget(context or Context(0, rate, iq.size / rate))
     # Own each start in one second and look ahead by 10 ms to finish it.
     # Read slightly before an internal seam, but remember the last checked
