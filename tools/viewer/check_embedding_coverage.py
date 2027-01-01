@@ -1,6 +1,7 @@
 """Read the real worker's archive vector count in Coverage."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from time import monotonic, sleep
@@ -38,15 +39,19 @@ def viewer_settings(folder, pg):
     with pg.transaction():
         migrate.finish(pg, servers.READER)
 
+    edit = pg.info.dsn
+    read = servers.as_reader(edit)
+
     async def prepare():
-        db = Database(servers.as_reader(pg.info.dsn), pg.info.dsn)
+        db = Database(read, edit)
         await db.open()
         try:
             assert await refresh.refresh(db, 30)
         finally:
             await db.close()
 
-    asyncio.run(prepare())
+    with ThreadPoolExecutor(1) as other:  # Playwright runs its event loop on this thread.
+        other.submit(lambda: asyncio.run(prepare())).result(timeout=40)
     with gateway(folder):
         yield "embedding_file='embedding.json'\n"
 
