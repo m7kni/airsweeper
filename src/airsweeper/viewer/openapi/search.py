@@ -15,6 +15,7 @@ from airsweeper.viewer.openapi.schema import (
     I,
     N,
     S,
+    Schema,
     T,
     arr,
     either,
@@ -109,7 +110,6 @@ _SPEECH_READING = obj(
     "description": "Queue state of the exact representative. A visible score is in this model and version's own scale, not a probability."
 }
 _SPEECH_VIEW = enum("cards", "rows") | {"default": "cards"}
-_SPEECH_ITEM = {"type": "object", "required": ["speech"], "properties": {"speech": _SPEECH_READING}}
 
 SCHEMAS = {
     "SpeechSelector": obj(
@@ -124,18 +124,6 @@ SCHEMAS = {
         "description": "One registered speech model. Omit state for all its states. "
         "score_below is exclusive and requires an exact version and done (or no state). Missing scores never match."
     },
-    "SpeechWorklist": either(
-        *(
-            obj(
-                **_RESULT,
-                sort={"const": "newest"},
-                view={"const": view},
-                total=I,
-                items=arr({"allOf": [ref(item), _SPEECH_ITEM]}),
-            )
-            for view, item in (("cards", "ConversationCard"), ("rows", "SearchItem"))
-        )
-    ),
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
@@ -311,6 +299,29 @@ SCHEMAS = {
         },
     ),
 }
+
+
+def _speech_item(item: Schema) -> Schema:
+    # Extend a complete record. With allOf, a strict reader would check each
+    # half separately and reject the fields from the other half.
+    return item | {
+        "properties": item["properties"] | {"speech": _SPEECH_READING},
+        "required": [*item["required"], "speech"],
+    }
+
+
+SCHEMAS["SpeechWorklist"] = either(
+    *(
+        obj(
+            **_RESULT,
+            sort={"const": "newest"},
+            view={"const": view},
+            total=I,
+            items=arr(_speech_item(SCHEMAS[item])),
+        )
+        for view, item in (("cards", "ConversationCard"), ("rows", "SearchItem"))
+    )
+)
 
 _LIST = SEARCH | {"limit": LIMIT, "after": AFTER}
 _COUNT = SEARCH | {"marker": MARKER, "after": AFTER}
