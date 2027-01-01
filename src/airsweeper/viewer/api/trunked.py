@@ -524,13 +524,12 @@ def _current(values: dict[str, Any]) -> LiteralString:
 
 async def _stale_channel_totals(conn: AsyncConnection) -> bool:
     """Older rows predate per-protection channel totals; fall back to the hourly walk."""
-    [row] = await _rows(
-        conn,
+    cursor = await conn.execute(
         "SELECT EXISTS(SELECT 1 FROM viewer_derived.trunked_total "
-        "WHERE projection='channel' AND encrypted IS NULL) AS stale",
-        {},
+        "WHERE projection='channel' AND encrypted IS NULL)"
     )
-    return bool(row["stale"])
+    row = await cursor.fetchone()
+    return bool(row and row[0])
 
 
 def _totals(view: str, values: dict[str, Any]) -> LiteralString:
@@ -790,7 +789,7 @@ async def _counts(
             and not asked.get("system")
             and values.keys() <= {"protocols", "most", "systems"}
             and await refresh.existing(conn, "viewer_derived.trunked_total")
-            and (view != "channels" or not await _stale_channel_totals(conn))
+            and not await _stale_channel_totals(conn)
         )
         # Copies agree on protocol, frame type and slot. Time, frequency or a
         # party filter can exclude the winner. Let the filtered walk choose again.

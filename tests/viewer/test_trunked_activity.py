@@ -203,6 +203,71 @@ def test_signalling_metadata_and_default_channel_clear_calls(world: World) -> No
         row for row in channels if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
     ]
     assert channel["clear_calls"] == 1
+    overview = ask(client, "summary", view="overview")["channels"]["rows"]
+    [top] = [row for row in overview if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"]
+    assert top["clear_calls"] == 1
+
+
+def test_trunked_totals_revision_rebuilds_legacy_rows(world: World) -> None:
+    made = trunked.recording("ex-legacy-totals")
+    made.add(
+        "calls",
+        "dmr",
+        1,
+        seconds=3,
+        status="audio",
+        file="ex-clear.mp3",
+        **trunked.GROUP_FIELDS,
+    )
+    made.add(
+        "calls",
+        "dmr",
+        5,
+        seconds=2,
+        status="encrypted",
+        encrypted=True,
+        **trunked.GROUP_FIELDS,
+    )
+    load(world, made)
+    catch_up(world)
+    # Rewrite the archive as the previous totals revision left it: channel rows
+    # without protection, stamped under the old step name.
+    world.pg.execute(
+        "UPDATE viewer_derived.trunked_total SET encrypted=NULL WHERE projection='channel'"
+    )
+    world.pg.execute(
+        """INSERT INTO viewer_derived.loaded(step,recording,stamp,clips,at)
+        SELECT 'trunked-totals',recording,stamp,clips,at FROM viewer_derived.loaded
+        WHERE step='trunked-totals-v2'"""
+    )
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step='trunked-totals-v2'")
+    client = world.browser()
+
+    def channel_clear_calls() -> int:
+        [channel] = [
+            row
+            for row in ask(client, "summary", view="channels", sort="-events")["rows"]
+            if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+        ]
+        return channel["clear_calls"]
+
+    assert channel_clear_calls() == 1
+    [top] = [
+        row
+        for row in ask(client, "summary", view="overview")["channels"]["rows"]
+        if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+    ]
+    assert top["clear_calls"] == 1
+
+    catch_up(world)
+    assert world.pg.execute(
+        "SELECT count(*) FROM viewer_derived.loaded WHERE step='trunked-totals'"
+    ).fetchone() == (0,)
+    assert world.pg.execute(
+        """SELECT count(*) FROM viewer_derived.trunked_total
+        WHERE projection='channel' AND encrypted IS NULL"""
+    ).fetchone() == (0,)
+    assert channel_clear_calls() == 1
 
 
 def test_call_snippets_follow_content_rules(world: World) -> None:

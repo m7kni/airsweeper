@@ -11,7 +11,8 @@ from airsweeper.viewer import paging, refresh
 from airsweeper.viewer.refresh.identities import WHAT
 
 STEP = "trunked"
-TOTALS = "trunked-totals"
+TOTALS = "trunked-totals-v2"
+PREVIOUS = "trunked-totals"
 # The voice and packet readers can give the same system different protocol names.
 SYSTEMS = {
     "DMR": (
@@ -163,6 +164,10 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
 async def totals(conn: AsyncConnection, recording: UUID) -> None:
     """Fold the same winning copies into whole-recording totals, including on upgrade."""
     await conn.execute("DELETE FROM viewer_derived.trunked_total WHERE recording=%s", (recording,))
+    await conn.execute(
+        "DELETE FROM viewer_derived.loaded WHERE step=%s AND recording=%s",
+        (PREVIOUS, recording),
+    )
     # Project each distinct identity once. Do not multiply channel counts by
     # the number of identities, or discard anonymous events.
     await conn.execute(
@@ -182,4 +187,17 @@ async def totals(conn: AsyncConnection, recording: UUID) -> None:
         UNION ALL SELECT recording,'activity',kind,sum(n),NULL,NULL,NULL,NULL,
             NULL,NULL,NULL,NULL,frame_type,activity FROM hours GROUP BY recording,kind,frame_type,activity""",
         (Jsonb(PROTOCOLS), recording),
+    )
+
+
+@refresh.whole("retired-trunked-totals")
+async def _retired(conn: AsyncConnection) -> None:
+    """Drop totals of recordings removed just before upgrading the worker."""
+    await conn.execute(
+        """WITH retired AS (
+        DELETE FROM viewer_derived.loaded l WHERE step=%s
+        AND NOT EXISTS (SELECT FROM radio.recording r WHERE r.uid=l.recording)
+        RETURNING recording)
+        DELETE FROM viewer_derived.trunked_total t USING retired WHERE t.recording=retired.recording""",
+        (PREVIOUS,),
     )

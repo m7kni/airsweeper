@@ -251,6 +251,47 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     params = query(page)
     assert params["tab"] == ["timeline"] and params["freq"] == ["450000000"]
 
+    visit(page, viewer, address(tab="channels", talkgroup="EX-Group", **DATE))
+    channels = page.get_by_role("table", name="Trunked channels")
+    row = channels.get_by_role("row").filter(
+        has=page.get_by_role("link", name="450.000 MHz", exact=True)
+    )
+    expect(row).to_be_visible()
+    href = row.get_by_role("link", name="Open in Calls: 450.000 MHz", exact=True).get_attribute(
+        "href"
+    )
+    assert href
+    calls = parse_qs(urlsplit(href).fragment.split("?", 1)[1])
+    assert calls["id"] == ["EX-Group"]
+    assert calls["freq"] == ["450000000"]
+    assert calls["from"] == [DATE["from"]] and calls["to"] == [DATE["to"]]
+
+    visit(
+        page,
+        viewer,
+        address(tab="timeline", freq="450000000", system="DMR", talkgroup="EX-Group", **DATE),
+    )
+    audio = page.get_by_role("region", name="Channel audio")
+    expect(audio).to_contain_text("1 playable call")
+    href = audio.get_by_role("link", name="Open in Calls", exact=True).get_attribute("href")
+    assert href
+    assert parse_qs(urlsplit(href).fragment.split("?", 1)[1])["id"] == ["EX-Group"]
+
+    visit(page, viewer, address(tab="channels", group=trunked.GROUP, radio=trunked.RADIO, **DATE))
+    channels = page.get_by_role("table", name="Trunked channels")
+    row = channels.get_by_role("row").filter(
+        has=page.get_by_role("link", name="450.000 MHz", exact=True)
+    )
+    expect(row).to_be_visible()
+    href = row.get_by_role("link", name="Open in Calls: 450.000 MHz", exact=True).get_attribute(
+        "href"
+    )
+    assert href
+    assert parse_qs(urlsplit(href).fragment.split("?", 1)[1])["id"] == [
+        trunked.GROUP,
+        trunked.RADIO,
+    ]
+
     visit(page, viewer, address(tab="timeline", group=trunked.GROUP, **EXPORT))
     expect(page.get_by_role("table", name="Activity timeline")).to_be_visible()
     export = page.get_by_role("group", name="Export activity timeline")

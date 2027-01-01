@@ -70,10 +70,14 @@ function identity(id, short = false) {
   }
 }
 function callsTarget(scope, extra = {}) {
-  const id = one(scope, "group") || one(scope, "radio");
+  const ids = [];
+  for (const name of ["group", "radio", "talkgroup"]) {
+    const value = one(scope, name);
+    if (value && !ids.includes(value)) ids.push(value);
+  }
   const freq = extra.freq ?? one(scope, "freq");
   return link("calls", { tab: "calls", filters: {
-    id: id || undefined, freq: freq || undefined, from: scope.from, to: scope.to,
+    id: ids, freq: freq || undefined, from: scope.from, to: scope.to,
   } });
 }
 
