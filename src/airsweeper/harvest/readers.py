@@ -28,6 +28,7 @@ BY_TYPE = {
     "polled-fsk-20k": ("packet-polled-20000",),
     "qam-packet-10k": ("packet-qam-10000",),
     "ax25-1200": ("packet-ax25",),
+    "ax25-9600": ("packet-ax25",),
     "aprs": ("packet-ax25", "listen-aprs"),
     "am-voice": ("listen-am",),
     "nfm-voice": ("listen-nfm", "packet-dcs"),
@@ -77,6 +78,7 @@ MANUAL = {
         "Choose a service profile for this voice channel.",
     ),
     **dict.fromkeys(("listen-usb", "listen-lsb"), "Choose the sideband and dial frequency."),
+    "listen-wefax": "Choose the weather fax USB dial and tune 1900 Hz above it.",
     **dict.fromkeys(
         (
             "packet-beacon-homing",

@@ -4,12 +4,14 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from airsweeper import cli
+from airsweeper import cli, listen_wefax
+from airsweeper.harvest import decode, parse
 from airsweeper.listen_wefax import read
 from airsweeper.synth.scene import write_scene
 from airsweeper.synth.wefax import capture, geometry
@@ -55,11 +57,42 @@ def test_keeps_whole_rows_when_the_recording_ends_mid_line():
     assert np.abs(result.pixels.astype(int) - expected[:9]).mean() < 2
 
 
+def test_wefax_byte_limit_keeps_a_partial_picture(monkeypatch):
+    expected = geometry()
+    # Set a small transport budget. Nine rows fit but ten do not.
+    monkeypatch.setattr(listen_wefax, "MOST_BYTES", 9 * 1809 * 3 + 64, raising=False)
+    result = read(capture(expected), 12000)
+    assert result is not None and not result.complete
+    assert result.pixels.shape == (9, 1809)
+    assert np.abs(result.pixels.astype(int) - expected[:9]).mean() < 2
+
+
 def test_needs_phasing_and_pixels():
     expected = geometry()
     rate = 12000
     assert read(capture(expected, rate)[35 * rate :], rate) is None
     assert read(capture(expected[:0], rate), rate) is None
+
+
+def test_harvest_does_not_join_fax_across_gap(tmp_path):
+    rate, hz = 12_000, 10_212_900
+    iq = capture(geometry(), rate)
+    meta = write_scene(tmp_path, "gap", iq, hz, rate)
+    # The stored bytes appear contiguous, but the recorder reports loss four
+    # seconds into the picture. Only the part before the loss is available.
+    meta = replace(meta, gaps=((39 * rate + 3000, 24_000),))
+    channels = parse([f"{hz}:4000:listen-wefax"])
+    work = decode.Work(tmp_path / "gap.sigmf-meta", meta, channels, 0, False, tmp_path, True)
+    rows, errors, *_ = decode.scan(work, None)
+    assert not errors
+    [(kind, row)] = [
+        (kind, event)
+        for result in rows.values()
+        for kind, event in result.output
+        if event["mode"] == "wefax"
+    ]
+    assert kind == "observations"
+    assert row["decoded"]["height_px"] == 8 and not row["decoded"]["complete"]
 
 
 def test_wefax_cli(tmp_path, monkeypatch, capsys):

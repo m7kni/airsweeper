@@ -18,16 +18,18 @@ function csv(rows) {
   return line(keys) + rows.map((row) => line(keys.map((key) => Object.hasOwn(row, key) ? row[key] : null))).join("");
 }
 
-/** Build download controls for projected plain row objects, in order; filename is caller-owned. */
-export function tableExport(filename, rows) {
+/** Download projected plain row objects in order. Supply csvText only for an existing CSV format. */
+export function tableExport(filename, rows, {
+  label = "Export rows on this page", scope = "Rows on this page", csvText = csv, csvLabel = "Export CSV",
+} = {}) {
   if (!rows.length) return null;
   function save(ext, text, type) {
     const href = URL.createObjectURL(new Blob([text], { type }));
     h("a", { href, download: `${filename}.${ext}` }).click();
     setTimeout(() => URL.revokeObjectURL(href), 10000);
   }
-  return h("div", { class: "acts", role: "group", "aria-label": "Export rows on this page" },
-    button("Export CSV", () => save("csv", csv(rows), "text/csv;charset=utf-8"), { cls: "small" }),
+  return h("div", { class: "acts", role: "group", "aria-label": label },
+    button(csvLabel, () => save("csv", csvText(rows), "text/csv;charset=utf-8"), { cls: "small" }),
     button("Export JSON", () => save("json", JSON.stringify(rows, null, 2) + "\n", "application/json"), { cls: "small" }),
-    h("span", { class: "small quiet" }, "Rows on this page"));
+    h("span", { class: "small quiet" }, scope));
 }

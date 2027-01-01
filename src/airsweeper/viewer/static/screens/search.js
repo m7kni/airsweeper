@@ -424,7 +424,7 @@ function render(view, ctx) {
   const order = ranked ? check("Hybrid ranking", { checked: one(filters, "hybrid") !== "no", on: {
     change: ({ target }) => open((now) => ({ ...now, hybrid: target.checked ? "" : "no" })),
   } }) : field("Sort by", { value: ctx.address.sort || "newest", options: [
-    ["newest", "Newest"], ["oldest", "Oldest"], ["strongest", "Strongest"], ["frequency", "Frequency"], ["longest", "Longest"],
+    ["newest", "Newest"], ["oldest", "Oldest"], ["strongest", "Strongest"], ["frequency", "Frequency"], ["longest", "Longest"], ["shortest", "Shortest"],
   ], on: { change: ({ target }) => ctx.go(link("search", { ...ctx.address, filters: shownFilters, sort: target.value, item: undefined })) } });
   const submit = (event) => {
     event.preventDefault();
@@ -477,7 +477,7 @@ function render(view, ctx) {
     who.box,
     times(filters, open, extras),
     lists(filters, open, answered),
-    ticks("Has", "has", Object.entries(HAS), filters, open),
+    ticks("Has", "has", Object.entries(HAS).map(([value, label]) => [value, value === "transcript" ? "Has transcript" : label]), filters, open),
     tags(open),
     strength(filters, open),
     band(filters, open, true),
