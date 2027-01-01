@@ -229,6 +229,10 @@ def _reader_revision(mode: str) -> int | str | None:
         from airsweeper.listen.tetra import VERSION
 
         return VERSION
+    if mode == "fusion-data":
+        from airsweeper.listen.fusion import VERSION
+
+        return VERSION
     if mode in ("dstar", "dstar-data"):
         from airsweeper.listen.dstar import VERSION
 
@@ -652,6 +656,14 @@ def decode_channel(
                     and "latitude" in fields
                 ):
                     positions.append(_packet_position(row, mode, fields))
+                elif (
+                    mode in ("lora", "meshtastic", "meshcore")
+                    and (position_format := fields.get("position_format"))
+                    in listen_store.POSITION_CHECKS
+                    and "latitude" in fields
+                    and "longitude" in fields
+                ):
+                    positions.append(_packet_position(row, position_format, fields))
                 else:
                     batch.messages.append(row)
             else:

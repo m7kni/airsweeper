@@ -10,15 +10,15 @@ import pytest
 from airsweeper import cli
 from airsweeper.synth.scene import write_scene
 
+_XID = bytes.fromhex("aaaaaaaa cccccccd bf 82 80 0004 03 02 0000")
+
 
 def _recording(mode):
     from airsweeper.synth import acars, vdlreader
 
     if mode == "acars":
         return np.concatenate([acars.burst(acars.position()), acars.burst(None, bid="A")]), 48000
-    addresses = bytes.fromhex("aaaaaaaa cccccccd")
-    xid = addresses + bytes.fromhex("bf 82 80 0004 03 02 0000")
-    return vdlreader.burst(xid), vdlreader.RATE
+    return vdlreader.burst(_XID), vdlreader.RATE
 
 
 @pytest.mark.parametrize(
@@ -57,14 +57,28 @@ def test_private_aviation_command(tmp_path, capsys, mode, mhz, count, scheme):
             "SELECT protocol,passed,check_kind,fields FROM messages ORDER BY sample_offset"
         ).fetchall()
         fixes = conn.execute("SELECT format,latitude,longitude,altitude FROM positions").fetchall()
+        raw = conn.execute("SELECT raw FROM messages ORDER BY sample_offset").fetchall()
     assert len(rows) == count
     assert all(protocol == mode and passed and check for protocol, passed, check, _ in rows)
     fields = [json.loads(row[-1]) for row in rows]
     assert fields[0]["parties"][0]["scheme"] == scheme
     data = [row["decoded"] for row in fields]
     if mode == "vdl2":
-        assert not fixes and data[0]["type"] == "XID"
-        assert not {"text", "frame_hex", "icao"}.intersection(data[0])
+        assert not fixes
+        assert raw == [(_XID,)]
+        assert data == [
+            {
+                "type": "XID",
+                "control": 0xBF,
+                "information_octets": 8,
+                "parties": [
+                    {"role": "sender", "scheme": "avlc", "value": "cccccccd"},
+                    {"role": "receiver", "scheme": "avlc", "value": "aaaaaaaa"},
+                ],
+                "groups": [{"group": 0x80, "parameters": [3]}],
+                "frame_hex": _XID.hex(),
+            }
+        ]
     else:
         assert fixes == [(mode, -1 / 2, -1 / 4, None)]
         assert data[0]["text"].endswith(",TEST") and data[1]["direction"] == "uplink"

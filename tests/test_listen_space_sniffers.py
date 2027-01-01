@@ -114,7 +114,15 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
         assert [fields for _, _, fields in rows] == [
             {**common, "variant": "IBC", "slot": 0, "sv_id": 1, "beam_id": 3},
             {**common, "variant": "IBC", "slot": 0},
-            {**common, "variant": "IRA", "ra_int": 4, "ra_ts": 1, "ra_bc_sb": 3},
+            {
+                **common,
+                "variant": "IRA",
+                "ra_int": 4,
+                "ra_ts": 1,
+                "ra_bc_sb": 3,
+                "sv_id": 1,
+                "beam_id": 3,
+            },
         ]
     else:
         install(
@@ -173,3 +181,30 @@ def test_space_sniffer_errors(channel, failure):
         install("print('RAW: invented')")
         with pytest.raises(ReaderError, match="parser missing"):
             decode()
+
+
+@pytest.mark.parametrize("channel", ["iridium"], indirect=True)
+def test_space_sniffer_structured_ira(channel, tmp_path):
+    _, install, decode, _ = channel
+    install(
+        "print('RAW: invented 0910.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
+    )
+    parser = tmp_path / "parser.py"
+    parser.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, json\n"
+        "kind = sys.argv[4]\n"
+        "if kind == 'IridiumRAMessage':\n"
+        "    print(json.dumps(dict(type=kind, timestamp=910, ra_sat=14, ra_cell=22, "
+        "ra_int=4, ra_ts=1, ra_bc_sb=3, ra_lat=52.25, ra_lon=-1.5, ra_alt=7158.137, "
+        "paging=[{'tmsi': 999}], payload='omitted')))\n"
+    )
+    parser.chmod(0o700)
+    [(delay, check, fields)] = decode()
+    assert delay == 0 and check == "IRA BCH and parity"
+    assert fields["sv_id"] == 14
+    assert fields["beam_id"] == 22
+    assert fields["latitude"] == 52.25
+    assert fields["longitude"] == -1.5
+    assert fields["geocentric_radius_km"] == 7158.137
+    assert "paging" not in fields and "payload" not in fields

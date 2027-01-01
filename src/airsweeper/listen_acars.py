@@ -134,13 +134,20 @@ def enrich(item, check, mode):
     """Attach checked application fields without relying on the optional helper."""
     from airsweeper import listen_acars_apps
 
+    # The enclosing AVLC bytes can carry the same opaque text as the
+    # inner block. Keep only the checked link metadata even without a helper.
+    hint = listen_acars_apps.application_hint(item) if mode == "vdl2" else None
     app, opaque = listen_acars_apps.packet_application(item)
-    # A hint alone does not replace a checked link report. Accepted OHMA and
-    # MIAM results replace the envelope; positively identified opaque OHMA
-    # still withholds its source bytes without adding any application fields.
-    if opaque or (app and app["application"] in ("ohma", "miam")):
+    if (
+        (mode == "vdl2" and item.get("more"))
+        or hint in ("ohma", "miam")
+        or opaque
+        or (app and app["application"] in ("ohma", "miam"))
+    ):
         for key in ("text", "frame_hex", "layout"):
             item.pop(key, None)
+    elif hint == "arinc622" and app is None:
+        item.pop("frame_hex", None)
     if app is None:
         return check
     item.update(app)

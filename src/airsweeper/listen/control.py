@@ -6,6 +6,7 @@ from airsweeper.listen import Batch, dpmr, edacs, nxdn, p25, smartnet
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
+from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
 
 
 def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
@@ -19,13 +20,18 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
     batch = Batch()
     site_history: nxdn.SiteHistory = {}
     ahead = 3 * RATE if mode in ("p25-data", "nxdn-data") else RATE // 2
+    margin = packet_tolerance(RATE, mode) if mode == "nxdn-data" else 0
+    prev_edge = PacketOnsets(margin) if margin else None
     for start in range(0, len(iq), 4 * RATE):
         base = max(0, start - RATE // 2)
         part = iq[base : start + 4 * RATE + ahead]
         if len(part) < RATE // 20:
+            prev_edge = None
             continue
         bank = receive(part)
-        owned = range(start, start + 4 * RATE)
+        stop = start + 4 * RATE
+        owned = range(start, stop)
+        edge = PacketOnsets(margin) if margin else None
         rows = (
             nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
             if mode == "nxdn-data"
@@ -35,6 +41,19 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
             sample = base + round(RATE * delay)
             if sample not in owned:
                 continue
+            if (
+                edge is not None
+                and (sample - start < margin or stop - sample <= margin)
+                and (key := packet_identity(mode, fields)) is not None
+            ):
+                if (
+                    prev_edge is not None
+                    and sample - start < margin
+                    and prev_edge.near(key, sample)
+                ):
+                    continue
+                if stop - sample <= margin:
+                    edge.add(key, sample)
             kind, variant = fields["type"], fields.get("variant")
             verdict = check
             if mode == "nxdn-data" and variant == "cac":
@@ -56,7 +75,7 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     "sample_offset": cut.first + round(sample * cut.rate / RATE),
                     "mode": mode,
                     "decoder": mode,
-                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "5"}.get(
+                    "decoder_version": {"p25-data": "5", "edacs": "2", "nxdn-data": "6"}.get(
                         mode, "1"
                     ),
                     "decoded": fields,
@@ -74,4 +93,5 @@ def read(iq: IQ, cut: Cut, hz: int, mode: str) -> Batch:
                     }.get(kind, verdict),
                 }
             )
+        prev_edge = edge
     return batch

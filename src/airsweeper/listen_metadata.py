@@ -3,6 +3,78 @@
 import math
 import re
 
+# Only public link fields with stable values belong in a payloadless identity.
+# Do not add text, measurements, payload checksums or whole decoded dictionaries.
+_PACKET_HEADERS = {
+    "e9ca": ("type", "variant", "length", "body_length"),
+    "knx-rf": ("header_hex", "security_control", "sequence_number"),
+    "zigbee-subghz": ("header_hex",),
+    "lorawan": ("header_hex", "port"),
+    "vdl2": ("type", "control", "information_octets"),
+    "nxdn-data": (
+        "type",
+        "variant",
+        "opcode",
+        "ran",
+        "source",
+        "destination",
+        "cipher_type",
+        "key_id",
+        "blocks",
+        "padding",
+        "tx_fragment",
+    ),
+}
+
+
+def packet_identity(mode: str, fields: dict) -> tuple | None:
+    """Match checked frames in memory, never infer identity from an opaque body."""
+    if frame := fields.get("frame_hex"):
+        return mode, "frame", frame
+    names = _PACKET_HEADERS.get(mode, ())
+    values = tuple(fields.get(name) for name in names)
+    if not values or all(value is None for value in values):
+        return None
+    if mode == "e9ca" and not fields.get("body_encrypted"):
+        return None
+    if mode in ("knx-rf", "zigbee-subghz", "lorawan") and not fields.get("header_hex"):
+        return None
+    if mode == "vdl2":
+        parties = tuple((p["scheme"], p["role"], p["value"]) for p in fields.get("parties", ()))
+        if not parties:
+            return None
+        values += (parties,)
+    return mode, "header", values
+
+
+def packet_tolerance(rate: int, mode: str) -> float:
+    # A UAT frame can be substantially shorter than a millisecond.
+    return rate / (10_000 if mode == "uat" else 1_000)
+
+
+class PacketOnsets:
+    """Index just the edge of one window, with constant work per lookup."""
+
+    def __init__(self, tolerance: float) -> None:
+        self.tolerance = tolerance
+        self.width = math.ceil(tolerance)
+        self.buckets: dict[tuple[tuple, int], tuple[int, int]] = {}
+
+    def add(self, key: tuple, at: int) -> None:
+        bucket = key, at // self.width
+        low, high = self.buckets.get(bucket, (at, at))
+        self.buckets[bucket] = min(low, at), max(high, at)
+
+    def near(self, key: tuple, at: int) -> bool:
+        bucket = at // self.width
+        for i in (bucket - 1, bucket, bucket + 1):
+            edge = self.buckets.get((key, i))
+            # Inside the bucket even its furthest sample is within tolerance.
+            # From outside, only its nearest endpoint can match.
+            if edge and max(edge[0] - at, at - edge[1], 0) < self.tolerance:
+                return True
+        return False
+
 
 def _parties(data, protocol, kind):
     mode = protocol.lower().replace("_", "-")

@@ -258,7 +258,7 @@ MODE_NOTES = {
     "vdl2": Detail(
         "VHF Data Link Mode 2",
         "Built-in demodulation, error correction and frame check",
-        "Link frames, addresses and envelope lengths; not application text",
+        "Checked clear AVLC bytes and supported applications; opaque envelopes stay link-only",
         "Real and synthetic",
     ),
     "dsc-mf": Detail(
@@ -348,7 +348,7 @@ MODE_NOTES = {
     "rds2": Detail(
         "Extended Radio Data System",
         "Built-in FM multiplex extraction; external group decoder",
-        "Group, stream, programme code and transfer size, not audio, text or files",
+        "Measured group and service fields, clock time, RadioText and transfer size; no Traffic Message Channel messages, audio or files",
         STAND_IN,
     ),
     "acars-apps": Detail(
@@ -364,15 +364,15 @@ MODE_NOTES = {
         "Synthetic through the image helper check",
     ),
     "dab-cli": Detail(
-        "Digital Audio Broadcasting service count",
+        "Digital Audio Broadcasting scan",
         "External ensemble reader; no programme selected",
-        "Service count only",
+        "Measured service count. With a single ensemble, IDs, label and signalled time when available. No dynamic programme labels",
         STAND_IN,
     ),
     "iridium-sniffer": Detail(
         "Iridium broadcast (explicit sniffer)",
         "External burst extraction and parser with built-in signalling filters; no voice",
-        "Broadcast timing and signalling fields",
+        "Broadcast timing, satellite and beam fields, plus Ring Alert coordinates and geocentric radius when present; no paging or voice",
         STAND_IN,
     ),
     "inmarsat-sniffer": Detail(
@@ -456,13 +456,13 @@ MODE_NOTES = {
     "iridium": Detail(
         "Iridium satellite signalling",
         "External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing",
-        "Checked signalling or measured frame timing; no voice",
+        "Checked broadcast fields or measured simplex timing. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
         "Fixture checks; no image reception proof",
     ),
     "sat-telemetry": Detail(
         "Amateur satellite telemetry",
         "External SatYAML demodulation and deframing; built-in admission of known checked formats",
-        "Checked packet fields or length observations; choose a transmitter",
+        "Checked fields or length observations for the selected transmitter. For CCSDS, listen reports lengths only; the profile alone does not verify the bytes",
         "Fixture checks; no image reception proof",
     ),
     "sensor-rtl433": Detail(
@@ -711,7 +711,7 @@ MODE_NOTES = {
     "qam-10000": Detail(
         "10 kbaud QAM packet radio",
         "Built-in training and demodulation; check on supported QPSK frames",
-        "Lengths and frame measurements, not payload bytes",
+        "Lengths, frame measurements and checked QPSK frame bytes",
         SYNTH,
     ),
     "ffsk-3b28": Detail(
@@ -1186,6 +1186,11 @@ def render() -> str:
         "BLE advertisements, 2.4 GHz IEEE 802.15.4 frames, DECT system information and ERMES batches",
         "stay `measured` in listen and harvest, even when a frame check passes. A frame check alone",
         "does not prove that noise passes less than once in a million recordings.",
+        "",
+        "Use `--save-data` with a private `--database` for the listen-only Ring Alert fields and the",
+        "optional DAB and RDS2 adapters below. RDS2 RadioText stays in that private store, not in",
+        "the command summary or sweep output. Harvest without `--retain` does not keep message",
+        "content.",
         "",
         "The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing",
         "during a sweep only. It has no listen mode or harvest channel reader.",

@@ -609,7 +609,7 @@ Use the private database and data export options together, as in the `mpt` examp
 
 `acars` keeps checked blocks including text. It recognises some Q1 times and explicit POS reports. For ground station squitters it omits station details and raw bytes.
 
-`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and ACARS envelope lengths. These addresses are not verified aircraft identities. It does not read application messages or positions.
+`vdl2` keeps checked link addresses and frame details, including XID groups, ISO 8208 headers and supported embedded ACARS reports. These addresses are not verified aircraft identities. Complete clear frames keep their checked bytes in `frame_hex`. Unrecognised or fragmented envelopes and protected applications keep link metadata, not their original bytes.
 
 ### Choose an offline decoder explicitly
 
@@ -723,7 +723,9 @@ At 1090 MHz, `ads-b` reads direct extended squitters. `mode-s` also reads all-ca
 
 Address parity (AP) matches an address but does not independently check the message. `mode-s` counts an AP reply only after a clean DF17 or zero-code DF11 from that aircraft in the previous 60 seconds. AP replies cannot confirm an address or renew that time limit. They carry no saved identity or raw frame. The first reply gives a count only. A second reply from the same aircraft within 60 seconds can give a matching squawk or an altitude consistent with the time between replies.
 
-An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position. At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers, not product bodies.
+An airborne position needs an even and an odd report from the same source within ten seconds of each other in one cut. Neither mode guesses a surface position.
+
+At 978 MHz, `uat` reads aircraft state vectors and FIS-B product headers without interpreting product bodies. Private results keep error-corrected bytes in `frame_hex` for defined aircraft messages and complete uplinks carrying only unsegmented FIS-B. A passing radio check does not make reserved, mixed or invalid application data eligible for replay. Summary harvest and the sweep do not save these bytes.
 
 ## Decode a channel in memory
 
@@ -968,11 +970,17 @@ its text to the other copies. Airband and military AM use ATC, the other
 eligible calls use Cohere. A call has 180 seconds by default and up to three attempts.
 The watcher uses the same delays as the SQLite watcher. A single run retries
 without waiting. Invalid audio stops retries until the stored MP3 path changes.
-Restarting resumes unfinished work. Automatic words can be wrong.
+If Intel or NVIDIA rejects unusable text, it keeps the model loaded for the next
+call. The same model version does not retry that transmission unless the stored
+MP3 path changes. Another registered version can try. A broken reply or timeout
+replaces the child and uses the ordinary retry budget. Restarting resumes
+unfinished work. Keep the viewer and both workers on a release that understands
+text rejections. Older workers still use their ordinary retry budget for them.
+Automatic words can be wrong.
 
 An incomplete `--check` exits with an error. Its per-model summary counts
 `failures` and shows the reasons that occurred: `missing_audio`, `invalid_audio`,
-`invalid_response` or `timeout`. It does not list individual calls.
+`rejected_text`, `invalid_response` or `timeout`. It does not list individual calls.
 
 Queue totals are shared across workers. With telemetry
 enabled, use the `queue` role from one status command for totals. The
@@ -1194,7 +1202,7 @@ In `ffsk-3b28` mode, look in messages for packets that pass every block check an
 The `frame_hex` field includes the final CRC and omits block headers and padding.
 Bursts without a passing packet remain in observations. The reader does not interpret the payload.
 
-Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. The reader discards the contents, including the inner header.
+Use `qam-10000` for bursts of 10 kbaud QAM packet radio in a 12.5 kHz channel. Each row gives the start and measured duration. On data bursts, `length` counts bytes before the two check bytes, including any parity. A filler burst has `filler` set and no byte count. Checked QPSK frames keep their BCH-verified bytes in `frame_hex` without assigning them a meaning. Uncoded 16QAM and 64QAM bursts, failed checks and filler bursts omit `frame_hex`.
 
 A checked QPSK message gives `data_bytes` after removing parity. BCH can repair up to four bits per word even if the trailing check bytes are damaged. Five to nine repairs in any word also need CRC-16/X-25 to pass on the repaired frame. For the shortest coded frame of 15 bytes, random bits pass either route about once in 396 million attempts.
 

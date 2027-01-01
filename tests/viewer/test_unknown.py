@@ -264,6 +264,54 @@ def test_filters_before_paging(world: World) -> None:
         assert missing["items"] == [] and missing["after"] is None
 
 
+def test_review_filters_and_sort(world: World) -> None:
+    made = family(size=54)
+    for i, (_, row) in enumerate(made.rows):
+        row["snr_db"] = 80.125 - i
+    load(world, made)
+    load(world, faint())
+    catch_up(world)
+    client = world.browser()
+
+    def get(**params):
+        reply = client.get(URL, params=params)
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    clear = get(
+        receiver="EX-Receiver",
+        repeating=1,
+        **{"from": "2025-10-26T07:00:01+01:00", "to": "2025-10-26T06:00:03Z"},
+    )
+    assert [i["snr_db"] for i in clear["items"]] == [79.125, 80.125], (
+        "scope must apply before display"
+    )
+    assert get(view="groups", repeating=1)["items"][0]["members"] == 54
+    assert len(get(view="groups", repeating=1)["items"]) == 1
+    assert get(view="faint", receiver="EX-Receiver")["items"] == []
+    energy = get(view="faint", receiver="EX-Receiver-2", to="2025-10-26T03:02:00Z")
+    (weak,) = energy["items"]
+    assert weak["t"] == "2025-10-26T03:01:00.000000Z"
+    detail = f"{URL}/faint/{weak['uid']}"
+    place = {"at": weak["t"], "recording": weak["recording"]}
+    panel = client.get(detail, params=place).raise_for_status().json()
+    assert panel["snr_db"] == 3 and panel["receiver"] == "EX-Receiver-2" and "key" not in panel
+    assert client.get(detail, params=place | {"at": "2025-10-26T03:01:01Z"}).status_code == 404
+
+    found = []
+    after = None
+    while True:
+        page = get(sort="peak", after=after)
+        strengths = [i["snr_db"] for i in page["items"]]
+        assert strengths == sorted(strengths, reverse=True)
+        found.extend(strengths)
+        after = page["after"]
+        if not after:
+            break
+    assert sorted(found) == sorted([25, *(80.125 - i for i in range(54))])
+    assert client.get(URL, params={"from": "2025-10-26T06:00:03"}).status_code == 400
+
+
 def test_faint_pages(world: World) -> None:
     load(world, faint())
     load(world, family(size=1))
@@ -382,6 +430,13 @@ def test_noise_does_not_empty_or_unbound_a_page(world: World) -> None:
     assert found == expected
     # The first page stops after 1,000 rows. The next one fills up past the rest of the noise.
     assert sizes == [(2, 998), (50, 32), (10, 0)]
+    # A sparse receiver filter, even with noise shown, may only examine a bounded slice.
+    load(world, faint())
+    sparse = {"view": "faint", "receiver": "EX-Receiver-2", "noise": 1}
+    first = client.get(URL, params=sparse).json()
+    assert first["items"] == [] and first["after"]
+    more = client.get(URL, params=sparse | {"after": first["after"]}).json()
+    assert [i["snr_db"] for i in more["items"]] == [3] * 5 and not more["after"]
 
 
 def test_upgrade_faint_copy(world: World) -> None:
@@ -492,6 +547,15 @@ def test_ranked_groups(world: World) -> None:
     assert [i["freq_hz"] for i in page["items"][2:] + more["items"]] == [
         data.SENSOR + i * 12500 for i in range(55, 1, -1)
     ]
+    # Reordering uses the same filtered group set, including ties across pages.
+    by_count = client.get(URL, params=params | {"sort": "members"}).json()
+    tail = client.get(URL, params=params | {"sort": "members", "after": by_count["after"]}).json()
+    assert by_count["items"][0]["group"] == first["group"]
+    assert {i["group"] for i in by_count["items"] + tail["items"]} == {
+        i["group"] for i in page["items"] + more["items"]
+    }
+    by_freq = client.get(URL, params=params | {"sort": "frequency"}).json()
+    assert [i["freq_hz"] for i in by_freq["items"]] == [data.SENSOR + i * 12500 for i in range(50)]
     filtered = client.get(URL, params=params | {"modulation": "FSK", "snr_db": "10..12"}).json()
     assert [(i["group"], i["members"]) for i in filtered["items"]] == [(first["group"], 1)]
     assert filtered["items"][0]["snr_quartiles"] == [11, 11]

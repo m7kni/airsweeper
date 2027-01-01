@@ -15,6 +15,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
+from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -657,6 +658,64 @@ class Work:
         return self.staged or self.path
 
 
+class PacketOverlap:
+    """Match checked packets one-to-one in consecutive cuts of one request."""
+
+    def __init__(self, rate: int, mode: str) -> None:
+        from airsweeper.listen_metadata import packet_tolerance
+
+        self.mode = mode
+        self.tolerance = packet_tolerance(rate, mode)
+        self.bounds = (0, 0)
+        self.row: Result | None = None
+        self.counted = False
+        self.previous: dict[tuple, list[dict]] = {}
+
+    def reconcile(
+        self, first, stop, row, reports, *, identities=None, counted=False, retain=True
+    ) -> None:
+        from airsweeper.listen_metadata import packet_identity
+
+        current = defaultdict(list)
+        for _, item in reports:
+            if not item.get("passed"):
+                continue
+            mode = item.get("mode", self.mode)
+            key = (
+                packet_identity(mode, item.get("decoded", {}))
+                if identities is None
+                else identities.get(id(item))
+            )
+            if key is not None:
+                current[key].append(item)
+
+        before, end = self.bounds
+        if self.row is not None and before < first <= end:
+            # Sort only the two active cuts. The linear merge examines each
+            # onset once and never matches two events from the same cut.
+            at = itemgetter("sample_offset")
+            for key in self.previous.keys() & current.keys():
+                earlier = iter(sorted(self.previous[key], key=at))
+                prior = next(earlier, None)
+                for item in sorted(current[key], key=at):
+                    sample = at(item)
+                    if sample >= end + self.tolerance:
+                        break
+                    while prior is not None and sample - at(prior) >= self.tolerance:
+                        prior = next(earlier, None)
+                    if prior is None:
+                        break
+                    if abs(sample - at(prior)) < self.tolerance:
+                        if retain:
+                            # As with stored observation conflicts, the later cut owns the row.
+                            prior["_packet_copy"] = True
+                        self.row.frames -= 1
+                        self.row.checked_words -= int(self.counted)
+                        prior = next(earlier, None)
+        self.bounds, self.row, self.counted = (first, stop), row, counted
+        self.previous = current
+
+
 @dataclass
 class Result:
     state: str = "skipped"
@@ -674,22 +733,10 @@ class Result:
     attempts: list[tuple[int, int, str | None, str]] = field(default_factory=list)
     rejections: Counter[str] = field(default_factory=Counter)
 
-    def distinct_packets(self, rate: int) -> None:
-        """A reader can return the same checked frame in two overlapping cuts."""
-        last = {}
-        unique = []
-        # A stored observation shared by two windows carries the later
-        # window's level and timing. Keep the same owner on direct reads.
-        for kind, row in reversed(self.output):
-            frame = row.get("decoded", {}).get("frame_hex")
-            if frame and row.get("passed"):
-                offset = row["sample_offset"]
-                if frame in last and abs(offset - last[frame]) < rate / 1000:
-                    self.frames -= 1
-                    continue
-                last[frame] = offset
-            unique.append((kind, row))
-        self.output = unique[::-1]
+    def drop_packet_copies(self) -> None:
+        self.output = [
+            (kind, row) for kind, row in self.output if not row.pop("_packet_copy", False)
+        ]
 
     def add(self, evidence: Evidence) -> None:
         self.state = "found"
@@ -933,6 +980,14 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
 
 
 def scan(work: Work, parent: dict | None) -> tuple[Results, Errors, float, str | None]:
+    if (
+        work.checkpoint
+        and not work.retain
+        and any(req.decoder == "listen-nxdn-data" for req in work.requests)
+    ):
+        # The control reader hands back private rows before summary reduction.
+        # An internal summary may count them in memory but must not journal them.
+        work = replace(work, checkpoint=False)
     try:
         return _attempt(work, parent)
     except _AcceleratorError:
@@ -1264,6 +1319,7 @@ def _scan(
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
         histories = {}
         sensor_history: dict[Request, events.SensorOverlap] = defaultdict(events.SensorOverlap)
+        packet_overlaps: dict[Request, PacketOverlap] = {}
         mains_onsets: dict[Request, list[int]] = {}
         frames_before = {}
         future = {}
@@ -1271,6 +1327,9 @@ def _scan(
         calls = set()
         faxes = set()
         for req in work.requests:
+            mode = req.decoder.removeprefix("packet-").removeprefix("listen-")
+            if req.decoder in EXTRA and mode in events.PACKET_OVERLAPS:
+                packet_overlaps[req] = PacketOverlap(meta.rate_hz, mode)
             ctx = reader_context(req.decoder)
             if ctx.packet_history is not None:
                 histories[req] = ctx.packet_history()
@@ -1564,6 +1623,8 @@ def _scan(
                     )
                 ):
                     sensor_history.pop(request, None)
+                    if overlap := packet_overlaps.get(request):
+                        overlap.previous.clear()
                     row.attempts.append((first, stop, None, "skipped"))
                     continue
                 if not row.visits:
@@ -1574,7 +1635,13 @@ def _scan(
                 try:
                     out = []
                     best = None
+                    counts = None
                     tracked_hit = False
+                    overlap = packet_overlaps.get(request)
+                    # Only packet_events drops decoded fields before overlap matching.
+                    identities: dict[int, tuple] | None = (
+                        {} if name in PACKETS and overlap is not None and not work.retain else None
+                    )
                     with job.reader(name):
                         if request in tracks:
                             row.sampled = False
@@ -1611,6 +1678,9 @@ def _scan(
                                     extra=long_extra
                                     if isinstance(packet_history, events.LongPacketJoin)
                                     else extra,
+                                    **(
+                                        {"identities": identities} if identities is not None else {}
+                                    ),
                                 )
                             )
                             # DMR warm-up cuts supply context, not independent checks.
@@ -1812,6 +1882,16 @@ def _scan(
                         if name == SENSOR
                         else out
                     )
+                    if overlap is not None:
+                        overlap.reconcile(
+                            first,
+                            stop,
+                            row,
+                            accepted,
+                            identities=identities,
+                            counted=counts is not None,
+                            retain=work.retain,
+                        )
                     if present and name in EXTRA and name not in signalling.MODULES:
                         row.state = "found"
                         row.protocol = (
@@ -1954,6 +2034,9 @@ def _scan(
         rows = {k: r for k, r in rows.items() if k[0] not in errors}
         errors = window_errors | errors
         if work.retain:
+            for (request, _), row in rows.items():
+                if request in packet_overlaps:
+                    row.drop_packet_copies()
             events.remove_covered(rows.values(), meta.rate_hz)
         if disk:
             source_digest = disk.hexdigest()
@@ -1962,8 +2045,6 @@ def _scan(
                 for cut in row.cuts:
                     cut["source_sha256"] = source_digest
             name = request.decoder
-            if name.removeprefix("packet-") in events.SHORT_PACKET_RATES:
-                row.distinct_packets(work.meta.rate_hz)
             if row.failures is None:
                 incomplete.add(name)
             if row.failures is not None:

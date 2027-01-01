@@ -136,10 +136,25 @@ def read_checks(channel: Channel, mode: str, *, partials=False):
 # A single strong neighbour can otherwise set the burst threshold for
 # several seconds. Keep the demodulator's rate independent of the bank.
 SHORT_PACKET_RATES = {"e9ca": 100_000, "fhss-23000": 100_000, "telemetry-crc8": 150_000}
+PACKET_OVERLAPS = frozenset(SHORT_PACKET_RATES) | {
+    "knx-rf",
+    "zigbee-subghz",
+    "lorawan",
+    "vdl2",
+    "nxdn-data",
+    "uat",
+    "qam-10000",
+    "fsk-24100",
+    "fsk-9600-crc8",
+    "manchester-15625-crc10",
+    "manchester-16000-crc8",
+}
 
 
 def short_packets(channel: Channel, mode: str, reader):
     from scipy.signal import resample_poly
+
+    from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
 
     target = SHORT_PACKET_RATES[mode]
     common = math.gcd(target, channel.rate_hz)
@@ -152,19 +167,21 @@ def short_packets(channel: Channel, mode: str, reader):
         yield from reader(iq, target, mode)
         return
     margin = target // 5
-    # Try both windows near a boundary. A burst can be too weak to see
-    # beside an earlier neighbour. Suppress only repeated checks of the
-    # same bytes at the same onset, keeping later repeats.
-    seen = {}
+    # Try both windows near a boundary. Keep only the previous overlap in
+    # memory and compare checked packets from different windows, not repeats.
+    tolerance = packet_tolerance(target, mode)
+    previous = PacketOnsets(tolerance)
     for start in range(0, len(iq), target):
+        edge = PacketOnsets(tolerance)
         for delay, check, fields in reader(iq[start : start + target + margin], target, mode):
-            onset = start / target + delay
-            frame = fields.get("frame_hex")
-            if frame and abs(seen.get(frame, -1) - onset) < 0.001:
-                continue
-            if frame:
-                seen[frame] = onset
-            yield onset, check, fields
+            at = start + round(delay * target)
+            if check and (key := packet_identity(mode, fields)) is not None:
+                if at - start < margin + tolerance and previous.near(key, at):
+                    continue
+                if at >= start + target - tolerance:
+                    edge.add(key, at)
+            yield start / target + delay, check, fields
+        previous = edge
 
 
 class PageJoin:
@@ -497,7 +514,14 @@ class MultiPartPacketJoin(LongPacketJoin):
 
 
 def packets(
-    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
+    meta: Meta,
+    channel: Channel,
+    decoder: str,
+    retain: bool,
+    *,
+    history=None,
+    extra=None,
+    identities: dict[int, tuple] | None = None,
 ) -> tuple[list[Event], tuple[int, int] | None]:
     if isinstance(history, (DmrJoin, LongPacketJoin)):
         return history.packets(meta, channel, decoder, retain, extra)
@@ -506,15 +530,26 @@ def packets(
         if decoder in _PACKET_SEAMS:
             raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
             return packet_events(meta, channel, decoder, retain, raw), None
-        return _packets(meta, channel, decoder, retain, history=history, extra=extra)
+        return _packets(
+            meta, channel, decoder, retain, history=history, extra=extra, identities=identities
+        )
 
-    if history is not None:
+    # Summary overlap keys never reach the private window journal. Re-read
+    # these short windows when resuming rather than serialising identities.
+    if history is not None or identities is not None:
         return run()
     return checkpoint.capture(channel, ("packet", decoder, retain), run, extra=extra)
 
 
 def _packets(
-    meta: Meta, channel: Channel, decoder: str, retain: bool, *, history=None, extra=None
+    meta: Meta,
+    channel: Channel,
+    decoder: str,
+    retain: bool,
+    *,
+    history=None,
+    extra=None,
+    identities: dict[int, tuple] | None = None,
 ) -> tuple[list[Event], tuple[int, int] | None]:
     from importlib import import_module
 
@@ -574,7 +609,7 @@ def _packets(
         )
     else:
         raw = listen_fields.narrow(channel.iq, channel.rate_hz, mode)
-    return packet_events(meta, channel, decoder, retain, raw), counts
+    return packet_events(meta, channel, decoder, retain, raw, identities=identities), counts
 
 
 def _sensor_fingerprint(fields: dict) -> str:
@@ -637,8 +672,9 @@ def _aprs_fix(decoded: dict) -> tuple[float, float] | None:
     return None
 
 
-def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
+def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> list[Event]:
     from airsweeper import listen_store
+    from airsweeper.listen_metadata import packet_identity
 
     packet_mode = decoder.removeprefix("packet-")
     if packet_mode == "pocsag-512-batch":
@@ -721,6 +757,8 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
+        if identities is not None and check and (key := packet_identity(mode, decoded)):
+            identities[id(item)] = key
         if mode in CLEAR_BROADCAST_RATES:
             # A wire check does not establish the detector's recording-level certainty.
             item["certainty"] = "measured"

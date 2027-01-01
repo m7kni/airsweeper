@@ -1,7 +1,12 @@
-"""Report DAB ensemble and service IDs from a text scan (ETSI EN 300 401)."""
+"""Report DAB ensemble, service IDs, label and time from welle-cli (ETSI EN 300 401).
 
+Public output format: AlbrechtL/welle.io src/welle-cli/welle-cli.cpp.
+"""
+
+import json
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,7 +16,7 @@ from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "welle-cli"
-VERSION = 1
+VERSION = 2
 RATE = 2_048_000
 
 
@@ -56,6 +61,41 @@ def status() -> str:
     return "available"
 
 
+def _label(raw, limit):
+    try:
+        text = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    return text if len(text) <= limit and text.isprintable() else None
+
+
+def _public_fields(output):
+    fields = {}
+    labels = {
+        label
+        for raw in re.findall(rb"(?m)^Ensemble label: (.+)$", output)
+        if (label := _label(raw, 64)) is not None
+    }
+    if len(labels) == 1:
+        fields["ensemble_label"] = labels.pop()
+    # The scan uses an empty programme name. DLS belongs to programme
+    # playback or dumping, not the scan's output contract.
+    for line in output.splitlines():
+        if not line.startswith(b'{"UTCTime":') or len(line) > 256:
+            continue
+        try:
+            row = json.loads(line)["UTCTime"]
+            keys = ("year", "month", "day", "hour", "minutes", "seconds")
+            if not isinstance(row, dict) or not all(type(row.get(key)) is int for key in keys):
+                continue
+            datetime(*(row[key] for key in keys))  # Reject impossible dates and oversized integers.
+        except ValueError, OverflowError:
+            continue
+        fields["dab_time"] = {key: row[key] for key in keys}
+        break
+    return fields
+
+
 def read(iq, rate, mode):
     """Measure one snapshot without selecting a programme or retaining content."""
     if mode != "dab-cli" or rate != RATE or not iq.size:
@@ -86,7 +126,11 @@ def read(iq, rate, mode):
     # These scan lines do not associate individual services with an ensemble.
     # Keep the count but do not publish an ambiguous association.
     identifiers = (
-        {"ensemble_id": next(iter(ensembles)), "service_ids": sorted(services)}
+        {
+            "ensemble_id": next(iter(ensembles)),
+            "service_ids": sorted(services),
+            **_public_fields(result.stdout),
+        }
         if len(ensembles) == 1
         else {}
     )

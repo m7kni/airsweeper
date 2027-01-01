@@ -1,7 +1,9 @@
-"""Private UAT reader, ICAO Annex 10 volume III ch. 12 and Doc 9861 Part I.
+"""Private UAT reader, ICAO Annex 10 volume III ch. 12, Doc 9861 Part I and RTCA DO-282B.
 
 Read ADS-B state vectors and mode status, and FIS-B uplink headers (RTCA
-DO-358). Do not interpret or retain product bodies or segmented text.
+DO-358). Keep Reed-Solomon-corrected bytes in ``frame_hex`` only for defined
+aircraft messages and complete, unsegmented FIS-B uplinks. Do not interpret
+product bodies.
 """
 
 from math import atan2, degrees, hypot
@@ -12,7 +14,7 @@ from numpy.typing import NDArray
 from airsweeper.detectors.aviation import UAT_BAUD, UAT_SPS, Uat, rs_correct
 
 NAME = "listen_uat"
-VERSION = 3
+VERSION = 4
 MODES = ("uat",)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "Reed-Solomon"
@@ -90,7 +92,8 @@ def _aircraft(frame: bytes) -> dict:
             data["icao"] = address
     if kind > 10:  # no assumed state vector layout for reserved messages
         return data
-    data["frame_hex"] = frame.hex()  # corrected ADS-B payload only, without FEC octets
+    if qualifier < 6:
+        data["frame_hex"] = frame.hex()  # corrected ADS-B payload, without FEC octets
     # The first 47 state vector bits are a 23-bit latitude and a 24-bit longitude.
     lat, lon = divmod(int.from_bytes(frame[4:10], "big") >> 1, 1 << 24)
     nic = frame[11] & 15
@@ -119,6 +122,7 @@ def _uplink(frame: bytes) -> dict:
     if not frame[6] & 0x20:  # application data invalid
         return data
     products = []
+    complete_fis_b = True
     offset = 8
     while offset + 2 <= len(frame):
         header = int.from_bytes(frame[offset : offset + 2], "big")
@@ -133,6 +137,7 @@ def _uplink(frame: bytes) -> dict:
             if size < 4:
                 return data
             segmented = bool(apdu[1] & 2)
+            complete_fis_b &= not segmented and not header & 0x70
             time_option = (apdu[1] & 1) * 2 + (apdu[2] >> 7)
             header_bits = (28, 34, 37, 43)[time_option] + 20 * segmented
             if size <= (header_bits + 7) // 8:
@@ -143,9 +148,14 @@ def _uplink(frame: bytes) -> dict:
                     "segmented": segmented,
                 }
             )
+        else:
+            complete_fis_b = False  # Other information frames are not identified here.
         offset += size
     if products:
         data.update(variant="fis-b", products=products)
+        # A valid RS word alone cannot certify ambiguous application bytes.
+        if complete_fis_b and not any(frame[offset:]):
+            data["frame_hex"] = frame.hex()
     return data
 
 

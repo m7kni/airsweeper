@@ -31,6 +31,7 @@ export const MENU = [
     ["live", "Live radio", "live"],
     ["workbench", "Workbench", "wave"],
     ["sweep", "Sweep history", "clock"],
+    ["channels", "Channels", "wave"],
     ["trunked", "Trunked radio", "tree"],
     ["unknown", "Unknown signals", "q"],
     ["analysis", "Analysis", "chart"],

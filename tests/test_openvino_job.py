@@ -9,12 +9,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import psycopg
 import pytest
 
 from airsweeper import listen_conversations, listen_search, listen_store
 from airsweeper.listen import transcript_queue
 from airsweeper.synth.base import fm
-from airsweeper.viewer import migrate, refresh
+from airsweeper.viewer import migrate, refresh, speech_status
 from airsweeper.viewer.db import Database
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer.data import AUDIO, Recording, calls
@@ -53,7 +54,7 @@ def _reader(tmp_path: Path):
     program = tmp_path / "model"
     program.write_text(
         f"#!{sys.executable}\n"
-        + """
+        + r"""
 import json, os, select, sys
 from pathlib import Path
 marker=Path(sys.argv[-1]) / 'invocations'
@@ -78,6 +79,23 @@ while header:=sys.stdin.buffer.read(4):
         sys.exit(1)
     if marker.with_name('hang').exists():
         sys.stdin.buffer.read(1)
+    if marker.with_name('processes').exists():
+        with marker.with_name('processes').open('a') as stream:
+            print(os.getpid(),file=stream)
+        scripted = marker.with_name('reply')
+        if scripted.exists():
+            reply = scripted.read_bytes()
+            scripted.unlink()
+            if reply == b'late':
+                # Only deliver this reply if another request is sent to this child.
+                sys.stdin.buffer.read(1)
+                reply = b'{"text":"invented late words","segments":[]}\n'
+            if reply:
+                sys.stdout.buffer.write(reply)
+                sys.stdout.buffer.flush()
+            if not reply.endswith(b'\n'):
+                sys.exit(1)
+            continue
     text='example gate' if sys.argv[-2]=='atc-whisper' else 'example dock'
     print(json.dumps({'text':text,'gpu_mib':12,'segments':[
       {'text':text,'start':0,'end':0.1,'confidence':0.8}]}),flush=True)
@@ -118,7 +136,10 @@ def _run(command, *args):
         command + list(args), check=False, capture_output=True, timeout=50, text=True
     )
     assert result.returncode == 0, result.stderr
-    assert "example dock" not in result.stdout + result.stderr
+    assert not any(
+        text in result.stdout + result.stderr
+        for text in ("example dock", "invented late words", "discarded payload")
+    )
     return json.loads(result.stdout.splitlines()[-1])
 
 
@@ -475,6 +496,116 @@ def test_timeout_stops_reader_and_exhaustion_survives_restart(postgres, tmp_path
         ("failed", 3, "timeout", None)
     ]
     assert len((tmp_path / "invocations").read_text().splitlines()) == 3
+
+
+@pytest.mark.parametrize("backend,other", [("openvino", "nvidia"), ("nvidia", "openvino")])
+def test_text_rejection_keeps_worker_and_persists_for_group(postgres, tmp_path, backend, other):
+    pg, dsn = postgres
+    command = _command(postgres, tmp_path, "dmr", "nfm")
+    # Create an independent reception of the first transmission on another receiver.
+    copy = Recording("invented-copy", "EX-b", calls.SIX, calls.CHANNEL)
+    copy.add("calls", "dmr", 1.05, seconds=0.5, status="audio", file="3.mp3")
+    _audio(tmp_path / "3.mp3")
+    path = tmp_path / "copy.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, AUDIO, copy.rows, copy.source)
+    listen_search.sync(pg, path)
+    with pg.transaction():
+        migrate.apply(pg, "edit", {"0038_choices"})
+    model = "cohere-transcribe-2"
+    group, next_call = transcript_queue.pending(pg, model, 10)
+    assert len(group.missing) == 2 and len(next_call.missing) == 1
+
+    async def projection():
+        async with await psycopg.AsyncConnection.connect(dsn.read_text()) as conn:
+            return await speech_status.project(conn)
+
+    def states(group_state, totals):
+        assert _run(command, "--status") == totals
+        view = asyncio.run(projection())
+        assert view.state == "current"
+        assert {unit.key: unit.state for unit in view.units} == {
+            group.key: group_state,
+            next_call.key: "done",
+        }
+
+    processes = tmp_path / "processes"
+    processes.touch()
+    reply = tmp_path / "reply"
+    reply.write_bytes(b'{"failure":"rejected_text"}\n')
+    final = {"done": 1, "waiting": 0, "failed": 1}
+    assert _run(command, "--backend", backend) == final, "rejected text was queued again"
+    first, second = processes.read_text().splitlines()
+    assert first == second, "rejected text discarded the loaded model"
+    assert _run(command, "--backend", backend) == final
+    assert processes.read_text().splitlines() == [first, second]
+    assert pg.execute(
+        """SELECT event_key,source,attempts,failure,text,segments FROM radio.transcript
+        WHERE state='failed'"""
+    ).fetchall() == [(group.key, backend, 1, "rejected_text", None, [])]
+    states("failed", final)
+    with transcript_queue.claim(pg, group, 5) as claimed:
+        assert not claimed
+
+    # A different implementation version gets a turn, but neither rejection may erase the other.
+    reply.write_bytes(b'{"failure":"rejected_text"}\n')
+    assert _run(command, "--backend", other) == final
+    assert not reply.exists()
+    for provider in (backend, other):
+        assert _run(command, "--backend", provider) == final
+    assert len(processes.read_text().splitlines()) == 3
+
+    # Replacing the input or registering a later version both reopen the original group.
+    pg.execute("UPDATE radio.call SET mp3='replacement.mp3' WHERE event_id=%s", (group.event,))
+    waiting = {"done": 1, "waiting": 1, "failed": 0}
+    states("waiting", waiting)
+    [replacement] = transcript_queue.pending(pg, model, 10)
+    assert replacement.key == group.key and replacement.attempts == 0
+    pg.execute("UPDATE radio.call SET mp3=%s WHERE event_id=%s", (group.mp3, group.event))
+    states("failed", final)
+    transcript_queue.register(pg, "invented-next-version", backend=backend)
+    states("waiting", waiting)
+    [job] = transcript_queue.pending(pg, model, 10)
+    assert job.key == group.key and job.attempts == 0
+    with transcript_queue.claim(pg, job, 5) as claimed:
+        assert claimed
+        assert transcript_queue.save(
+            pg, job, "invented-next-version", "paper lantern", [], None, backend=backend
+        )
+    states("done", {"done": 2, "waiting": 0, "failed": 0})
+    [copy_event] = [event for event in group.missing if event != group.event]
+    [copy_key] = pg.execute(
+        "SELECT event_key FROM event WHERE kind='call' AND id=%s", (copy_event,)
+    ).fetchone()
+    assert pg.execute(
+        """SELECT event_key,settings->>'copy_of',attempts FROM radio.transcript
+        WHERE version='invented-next-version' ORDER BY 2 NULLS FIRST"""
+    ).fetchall() == [(group.key, None, 1), (copy_key, group.key, 1)]
+
+
+@pytest.mark.parametrize(
+    "reply,reuse",
+    [
+        (b'{"failure":"invalid_response"}\n', True),
+        (b'{"text":"discarded payload"\n', False),
+        (b'{"failure":"rejected_text"}', False),
+        (b"", False),
+        (b"late", False),
+    ],
+)
+def test_transient_replies_retry_with_correct_child(postgres, tmp_path, reply, reuse):
+    command = _command(postgres, tmp_path, "marine-fm", "nfm")
+    processes = tmp_path / "processes"
+    processes.touch()
+    (tmp_path / "reply").write_bytes(reply)
+    assert _run(command, "--timeout", "2") == {"done": 2, "waiting": 0, "failed": 0}
+    first, second, retry = processes.read_text().splitlines()
+    assert (first == second) is reuse
+    assert retry != first
+    pg, _ = postgres
+    assert pg.execute(
+        "SELECT text,attempts FROM radio.transcript ORDER BY attempts"
+    ).fetchall() == [("example dock", 1), ("example dock", 2)]
 
 
 def test_replica_watcher_delays_timeout(postgres, tmp_path):

@@ -35,7 +35,8 @@ def check(page: Page, viewer: Viewer) -> None:
     site = _tetra(page)
     neighbour = site.get_by_role("listitem").get_by_role("link")
     neighbour.click()
-    expect(page.get_by_role("link", name="Channels", exact=True)).to_have_attribute(
+    tabs = page.get_by_role("navigation", name="Trunked radio views")
+    expect(tabs.get_by_role("link", name="Channels", exact=True)).to_have_attribute(
         "aria-current", "page"
     )
     expect(page.get_by_text("No matching trunked activity", exact=True)).to_be_visible()

@@ -65,7 +65,7 @@ def test_embedded_acars(monkeypatch, tmp_path):
     assert (report[1]["latitude"], report[1]["longitude"]) == (-0.5, -0.25)
     for kind, row in (broken, unterminated):
         assert kind == "messages" and row["decoded"]["type"] == "ACARS"
-        assert "text" not in row["decoded"]
+        assert not {"text", "frame_hex"} & row["decoded"].keys()
     kind, marked = partial
     assert kind == "messages" and marked["passed"] is False and marked.get("check") is None
     assert marked["partial_decode"]["reason"] == "check_failed"
@@ -107,8 +107,9 @@ def test_atn_header_without_payload():
         "segment_octets": 17,
         "lifetime_s": 8,
     }
-    assert "TEST" not in json.dumps(decoded)
-    assert all("atn" not in row["decoded"] for _, row in (short, fragment))
+    assert "TEST" not in json.dumps(decoded)  # No interpretation of the payload.
+    assert decoded["frame_hex"] == (x25 + clnp).hex()
+    assert all(not {"atn", "frame_hex"} & row["decoded"].keys() for _, row in (short, fragment))
 
 
 def _helper(folder, label, text, result):
@@ -140,6 +141,8 @@ def test_harvest_adsc_positions(tmp_path, monkeypatch, mode):
     # The host may not have the helper. The checked packet still exists.
     ((kind, row),), _ = _harvest(iq, mode)
     assert kind == "messages" and "application" not in row["decoded"]
+    if mode == "vdl2":
+        assert "frame_hex" not in row["decoded"]
     adsc = {
         "err": False,
         "tags": [
@@ -200,8 +203,9 @@ def test_application_rejection_keeps_link_check(tmp_path, monkeypatch, damage):
     ((kind, row),), _ = _harvest(vdlreader.burst(_embedded(text, label=label)), "vdl2")
     assert kind == "messages" and row["passed"] and row["decoded"]["label"] == label
     assert "application" not in row["decoded"] and "DISCARD" not in json.dumps(row)
+    assert "frame_hex" not in row["decoded"]
     if damage == "protected-ohma":
-        assert "text" not in row["decoded"] and "frame_hex" not in row["decoded"]
+        assert "text" not in row["decoded"]
 
 
 @pytest.mark.parametrize("mode", ["acars", "vdl2"])
@@ -239,13 +243,13 @@ def test_application_fallback_keeps_envelope(
         assert fields["application"] == app and fields[app] == decoded
         assert not {"text", "frame_hex", "layout"} & fields.keys()
     else:
-        assert fields.get("text") == text, "checked envelope text lost on application miss"
         assert not {"application", app} & fields.keys()
         if mode == "acars":
+            assert fields.get("text") == text, "checked envelope text lost on application miss"
             assert fields["frame_hex"] == frame[12:-1].hex()
             assert fields["layout"] == "ARINC 618 mode through BCS, including parity"
         else:
-            assert not {"frame_hex", "layout"} & fields.keys()
+            assert not {"text", "frame_hex", "layout"} & fields.keys()
     ((_, private),), _ = _harvest(iq, mode, retain=False)
     assert private["passed"] and private["decoded"] == {}
 
@@ -294,13 +298,14 @@ def test_miam_nested_helper_body(tmp_path, monkeypatch, mode, variant, app_metad
     assert kind == "messages" and row["passed"]
     if damaged:
         assert "miam" not in fields and "application" not in fields, "failed MIAM report retained"
-        # A failed application leaves only the original checked link report.
-        assert fields["text"] == text
+        # A failed application leaves the checked link report. VDL2 does
+        # not retain the source text or raw bytes of a known opaque envelope.
         assert all(value not in json.dumps(fields) for value in body.values())
         if mode == "acars":
+            assert fields["text"] == text
             assert fields["frame_hex"] == _embedded(text, label="MA")[12:-1].hex()
         else:
-            assert "frame_hex" not in fields
+            assert not {"text", "frame_hex"} & fields.keys()
     else:
         assert not {"text", "frame_hex"} & fields.keys()
         core = fields["miam"]["single_transfer"]["miam_core"]

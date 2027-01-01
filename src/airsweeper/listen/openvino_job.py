@@ -22,7 +22,7 @@ import psycopg
 from airsweeper import config, diagnostics, listen_automatic, listen_transcribe, telemetry
 from airsweeper.listen import decoder
 from airsweeper.listen import transcript_queue as queue
-from airsweeper.listen.speech_backend import Retries, SpeechBackend
+from airsweeper.listen.speech_backend import TEXT_REJECTED, Retries, SpeechBackend
 from airsweeper.listen.speech_windows import joined, plan, validate_vad
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import db, files, settings
@@ -33,6 +33,14 @@ VERSIONS = {"openvino": "openvino-int8-1", "nvidia": "cohere-bf16-1"}
 
 class WorkerError(RuntimeError):
     """Only fixed diagnostics safe to show without exposing model or database output."""
+
+
+class RejectedText(Exception):
+    """A complete reply carried a deterministic text rejection."""
+
+
+class InvalidReading(Exception):
+    """The worker reported a retryable failure and is still in sync."""
 
 
 def _root(value):
@@ -117,7 +125,7 @@ async def _worker(args, model):
         try:
             async with asyncio.timeout(300):
                 line = await child.stdout.readline() if child.stdout else b""
-                ready = json.loads(line) if line else None
+                ready = json.loads(line) if line.endswith(b"\n") else None
                 if ready == {"failure": "memory"}:
                     raise WorkerError("Not enough NVIDIA card memory")
                 if ready == {"failure": "card"}:
@@ -144,8 +152,17 @@ async def _read(child, store, job, args):
     bounds = await asyncio.to_thread(plan, samples, args.ten_vad)
     readings = [await _piece(child, samples[a:b]) for a, b in bounds]
     text, segments = joined(bounds, readings, words=args.word_timestamps and job.model in MODELS)
-    listen_automatic._result(text, segments, "en")
+    _validate_reading(text, segments)
     return text or None, segments, len(samples) / 16000
+
+
+def _validate_reading(text, segments, seconds=None):
+    # Validate the reply's structure before treating any supplied text as a rejection.
+    listen_automatic._result(None, segments, "en")
+    if seconds is not None and any(part["end"] > seconds + 0.01 for part in segments):
+        raise ValueError
+    if listen_transcribe._hallucination(text):
+        raise RejectedText
 
 
 async def _piece(child, samples):
@@ -154,22 +171,30 @@ async def _piece(child, samples):
     child.stdin.write(struct.pack("<I", len(payload)))
     child.stdin.write(payload)
     await child.stdin.drain()
-    answer = json.loads(await child.stdout.readline())
+    line = await child.stdout.readline()
+    if not line.endswith(b"\n"):
+        raise ValueError  # EOF may have left part of a reply, even valid JSON.
+    answer = json.loads(line)
     if not isinstance(answer, dict):
         raise TypeError
-    if answer.get("failure") == "memory":
-        raise WorkerError("Not enough NVIDIA card memory")
-    if answer.get("failure") == "device":
-        raise WorkerError("NVIDIA inference stopped. Check the card and runtime")
-    if answer.get("failure"):
+    if "failure" in answer:
+        if answer == {"failure": "memory"}:
+            raise WorkerError("Not enough NVIDIA card memory")
+        if answer == {"failure": "device"}:
+            raise WorkerError("NVIDIA inference stopped. Check the card and runtime")
+        if answer == {"failure": TEXT_REJECTED}:
+            raise RejectedText
+        if answer == {"failure": "invalid_response"}:
+            raise InvalidReading
         raise ValueError
-    if answer.get("gpu_mib") is not None:
-        telemetry.update(gpu_memory=int(answer["gpu_mib"] * 1048576))
     text, segments = answer["text"], answer["segments"]
     if not isinstance(text, str) or not isinstance(segments, list):
         raise TypeError
-    # Reuse the local automatic reader's bounds and confidence checks before writing.
-    listen_automatic._result(text, segments, "en")
+    if (memory := answer.get("gpu_mib")) is not None:
+        if type(memory) not in (int, float) or not memory >= 0:
+            raise ValueError
+        telemetry.update(gpu_memory=int(memory * 1048576))
+    _validate_reading(text, segments, len(samples) / 16000)
     return text, segments
 
 
@@ -220,9 +245,9 @@ async def _read_batch(pg, args, store, model, jobs):
                 with lease as owned:
                     if not owned:
                         continue
-                    result = await _attempt(child, store, job, args)
+                    result, restart = await _attempt(child, store, job, args)
                     yield job, result
-                    if result[2] in ("timeout", "invalid_response"):
+                    if restart:
                         break
 
 
@@ -231,13 +256,19 @@ async def _attempt(child, store, job, args):
     trace = telemetry.start(kind="worker")
     trace.phase("decode")
     failure = None
+    restart = False
     text, segments = None, []
     try:
         async with asyncio.timeout(args.timeout):
             text, segments, seconds = await _read(child, store, job, args)
         telemetry.update(speed=seconds / max(time.monotonic() - started, 0.001))
+    except RejectedText:
+        failure = TEXT_REJECTED
+    except InvalidReading:
+        # Older replies do not say whether the model's output was deterministic.
+        failure = "invalid_response"
     except TimeoutError, subprocess.TimeoutExpired:
-        failure = "timeout"
+        failure, restart = "timeout", True
     except Problem as error:
         if error.status >= 500:
             raise
@@ -245,10 +276,10 @@ async def _attempt(child, store, job, args):
     except subprocess.CalledProcessError, listen_transcribe.EmptyAudio:
         failure = "invalid_audio"
     except ValueError, KeyError, TypeError, OverflowError, ConnectionError:
-        failure = "invalid_response"
+        failure, restart = "invalid_response", True
     finally:
         trace.finish(error=RuntimeError() if failure else None)
-    return text, segments, failure
+    return (text, segments, failure), restart
 
 
 def _key(job):
@@ -292,6 +323,7 @@ async def _batch(pg, backend: SpeechBackend[queue.Job, _Responses], jobs, report
                     "missing_audio",
                     "invalid_audio",
                     "invalid_response",
+                    TEXT_REJECTED,
                     "timeout",
                 ):
                     report[failure] += 1
@@ -335,7 +367,11 @@ async def _run(pg, store, args, progress):
             # Look past every delayed job so a full batch of failures cannot starve new calls.
             limit = args.check or backend.batch_size
             jobs = queue.pending(
-                pg, backend.model, limit + len(retries.deadlines), check=bool(args.check)
+                pg,
+                backend.model,
+                limit + len(retries.deadlines),
+                check=bool(args.check),
+                version=VERSIONS[args.backend],
             )
             batches.append(
                 [j for j in jobs if j.reuse or not j.attempts or _key(j) not in retries.deadlines][

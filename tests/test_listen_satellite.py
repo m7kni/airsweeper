@@ -193,7 +193,10 @@ def test_broadcast_filter_and_errors(tmp_path, monkeypatch):
         if args[0] == "iridium-extractor":
             assert "--offline" in args
             return b"test"
-        assert data == b"test" and args[args.index("--filter") + 1] == "IridiumBCMessage"
+        kind = args[args.index("--filter") + 1]
+        assert data == b"test" and kind in ("IridiumBCMessage", "IridiumRAMessage")
+        if kind == "IridiumRAMessage":
+            return b""
         return json.dumps(
             {
                 "type": "IridiumBCMessage",
@@ -293,3 +296,100 @@ def test_usp_checked_inner_frame(tmp_path, monkeypatch, narrow):
     ):
         check, result = listen_space.telemetry(payload, profile)
         assert not check and "frame_hex" not in result
+
+
+def test_iridium_ira_broadcast_fields(tmp_path, monkeypatch):
+    import json
+
+    from airsweeper import listen_space
+
+    def external(args, work, data=None):
+        if args[0] == "iridium-extractor":
+            return b"RAW: test"
+        kind = args[args.index("--filter") + 1]
+        if kind == "IridiumBCMessage":
+            return json.dumps(
+                {"type": "IridiumBCMessage", "sv_id": 7, "beam_id": 12, "slot": 1, "timestamp": 120}
+            ).encode()
+        assert kind == "IridiumRAMessage"
+        return b"\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "IridiumRAMessage",
+                        "ra_sat": 19,
+                        "ra_cell": 25,
+                        "ra_int": 11,
+                        "ra_ts": 0,
+                        "ra_bc_sb": 9,
+                        "ra_lat": 51.5,
+                        "ra_lon": -0.25,
+                        "ra_alt": 7158.137,
+                        "timestamp": 150,
+                        "paging": [{"tmsi": 12345}],
+                    }
+                ).encode(),
+                # Bad coordinates or clock and explicit protection must never reach storage.
+                *(
+                    json.dumps(
+                        {
+                            "type": "IridiumRAMessage",
+                            "ra_sat": 19,
+                            "ra_cell": 25,
+                            "ra_int": 11,
+                            "ra_ts": 0,
+                            "ra_bc_sb": 9,
+                            "ra_lat": 0.0,
+                            "ra_lon": 0.0,
+                            "timestamp": 160,
+                            **bad,
+                        }
+                    ).encode()
+                    for bad in (
+                        {"ra_lat": 120.0},
+                        {"ra_lat": 10**400},
+                        {"ra_lon": float("nan")},
+                        {"timestamp": 10**400},
+                        {"timestamp": float("inf")},
+                        {"protected": True},
+                    )
+                ),
+            ]
+        )
+
+    monkeypatch.setattr(listen_space, "_run", external)
+    batch = receive(tmp_path, np.zeros(200000), "iridium", 1000000, 1624500000)
+    rows = batch.messages
+    assert len(rows) == 1 and rows[0]["decoded"]["variant"] == "IBC"
+    [ira] = batch.observations
+    assert ira["check"] is None
+    assert ira["decoded"] == {
+        "type": "iridium",
+        "variant": "IRA",
+        "sv_id": 19,
+        "beam_id": 25,
+        "ra_int": 11,
+        "ra_ts": 0,
+        "ra_bc_sb": 9,
+        "latitude": 51.5,
+        "longitude": -0.25,
+        "geocentric_radius_km": 7158.137,
+        "certainty": "measured",
+        "wire_check": "IRA BCH and parity",
+    }
+
+
+def test_ccsds_profile_alone_does_not_verify_payload():
+    from airsweeper.listen_space import telemetry
+
+    raw = bytes.fromhex("000102030405060708090a0b")
+    # A SatYAML profile is not an independent check on a KISS payload.
+    for payload, profile in (
+        (raw, [["CCSDS Reed-Solomon", 9600]]),
+        (raw, [["CCSDS Concatenated", 9600]]),
+        (raw, [["CCSDS Uncoded", 9600]]),
+        (raw, [["CCSDS Reed-Solomon", 9600], ["CCSDS Uncoded", 9600]]),
+        (b"\x00\x01\x02", [["CCSDS Reed-Solomon", 9600]]),
+    ):
+        check, packet = telemetry(payload, profile)
+        assert check is None and "frame_hex" not in packet

@@ -6,6 +6,7 @@ from scipy.signal import resample_poly
 
 from airsweeper import listen_devices, listen_uat
 from airsweeper.synth.uat import RATE, aircraft, ground
+from tests.uat_frames import FIS_B_FRAME, ground_frame
 
 
 def test_uat_counts_repeats_and_alternatives():
@@ -37,23 +38,51 @@ def test_uat_counts_quiet_or_incomplete(iq):
     assert listen_uat.read_counted(iq, RATE, "uat") == ([], (0, 0))
 
 
-def test_uat_counts_without_retaining_bodies():
-    iq = np.concatenate([ground(errors=4), ground(valid=False), aircraft(kind=31, qualifier=7)])
+def test_uat_counts_with_only_clear_replay_bytes():
+    segmented = bytes.fromhex("0000000000002700 0380 06760000000000").ljust(432, b"\0")
+    iq = np.concatenate(
+        [
+            ground_frame(FIS_B_FRAME, errors=4),
+            ground(),  # An unknown information frame shares this checked uplink.
+            ground(valid=False),
+            ground(overrun=True),
+            aircraft(kind=31, qualifier=7),
+            aircraft(qualifier=7, fix=False),
+            ground_frame(segmented),
+            ground_frame(FIS_B_FRAME[:-1] + b"\x01"),  # Non-zero data after the end marker.
+        ]
+    )
     rows, counts = listen_uat.read_counted(iq, RATE, "uat")
-    assert counts == (3, 0)
+    assert counts == (8, 0)
+    assert all("frame_hex" not in data for _, _, data in rows[1:]), (
+        "ambiguous UAT payload bytes must be withheld"
+    )
+    fis_b = {
+        "type": "uat",
+        "variant": "fis-b",
+        "slot_id": 7,
+        "products": [{"product_id": 413, "segmented": False}],
+    }
+    ground_header = {"type": "uat", "variant": "ground", "slot_id": 7}
     assert [(check, data) for _, check, data in rows] == [
-        (
-            "Reed-Solomon",
-            {
-                "type": "uat",
-                "variant": "fis-b",
-                "slot_id": 7,
-                "products": [{"product_id": 413, "segmented": False}],
-            },
-        ),
-        ("Reed-Solomon", {"type": "uat", "variant": "ground", "slot_id": 7}),
+        ("Reed-Solomon", {**fis_b, "frame_hex": FIS_B_FRAME.hex()}),
+        ("Reed-Solomon", fis_b),
+        ("Reed-Solomon", ground_header),
+        ("Reed-Solomon", ground_header),
         (
             "Reed-Solomon",
             {"type": "uat", "variant": "ads-b", "payload_type": 31, "address_qualifier": 7},
         ),
+        (
+            "Reed-Solomon",
+            {
+                "type": "uat",
+                "variant": "ads-b",
+                "payload_type": 0,
+                "address_qualifier": 7,
+                "nic": 0,
+            },
+        ),
+        ("Reed-Solomon", {**fis_b, "products": [{"product_id": 413, "segmented": True}]}),
+        ("Reed-Solomon", fis_b),
     ]

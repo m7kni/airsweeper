@@ -1,5 +1,6 @@
-"""Clear TETRA downlink signalling, ETSI EN 300 392-2 V3.8.1 tables 9.9, 14.13 to 14.18,
-18.17, 21.55 and 21.76. Short location reports follow ETSI TS 100 392-18-1 table 6.1.
+"""Clear TETRA downlink signalling, ETSI EN 300 392-2 V3.8.1 clauses 14.7.1, 16.9.2,
+tables 9.9, 14.13 to 14.18, 16.11, 18.17, 21.55 and 21.76 (cross-checked against
+MidnightBlueLabs/tetra-bluestation). Short location reports follow ETSI TS 100 392-18-1 table 6.1.
 """
 
 from collections.abc import Iterator
@@ -15,7 +16,7 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen_dmr_data import lip_motion
 
-VERSION = 10
+VERSION = 11
 
 _ALL_STATIONS = (1 << 24) - 1
 
@@ -351,8 +352,20 @@ def _call(take, info, kind):
 
 
 # EN 300 392-2 tables 14.11, 14.12, 14.16 and 14.66. These can signal to a
-# group (14.5.2). Do not add the point-to-point alert/connect/disconnect procedures.
+# group (14.5.2) as all-stations summaries. Clear, addressed MAC-RESOURCE
+# PDUs can retain the supported call-control fields.
 _PUBLIC_CALLS = {5: "d-info", 6: "d-release", 9: "d-tx-ceased"}
+
+_LOC_ACCEPT_TYPES = (
+    "roaming",
+    "temporary",
+    "periodic",
+    "itsi-attach",
+    "service-restoration-roaming",
+    "migrating",
+    "demand",
+    "disabled",
+)
 
 
 def _public_resource(info):
@@ -381,6 +394,288 @@ def _public_call(take, info, kind):
         return False
     info.update(type=_PUBLIC_CALLS[kind], _summary_only=True)
     return True
+
+
+def _group_identity_downlink(take, count_bits: int, info: dict) -> bool:
+    """Parse EN 300 392-2 clause 16.10.22 Group Identity Downlink list."""
+    groups = []
+    consumed = 0
+    if count_bits < 6:
+        return False
+    count = take(6)
+    consumed += 6
+    for _ in range(count):
+        if consumed + 1 > count_bits:
+            return False
+        detach = take(1)
+        consumed += 1
+        entry: dict = {"action": "detach" if detach else "attach"}
+        if detach:
+            if consumed + 2 > count_bits:
+                return False
+            entry["detachment_downlink"] = take(2)
+            consumed += 2
+        else:
+            if consumed + 5 > count_bits:
+                return False
+            entry["lifetime"] = take(2)
+            entry["class_of_usage"] = take(3)
+            consumed += 5
+        if consumed + 2 > count_bits:
+            return False
+        addr_type = take(2)
+        consumed += 2
+        if addr_type in (0, 1, 3):
+            if consumed + 24 > count_bits:
+                return False
+            gssi = take(24)
+            consumed += 24
+            entry["gssi"] = gssi
+            party = {"scheme": "tetra-group", "role": "group", "value": str(gssi)}
+            if party not in info["parties"]:
+                info["parties"].append(party)
+        if addr_type in (1, 3):
+            if consumed + 24 > count_bits:
+                return False
+            ext = take(24)
+            consumed += 24
+            entry["mcc"] = ext >> 14
+            entry["mnc"] = ext & 16383
+        if addr_type in (2, 3):
+            if consumed + 24 > count_bits:
+                return False
+            entry["vgssi"] = take(24)
+            consumed += 24
+        groups.append(entry)
+    if not count or consumed != count_bits:
+        return False
+    info["groups"] = groups
+    return True
+
+
+def _mm_groups(take, info: dict, *, location_accept: bool = False) -> bool:
+    """Accept only the group element allowed here by Annex E and tables 16.1/2/11."""
+    if not take(1):
+        return True
+    # An allowlist excludes security elements and unsupported optional formats.
+    if take(4) != (5 if location_accept else 7):
+        return False
+    length = take(11)
+    if location_accept:
+        # Table E.11: Type 3 Group Identity Location Accept wraps Type 4.
+        used = 0
+
+        def bounded(width):
+            nonlocal used
+            used += width
+            if used > length:
+                raise ValueError
+            return take(width)
+
+        info["group_identity_accept_reject"] = bounded(1)
+        bounded(1)  # reserved
+        if (bounded(1) and not _mm_groups(bounded, info)) or used != length:
+            return False
+    elif not _group_identity_downlink(take, length, info):
+        return False
+    return not take(1)  # No additional Type 3/4 elements are supported here.
+
+
+def _mm_address_option(take, info: dict) -> bool:
+    if not info["optional_elements"]:
+        return True
+    if take(1):
+        ext = take(24)
+        info.update(address_extension=ext, mcc=ext >> 14, mnc=ext & 16383)
+    return not take(1)  # No Type 3/4 elements.
+
+
+def _mm(take, info: dict) -> bool:
+    """Clear Mobility Management PDUs, EN 300 392-2 clause 16.9.2."""
+    kind = take(4)
+    info["mm_pdu"] = kind
+    # Only the listed location and group procedures are supported.
+    if kind == 5:  # D-LOCATION UPDATE ACCEPT (table 16.11)
+        accept = take(3)
+        info.update(
+            type="d-location-update-accept",
+            location_update_accept_type=accept,
+            accept_type=_LOC_ACCEPT_TYPES[accept],
+        )
+        o_bit = bool(take(1))
+        info["optional_elements"] = o_bit
+        if o_bit:
+            if take(1):
+                ssi = take(24)
+                info["ssi"] = ssi
+                party = {"scheme": "tetra-ssi", "role": "receiver", "value": str(ssi)}
+                if party not in info["parties"]:
+                    info["parties"].append(party)
+            if take(1):
+                ext = take(24)
+                info.update(address_extension=ext, mcc=ext >> 14, mnc=ext & 16383)
+            if take(1):
+                info["subscriber_class"] = take(16)
+            if take(1):
+                info["energy_saving_information"] = take(14)
+            if take(1):
+                info["scch_information"] = take(6)
+            return _mm_groups(take, info, location_accept=True)
+        return True
+    if kind == 6:  # D-LOCATION UPDATE COMMAND (table 16.12)
+        group_report = bool(take(1))
+        if take(1):  # cipher_control == 1 -> ciphering on, reject.
+            return False
+        info.update(
+            type="d-location-update-command",
+            group_identity_report=group_report,
+            optional_elements=bool(take(1)),
+        )
+        return _mm_address_option(take, info)
+    if kind == 7:  # D-LOCATION UPDATE REJECT (table 16.13)
+        upd_type = take(3)
+        cause = take(5)
+        if take(1):  # cipher_control == 1 -> ciphering on, reject.
+            return False
+        info.update(
+            type="d-location-update-reject",
+            location_update_type=upd_type,
+            reject_cause=cause,
+            optional_elements=bool(take(1)),
+        )
+        return _mm_address_option(take, info)
+    if kind == 9:  # D-LOCATION UPDATE PROCEEDING (table 16.14)
+        ssi = take(24)
+        ext = take(24)
+        info.update(
+            type="d-location-update-proceeding",
+            ssi=ssi,
+            address_extension=ext,
+            mcc=ext >> 14,
+            mnc=ext & 16383,
+            optional_elements=bool(take(1)),
+        )
+        party = {"scheme": "tetra-ssi", "role": "receiver", "value": str(ssi)}
+        if party not in info["parties"]:
+            info["parties"].append(party)
+        return not info["optional_elements"] or not take(1)
+    if kind == 10:  # D-ATTACH/DETACH GROUP IDENTITY (table 16.1)
+        info.update(
+            type="d-attach-detach-group-identity",
+            group_identity_report=bool(take(1)),
+            group_identity_ack_request=bool(take(1)),
+            attach_detach_mode=bool(take(1)),
+        )
+        o_bit = bool(take(1))
+        info["optional_elements"] = o_bit
+        return not o_bit or _mm_groups(take, info)
+    if kind == 11:  # D-ATTACH/DETACH GROUP IDENTITY ACKNOWLEDGEMENT (table 16.2)
+        info.update(
+            type="d-attach-detach-group-identity-ack",
+            group_identity_accept_reject=take(1),
+            reserved=bool(take(1)),
+        )
+        o_bit = bool(take(1))
+        info["optional_elements"] = o_bit
+        return not o_bit or _mm_groups(take, info)
+    return False
+
+
+def _cmce_options(take, info: dict, *specific: tuple[str, int]) -> bool:
+    info["optional_elements"] = bool(take(1))
+    if not info["optional_elements"]:
+        return True
+    for name, width in (*specific, ("notification_indicator", 6)):
+        if not take(1):
+            continue
+        if not width:  # Unsupported Type 2 element (or conditional layout).
+            return False
+        value = take(width)
+        if name == "basic_service" and value & 16:  # EN 300 392-2 table 14.35
+            return False
+        info[name] = value
+    return not take(1)  # No Type 3/4 elements.
+
+
+def _cmce_call_control(take, info: dict, kind: int) -> bool:
+    """Clear CMCE point-to-point and call-control PDUs, EN 300 392-2 clause 14.7.1."""
+    info["call_id"] = take(14)
+    if kind == 0:  # D-ALERT (table 14.4)
+        info.update(
+            type="d-alert",
+            call_timeout_setup=take(3),
+            reserved=bool(take(1)),
+            duplex=take(1),
+            call_queued=bool(take(1)),
+        )
+        return info["reserved"] and _cmce_options(take, info, ("basic_service", 8))
+    if kind == 1:  # D-CALL-PROCEEDING (table 14.5)
+        info.update(
+            type="d-call-proceeding",
+            call_timeout_setup=take(3),
+            hook=take(1),
+            duplex=take(1),
+        )
+        return _cmce_options(take, info, ("basic_service", 8), ("call_status", 3))
+    if kind == 2:  # D-CONNECT (table 14.7)
+        info.update(
+            type="d-connect",
+            call_timeout=take(4),
+            hook=take(1),
+            duplex=take(1),
+            transmission_grant=take(2),
+            request_permission=take(1),
+            call_ownership=bool(take(1)),
+        )
+        return _cmce_options(
+            take, info, ("priority", 4), ("basic_service", 8), ("temporary_address", 0)
+        )
+    if kind == 3:  # D-CONNECT-ACK (table 14.8)
+        info.update(
+            type="d-connect-ack",
+            call_timeout=take(4),
+            transmission_grant=take(2),
+            request_permission=take(1),
+        )
+        return _cmce_options(take, info)
+    if kind == 4:  # D-DISCONNECT (table 14.9)
+        info.update(type="d-disconnect", disconnect_cause=take(5))
+        return _cmce_options(take, info)
+    if kind == 5:  # D-INFO (table 14.11, addressed)
+        info.update(
+            type="d-info",
+            reset_call_timeout=bool(take(1)),
+            poll_request=bool(take(1)),
+            optional_elements=bool(take(1)),
+        )
+        return not info["optional_elements"]  # Poll and modify options are not covered.
+    if kind == 6:  # D-RELEASE (table 14.12, addressed)
+        info.update(type="d-release", disconnect_cause=take(5))
+        return _cmce_options(take, info)
+    if kind == 9:  # D-TX-CEASED (table 14.16, addressed)
+        info.update(type="d-tx-ceased", request_permission=take(1))
+        return _cmce_options(take, info)
+    if kind == 10:  # D-TX-CONTINUE (table 14.17)
+        info.update(
+            type="d-tx-continue",
+            do_continue=bool(take(1)),
+            request_permission=take(1),
+        )
+        return _cmce_options(take, info)
+    if kind == 12:  # D-TX-WAIT (table 14.20)
+        info.update(type="d-tx-wait", request_permission=take(1))
+        return _cmce_options(take, info)
+    if kind == 13:  # D-TX-INTERRUPT (table 14.19)
+        info.update(
+            type="d-tx-interrupt",
+            transmission_grant=take(2),
+            request_permission=take(1),
+        )
+        if take(1) or take(1):  # encryption_control or reserved bit
+            return False
+        info["optional_elements"] = bool(take(1))
+        return not info["optional_elements"]  # Transmitting party options are not covered.
+    return False
 
 
 # Table 29.39 and the GSM default extension alphabet (ETSI TS 100 900).
@@ -489,8 +784,11 @@ def _cmce(take, info):
     info["cmce_pdu"] = kind
     if kind in (7, 11):
         return _call(take, info, kind)
-    if kind in _PUBLIC_CALLS:
+    if kind in _PUBLIC_CALLS and _public_resource(info):
         return _public_call(take, info, kind)
+    if "destination" in info and kind in (0, 1, 2, 3, 4, 5, 6, 9, 10, 12, 13):
+        info.update(_exact_pdu=True, certainty="measured")
+        return _cmce_call_control(take, info, kind)
     if kind not in (8, 15):
         return False
     party = take(2)
@@ -609,6 +907,9 @@ def _network(take, info):
     if take(4) != 2:  # BL-UDATA
         return False
     discriminator = take(3)
+    if discriminator == 1 and "destination" in info:
+        info.update(_exact_pdu=True, certainty="measured")
+        return _mm(take, info)
     if discriminator == 2:
         return _cmce(take, info)
     if discriminator != 5 or "broadcast_address" not in info:
@@ -781,15 +1082,17 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
     # Other PDUs in this block may be protected. Retain only the parsed PDU.
     if info.get("payload_skipped"):
         return info
-    if info.pop("_summary_only", False):
-        if not fragments:
-            # Clause 23.4.3: the parsed PDU must end at the length boundary or
-            # immediately before the one-bit fill marker and trailing zeroes.
-            if info["fill"]:
-                if at >= limit or not bits[at] or bits[at + 1 : limit].any():
-                    return None
-            elif at != limit:
+    summary_only = info.pop("_summary_only", False)
+    exact_pdu = info.pop("_exact_pdu", False)
+    if (summary_only or exact_pdu) and not fragments:
+        # Clause 23.4.3: the parsed PDU must end at the length boundary or
+        # immediately before the one-bit fill marker and trailing zeroes.
+        if info["fill"]:
+            if at >= limit or not bits[at] or bits[at + 1 : limit].any():
                 return None
+        elif at != limit:
+            return None
+    if summary_only:
         return info
     info.update(frame_bits=limit, frame_hex=np.packbits(bits[:limit]).tobytes().hex())
     return info

@@ -126,35 +126,19 @@ def _safetynet(rows, duration):
 
 
 def _broadcasts(parser, bursts, work, duration):
-    from airsweeper.listen_space import _parse
+    from airsweeper.listen_space import _iridium_fields, _iridium_rows, _parse
 
-    # iridium-toolkit bitsparser.py: keep only public timing and channel
-    # fields and IBC beam/spacecraft numbers. Never keep paging or coordinates.
-    for variant, kind, limits in (
-        ("IBC", "IridiumBCMessage", {"slot": 1}),
-        ("IRA", "IridiumRAMessage", {"ra_int": 127, "ra_ts": 1, "ra_bc_sb": 31}),
-    ):
+    for variant, kind in (("IBC", "IridiumBCMessage"), ("IRA", "IridiumRAMessage")):
         rows = _parse([parser, "-e", "-p", "--filter", kind, "-o", "json"], work, bursts)
-        for item in _headers(rows, "iridium-sniffer parser"):
+        for item in _iridium_rows(rows):
             if item["type"] != kind or (variant == "IBC" and "slot" not in item):
                 continue
             timestamp = item.get("timestamp")
-            if (
-                type(timestamp) not in (float, int)
-                or not 0 <= timestamp < (duration + 1) * 1000
-                or not all(
-                    type(item.get(k)) is int and 0 <= item[k] <= limit
-                    for k, limit in limits.items()
-                )
-            ):
+            if type(timestamp) not in (float, int) or not 0 <= timestamp < (duration + 1) * 1000:
                 raise ReaderError("invalid iridium-sniffer parser fields")
-            fields = {k: item[k] for k in limits}
-            if variant == "IBC":
-                # Match the identifiers already exposed by the offline IBC reader.
-                for name, limit in (("sv_id", 127), ("beam_id", 63)):
-                    value = item.get(name)
-                    if type(value) is int and 0 <= value <= limit:
-                        fields[name] = value
+            fields = _iridium_fields(item, variant)
+            if fields is None or (variant == "IBC" and "slot" not in fields):
+                continue
             # frame_output.c rounds the first burst down to whole seconds to
             # establish its clock. It does not give the offset of sample zero.
             yield (

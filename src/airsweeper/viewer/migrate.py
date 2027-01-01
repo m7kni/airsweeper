@@ -70,7 +70,8 @@ _ONLINE = {
         "0105_last-loaded": "39d7c8bbaa288d0fc49e2dc7ea7f5b84eea86e104ed36911dea4179e95a143c4"
     },
     "derived": {
-        "0108_unknown-shape": "2027b15e52219383da7b8f87d34dde295ca29f81dfdeb3a768fc96b12ef5d531"
+        "0108_unknown-shape": "2027b15e52219383da7b8f87d34dde295ca29f81dfdeb3a768fc96b12ef5d531",
+        "0109_refresh-directories": "2cf6f697b8349e9198589991c2b45174dc5687e1b723602e66328cca5efcb272",
     },
 }
 

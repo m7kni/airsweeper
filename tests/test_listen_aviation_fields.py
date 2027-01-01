@@ -10,6 +10,7 @@ from airsweeper.harvest.events import packet_events
 from airsweeper.synth import listen_modes as tx
 from airsweeper.synth import modes, uat
 from airsweeper.synth.base import bits_of
+from tests.uat_frames import ground_frame
 
 MODE_S_RATE = 4_000_000
 
@@ -339,25 +340,22 @@ def test_clear_aviation_uat_ground_aircraft_and_squawk():
     assert all("callsign" not in item and "squawk" not in item for item in (airborne, aux))
 
 
-@pytest.mark.parametrize("valid", [True, False])
-def test_clear_aviation_uat_uplink_does_not_keep_body(valid):
-    # An invented ground station fix and a separate application validity flag.
-    header = _word(48, (1, 23, 1 << 20), (24, 47, 3 << 21), (48, 48, valid))
+@pytest.mark.parametrize("has_fix", [True, False])
+def test_clear_aviation_uat_uplink_keeps_bytes_without_interpreting_body(has_fix):
+    # The station position flag does not change the application validity flag.
+    header = _word(48, (1, 23, 1 << 20), (24, 47, 3 << 21), (48, 48, has_fix))
     frame = bytearray(432)
     frame[:8] = header.to_bytes(6, "big") + bytes([0x27, 0])
     frame[8:16] = bytes([3, 0, 6, 0x74, 0, 0, 0xAB, 0xCD])
-    blocks = [bytes(frame[i : i + 72]) for i in range(0, 432, 72)]
-    corrected = [block + uat.rs_parity(block, 20) for block in blocks]
-    iq = uat._burst(
-        uat.UAT_GROUND, bytes(b for column in zip(*corrected, strict=True) for b in column)
-    )
+    iq = ground_frame(bytes(frame))
     ((_, _, fields, *_),) = listen_devices.packets(iq, uat.RATE, "uat")
     expected = {
         "type": "uat",
         "variant": "fis-b",
         "slot_id": 7,
         "products": [{"product_id": 413, "segmented": False}],
+        "frame_hex": frame.hex(),
     }
-    if valid:
+    if has_fix:
         expected.update(ground_station_latitude=22.5, ground_station_longitude=135)
     assert fields == expected

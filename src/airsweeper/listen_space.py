@@ -1,6 +1,7 @@
 """Offline open signalling. Keep external tools separate and discard their logs."""
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -276,30 +277,26 @@ def read(
             if simplex:
                 yield from listen_itl.frames(bursts, parser, work, _parse)
                 return
-            rows = _parse(
-                [parser, "-e", "-p", "--filter", "IridiumBCMessage", "-o", "json"], work, bursts
-            )
-            for line in rows.splitlines():
-                item = json.loads(line)
-                if item.get("type") == "IridiumBCMessage" and "sv_id" in item and "beam_id" in item:
-                    fields = {
-                        k: item[k]
-                        for k in (
-                            "sv_id",
-                            "beam_id",
-                            "slot",
-                            "iri_time",
-                            "sv_blocking",
-                            "acqu_subband",
-                            "acqu_channels",
-                        )
-                        if k in item
-                    }
-                    yield (
-                        float(item["timestamp"]) / 1000,
-                        "IBC BCH and parity",
-                        dict(fields, type=mode, variant="IBC"),
-                    )
+            for variant, kind in (("IBC", "IridiumBCMessage"), ("IRA", "IridiumRAMessage")):
+                rows = _parse([parser, "-e", "-p", "--filter", kind, "-o", "json"], work, bursts)
+                for item in _iridium_rows(rows):
+                    stamp = item.get("timestamp")
+                    if (
+                        item.get("type") != kind
+                        or type(stamp) not in (int, float)
+                        or not 0 <= stamp <= len(iq) / rate * 1000
+                    ):
+                        continue
+                    fields = _iridium_fields(item, variant)
+                    if fields is None or (
+                        variant == "IBC" and not {"sv_id", "beam_id"} <= fields.keys()
+                    ):
+                        continue
+                    check = f"{variant} BCH and parity"
+                    if variant == "IRA":
+                        fields.update(certainty="measured", wire_check=check)
+                        check = None
+                    yield stamp / 1000, check, dict(fields, type=mode, variant=variant)
             return
         if mode == "sat-telemetry":
             number = str(norad) if norad is not None else os.environ.get("SATELLITE_NORAD", "")
@@ -394,6 +391,72 @@ def read(
             raise ValueError("unknown satellite mode")
         for item in signalling(_one(work, ".frm").read_bytes(), mode):
             yield 0.0, "Fletcher-16", dict(item, timing="window", time_window_s=len(iq) / rate)
+
+
+def _iridium_rows(rows):
+    for line in rows.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError, RecursionError:
+            raise ReaderError("invalid iridium parser output") from None
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            raise ReaderError("invalid iridium parser header")
+        if not any(item.get(key) for key in ("error", "encrypted", "protected")):
+            yield item
+
+
+def _iridium_fields(item: dict, variant: str) -> dict | None:
+    """Read the public broadcast fields named by iridium-toolkit bitsparser.py."""
+    if variant == "IBC":
+        return {
+            name: item[name]
+            for name, upper in (
+                ("sv_id", 127),
+                ("beam_id", 63),
+                ("slot", 1),
+                ("iri_time", 2**32 - 1),
+                ("sv_blocking", 1),
+                ("acqu_subband", 31),
+                ("acqu_channels", 7),
+            )
+            if type(item.get(name)) is int and 0 <= item[name] <= upper
+        }
+    fields = {}
+    for name, target, low, high in (
+        ("ra_sat", "sv_id", 0, 127),
+        ("ra_cell", "beam_id", 0, 63),
+        ("ra_int", "ra_int", 0, 127),
+        ("ra_ts", "ra_ts", 0, 1),
+        ("ra_bc_sb", "ra_bc_sb", 0, 31),
+        ("ra_pos_x", "ra_pos_x", -2048, 2047),
+        ("ra_pos_y", "ra_pos_y", -2048, 2047),
+        ("ra_pos_z", "ra_pos_z", -2048, 2047),
+    ):
+        value = item.get(name, item.get(target))
+        if type(value) is int and low <= value <= high:
+            fields[target] = value
+    if not {"ra_int", "ra_ts", "ra_bc_sb"} <= fields.keys():
+        return None
+    lat, lon = item.get("ra_lat"), item.get("ra_lon")
+    if lat is not None or lon is not None:
+        if (
+            not isinstance(lat, (int, float))
+            or isinstance(lat, bool)
+            or not isinstance(lon, (int, float))
+            or isinstance(lon, bool)
+            or not (-90 <= lat <= 90 and -180 <= lon <= 180)
+        ):
+            return None
+        fields["latitude"] = round(float(lat), 5)
+        fields["longitude"] = round(float(lon), 5)
+    radius = item.get("ra_alt")
+    if (
+        isinstance(radius, (int, float))
+        and not isinstance(radius, bool)
+        and 0 < radius <= 4 * 2048 * math.sqrt(3)
+    ):
+        fields["geocentric_radius_km"] = round(float(radius), 3)
+    return fields
 
 
 def telemetry(raw, profile):

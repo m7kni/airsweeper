@@ -231,3 +231,56 @@ print({json.dumps(answer)!r})
         )
         rows = _decode(tmp_path, iq, "acars-apps", 48000).messages
         assert [row["decoded"] for row in rows] == ([{"application": "adsc"}] if checked else [])
+
+
+def test_redsea_structured_rds_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    iq = synth.rds()[:48000]
+    time = "2026-01-01T12:00:00+00:00"
+    output = [
+        ("2A", {"radiotext": "INVENTED RADIOTEXT", "rt_ab": "A"}),
+        ("15A", {"long_ps": "TEST RADIO FM"}),
+        ("10A", {"pty_name": "NEWS"}),
+        ("4A", {"clock_time": time}),
+        ("4A", {"clock_time": "2026-02-31T12:00:00Z"}),
+        ("1A", {"country": "Test region", "ecc": "0xE1"}),
+        ("1A", {"language": "English"}),
+        ("1A", {"tmc_id": 7}),
+        (
+            "0A",
+            {
+                "ps": "TEST FM ",
+                "prog_type": "News",
+                "tp": True,
+                "ta": False,
+                "is_music": True,
+                "alt_frequencies_a": [88100, 99900],
+            },
+        ),
+        ("8A", {"tmc": {"message": {"event_codes": [101]}}}),
+        (
+            "8A",
+            {"tmc": {"system_info": {"is_encrypted": True}, "message": {"encrypted_location": 1}}},
+        ),
+        ("2B", {"radiotext": "X" * 33}),
+    ]
+    encoded = "\n".join(
+        json.dumps(dict(item, group=group, stream=0, pi="0xC201", time_from_start=0.05))
+        for group, item in output
+    )
+    _tool(tmp_path, "redsea", f"print({encoded!r})")
+    rows = _decode(tmp_path, iq, "rds2", 480000).observations
+    assert len(rows) == len(output)
+    decoded = [row["decoded"] for row in rows]
+    assert decoded[0]["content"] == "INVENTED RADIOTEXT" and decoded[0]["rt_ab"] == "A"
+    assert decoded[1]["long_ps"] == "TEST RADIO FM"
+    assert decoded[2]["pty_name"] == "NEWS"
+    assert decoded[3]["clock_time"] == time and "clock_time" not in decoded[4]
+    assert decoded[5]["country"] == "Test region" and "ecc" not in decoded[5]
+    assert decoded[6]["language"] == "English"
+    assert decoded[7]["tmc_id"] == 7
+    assert decoded[8]["tp"] is True and decoded[8]["ta"] is False and decoded[8]["is_music"] is True
+    assert decoded[8]["af_khz"] == [88100, 99900]
+    assert all(not {"tmc", "radiotext"} & fields.keys() for fields in decoded)
+    assert all("content" not in fields for fields in decoded[1:])
+    assert all(row["check"] is None and row["decoded"]["certainty"] == "measured" for row in rows)

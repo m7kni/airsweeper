@@ -11,7 +11,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 8
+VERSION = 9
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -205,7 +205,11 @@ def read(iq, rate, mode):
                     "frame_bits": frame.size_bits,
                     "sync": frame.sync,
                     "check": frame.check,
-                    **({"content": frame.body} if certainty == "decoded" else {}),
+                    **(
+                        {"content": frame.body, "frame_hex": frame.frame_hex}
+                        if certainty == "decoded"
+                        else {}
+                    ),
                 },
             )
         return
@@ -268,6 +272,8 @@ def read(iq, rate, mode):
                 # Replies follow within about 50 ms. Keep pairs local to this read.
                 recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
                 recent[header[3:]] = delay
+                for key in ("frame_hex", "body_hex", "check_hex"):
+                    data.pop(key, None)
                 data.update(type="Homematic IP", body_encrypted=True)
             elif b[0] == 6:
                 recent = {key: t for key, t in recent.items() if delay - t <= 0.1}

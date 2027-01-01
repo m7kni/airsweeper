@@ -208,7 +208,8 @@ def versions(world: World) -> dict[str, dict]:
     }
 
 
-def get(client: Any, path: str, status: int = 200, **params: Any) -> dict[str, Any]:
+def get(client: Any, path: str, status: int = 200, /, **params: Any) -> dict[str, Any]:
+    """Keep the expected HTTP status separate from the query parameters."""
     params = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in params.items()}
     reply = client.get(f"/api/v1/summary/{path}", params=params)
     assert reply.status_code == status, reply.text
@@ -1056,7 +1057,7 @@ def test_identities_and_pairs_by_day(world: World, evening_in: list) -> None:
         ("pairs", {"days": "Europe"}, "bad_zone"),
         ("pairs", {"identity": "EX-101"}, "bad_identity"),
         ("identities", {"identity": quote("a:b:c")}, "bad_identity"),
-        ("identities", {"identity": "dmr-radio:net:EX-101"}, "no_network"),
+        ("identities", {"identity": "dmr-radio:net%00:EX-101"}, "bad_identity"),
         ("identities", {"limit": "0"}, "bad_number"),
         ("channels", {"low": "-1"}, "bad_number"),
     ],

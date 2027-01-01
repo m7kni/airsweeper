@@ -557,7 +557,8 @@ def test_sun_mac():
         assert [p["role"] for p in row["parties"]] == ["receiver", "sender"]
         assert row["wisun"] == {"frame_type": 4, "ufsi": 0x332211}
         assert row["header_hex"] == header.hex()
-        assert "private" not in repr(row) and "frame_hex" not in row
+        assert row["frame_hex"] == (header + b"private").hex()
+        assert "private" not in repr(row)
 
 
 def test_sun_mac_bounds():
@@ -570,6 +571,7 @@ def test_sun_mac_bounds():
     assert fields["mac"]["frame_counter"] == 0x04030201
     assert fields["mac"]["security_level"] == 5
     assert fields["header_hex"] == h.hex()
+    assert "frame_hex" not in fields
     assert not header(h + bytes(5))
     assert not header(bytes.fromhex("01 04 22 00 00"))
     assert not header(bytes.fromhex("01 22 22 05 15 01 00 00"))

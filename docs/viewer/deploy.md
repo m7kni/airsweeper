@@ -430,10 +430,11 @@ be updated. The command stops when it reaches the end, the batch limit or the fi
 failure. On success it reports the total rows scanned and updated by that run.
 
 Each batch commits before advancing the checkpoint. If a later batch fails, earlier
-batches stay committed. Retry with the same checkpoint. If a batch committed before the
-checkpoint was saved, repeating it does not write the same values again. Use a fresh
-checkpoint for each database or to run another pass from the beginning. Keep the
-checkpoint private and share only the command output, which reports counts and completion.
+batches stay committed. Retry with the same checkpoint. If a batch query times out or
+is cancelled, use a smaller `--batch-size`. If a batch committed before the checkpoint
+was saved, repeating it does not write the same values again. Use a fresh checkpoint
+for each database or to run another pass from the beginning. Keep the checkpoint
+private. Share only the counts and completion status.
 
 ## Roll back
 
