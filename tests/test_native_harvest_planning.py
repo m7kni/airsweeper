@@ -192,3 +192,80 @@ def test_native_gen2_checked_query_fields():
     assert (row.dr, row.m, row.q) == ("64/3", 4, 11)
     assert gen2.queries(waveform, 2_000_000) == [(row.sample, row.tari_us)]
     assert not gen2.query_details(query(12.5, "DSB", data=bits, damaged=True), 2_000_000)
+
+
+def test_default_plan_adds_native_allocations_without_reader(tmp_path, capsys):
+    centre, rate = 144_800_000, 100_000
+    noise = mix([], centre, rate, 1, np.random.default_rng(31))
+    write_scene(tmp_path, "quiet", noise, centre, rate)
+    assert cli.main(["cluster-plan", str(tmp_path)]) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert "144800000:16000:packet-ax25" in entry["channels"]
+    assert "144800000:16000:listen-aprs" in entry["channels"]
+
+
+def test_default_plan_keeps_parked_allocations_explicit(tmp_path, capsys):
+    centre, rate = 131_525_000, 100_000
+    noise = mix([], centre, rate, 1, np.random.default_rng(32))
+    write_scene(tmp_path, "acars", noise, centre, rate)
+    assert cli.main(["cluster-plan", str(tmp_path)]) == 1
+    assert not capsys.readouterr().out
+    assert cli.main(["cluster-plan", str(tmp_path), "--reader", "packet-acars"]) == 0
+    channels = json.loads(capsys.readouterr().out)["channels"]
+    assert "131525000:12500:packet-acars" in channels
+
+
+def test_default_plan_excludes_parked_readers():
+    meta = Meta("test", "cf32_le", 2_400_000, 1_090_000_000, 0, "", "test")
+    result = planner._channels(meta, [], readers.selection(False), (), (), lambda _: None)
+    names = {channel.rsplit(":", 1)[-1] for channel in result}
+    assert not names & {
+        "packet-ads-b",
+        "packet-mode-s",
+        "packet-acars",
+        "packet-vdl2",
+        "packet-ais",
+    }
+
+
+def test_native_plan_includes_ndb_and_dvb_t2():
+    ndb = Meta("test", "cf32_le", 48_000, 278_000, 0, "", "test")
+    assert "278000:4000:packet-nav-ident" in planner._channels(
+        ndb, [], readers.selection(False), (), (), lambda _: None
+    )
+    tv = Meta("test", "cf32_le", 10_000_000, 602_000_000, 0, "", "test")
+    assert "602000000:8000000:dvbt2-l1" in planner._channels(
+        tv, [], readers.selection(False), (), (), lambda _: None
+    )
+
+
+def test_dvb_t2_finding_tiles_multiplex():
+    meta = Meta("test", "cf32_le", 12_000_000, 602_450_000, 0, "", "test")
+    result = planner._channels(
+        meta,
+        [("dvb-t2", 602_450_000, 4_000_000, False, set(), False)],
+        readers.selection(False),
+        (),
+        (),
+        lambda _: None,
+    )
+    assert "602000000:8000000:dvbt2-l1" in result
+
+
+def test_automatic_reader_routes_for_voice_and_waveforms():
+    selection = readers.selection(False)
+    assert {"listen-usb", "listen-lsb", "listen-wefax"} <= set(selection["ssb-voice"])
+    assert {"listen-am", "listen-airband-am", "listen-military-am"} <= set(selection["am-voice"])
+    assert {"packet-slotted-fsk", "packet-repeated-block-fsk"} <= set(selection["fsk-device"])
+    assert (
+        not {
+            "listen-airband-am",
+            "listen-military-am",
+            "listen-usb",
+            "listen-lsb",
+            "listen-wefax",
+            "packet-slotted-fsk",
+            "packet-repeated-block-fsk",
+        }
+        & readers.MANUAL.keys()
+    )
