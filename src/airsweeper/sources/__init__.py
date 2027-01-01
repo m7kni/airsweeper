@@ -89,7 +89,7 @@ class Locked:
 
             if not isinstance(self._source, SDRplay):
                 raise SourceError("RFGR and IFGR require SDRplay")
-            return self._source.capture(centre_hz, rate_hz, seconds, gain, path)
+            return self._source.capture(centre_hz, rate_hz, seconds, gain, path, stay=stay)
         if stay is not None:
             return cast(Staying, self._source).capture(
                 centre_hz, rate_hz, seconds, gain, path, stay=stay
@@ -103,13 +103,15 @@ class Locked:
         rate_hz: int,
         seconds: float,
         paths: tuple[Path, Path],
+        *,
+        stays: Sequence[Stay] = (),
     ) -> tuple[Capture, Capture]:
         """Capture on both RSPduo tuners under the single service lock."""
         from airsweeper.sources.sdrplay import SDRplay
 
         if not isinstance(self._source, SDRplay) or self._session is not None:
             raise SourceError("need an idle RSPduo")
-        return self._source.capture_pair(other, centres, rate_hz, seconds, paths)
+        return self._source.capture_pair(other, centres, rate_hz, seconds, paths, stays=stays)
 
     def close(self) -> None:
         try:

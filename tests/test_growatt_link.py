@@ -525,3 +525,101 @@ def test_listen_span_limit_at_window_edge():
             label
         )
         _assert_no_serial_leak(json.dumps([d for _, _, d, _, _ in rows]))
+
+
+def test_growatt_standard_pv_and_min_mod_blocks_with_function_04_and_payload_hex():
+    pv = [0] * 125
+
+    def put32(block, reg, value):
+        block[reg] = (value >> 16) & 0xFFFF
+        block[reg + 1] = value & 0xFFFF
+
+    put32(pv, 1, 35000)  # 3500.0 W total PV
+    pv[3:5] = [2300, 150]  # 230.0 V, 15.0 A
+    put32(pv, 5, 34500)  # 3450.0 W
+    put32(pv, 35, 34000)  # 3400.0 W
+    pv[37:40] = [5000, 2300, 150]
+    put32(pv, 53, 12)
+    put32(pv, 55, 12345)
+    put32(pv, 57, 1_000_000)
+    pv[93] = 340
+    pv[98:100] = [3800, 3800]
+
+    min_mod = [0] * 125
+    put32(min_mod, 1, 35000)
+    min_mod[3:5] = [2300, 150]
+    put32(min_mod, 5, 34500)
+    put32(min_mod, 19, 33000)
+    put32(min_mod, 21, -500)
+    put32(min_mod, 23, 32000)
+    min_mod[25:28] = [5000, 2300, 150]
+    put32(min_mod, 47, 1_000_000)
+    put32(min_mod, 49, 12)
+    put32(min_mod, 51, 12345)
+    put32(min_mod, 53, 12345)
+    put32(min_mod, 83, 12)
+    min_mod[93] = 340
+    min_mod[98:100] = [3800, 3800]
+
+    payload = srd.growatt_register_payload(((0, pv), (3000, min_mod)), function=0x04)
+    message = srd.growatt_message(payload, serials=INVENTED_SERIALS, sequence=17)
+    parts = srd.growatt_parts(message)
+    iq = srd.growatt_wave(parts, header=INVENTED_HEADER, gaps_s=(0.2,) * (len(parts) - 1))
+    rows = list(listen_srd.read(iq, RATE, "si443x"))
+    assert len(rows) == 1
+    _, check, row = rows[0]
+    assert check == "CRC-16/BUYPASS and CRC-16/MODBUS"
+    assert row["payload_hex"] == payload.hex()
+    assert payload[0] == 0x04
+    _assert_no_serial_leak(json.dumps(row))
+
+    by_name = {m["name"]: (m["value"], m["unit"]) for m in row["measurements"]}
+    assert by_name["total_pv_power"] == (3500.0, "W")
+    assert by_name["pv1_voltage"] == (230.0, "V")
+    assert by_name["pv1_current"] == (15.0, "A")
+    assert by_name["pv1_power"] == (3450.0, "W")
+    assert by_name["ac_output_power"] == (3400.0, "W")
+    assert by_name["grid_frequency"] == (50.0, "Hz")
+    assert by_name["ac_voltage"] == (230.0, "V")
+    assert by_name["ac_current"] == (15.0, "A")
+    assert by_name["ac_output_energy_today"] == (1.2, "kWh")
+    assert by_name["ac_output_energy_total"] == (1234.5, "kWh")
+    assert by_name["operating_time_total"] == (500000.0, "s")
+    assert by_name["pv_energy_total"] == (1234.5, "kWh")
+    assert by_name["pv_energy_today"] == (1.2, "kWh")
+    assert by_name["inverter_temperature"] == (34.0, "°C")
+    assert by_name["dc_bus_voltage_positive"] == (380.0, "V")
+    assert by_name["system_output_power"] == (3300.0, "W")
+    assert by_name["reactive_power"] == (-50.0, "var")
+
+
+def test_growatt_function_03_holding_registers_stay_raw_without_input_readings():
+    # Holding registers 3 and 4 are active/reactive power percentage settings,
+    # not PV voltage/current input registers. The raw payload stays visible.
+    payload = srd.growatt_register_payload(
+        ((3, [100, 100]), (35, [34000, 5000, 2300, 150])), function=0x03
+    )
+    message = srd.growatt_message(payload, serials=INVENTED_SERIALS, sequence=18)
+    parts = srd.growatt_parts(message)
+    iq = srd.growatt_wave(parts, header=INVENTED_HEADER, gaps_s=(0.2,) * (len(parts) - 1))
+    rows = list(listen_srd.read(iq, RATE, "si443x"))
+    assert len(rows) == 1
+    _, check, row = rows[0]
+    assert check == "CRC-16/BUYPASS and CRC-16/MODBUS"
+    assert row["payload_hex"] == payload.hex()
+    assert row["payload_bytes"] == len(message)
+    assert "measurements" not in row
+    _assert_no_serial_leak(json.dumps(row))
+
+
+def test_growatt_function_04_still_decodes_input_registers():
+    payload = srd.growatt_register_payload(((3, [2300, 150]),), function=0x04)
+    message = srd.growatt_message(payload, serials=INVENTED_SERIALS, sequence=19)
+    parts = srd.growatt_parts(message)
+    iq = srd.growatt_wave(parts, header=INVENTED_HEADER, gaps_s=(0.2,) * (len(parts) - 1))
+    rows = list(listen_srd.read(iq, RATE, "si443x"))
+    assert len(rows) == 1
+    _, check, row = rows[0]
+    assert check == "CRC-16/BUYPASS and CRC-16/MODBUS"
+    by_name = {m["name"]: (m["value"], m["unit"]) for m in row["measurements"]}
+    assert by_name == {"pv1_voltage": (230.0, "V"), "pv1_current": (15.0, "A")}

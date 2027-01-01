@@ -193,7 +193,8 @@ def test_call_metadata_http(language_world: World) -> None:
         [digital] = get(client, endpoint, q='kind:call privacy_evidence:"embedded LC"')["items"]
         assert digital["freq_hz"] == 100_037_500
         assert digital["call_metadata"] == {"privacy_evidence": "embedded LC"}
-        assert get(client, endpoint, q='kind:call privacy_evidence:"PI header"')["items"] == []
+        [header] = get(client, endpoint, q='kind:call privacy_evidence:"PI header"')["items"]
+        assert header["call_metadata"] == {"privacy_evidence": "PI header"}
         assert get(client, endpoint, q="kind:call audio_peak_dbfs>=-12")["items"] == []
 
     default = get(client, "search", q="kind:call")
@@ -214,7 +215,8 @@ def test_call_metadata_http(language_world: World) -> None:
     protected = detail(5)
     assert protected["encrypted"] and protected["raw"] is None
     assert protected["texts"] == protected["transcripts"] == []
-    assert "call_metadata" not in protected and "call_metadata" not in by_time[5]
+    assert protected["call_metadata"] == {"privacy_evidence": "PI header"}
+    assert by_time[5]["call_metadata"] == {"privacy_evidence": "PI header"}
     assert protected["call_observation"] == {
         "observed_encrypted": True,
         "observed_available": False,

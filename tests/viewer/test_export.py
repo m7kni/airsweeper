@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import fcntl
+import gc
 import io
 import json
 import os
 import re
+import tempfile
 import time
+import tracemalloc
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -491,9 +496,12 @@ def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
         "text":"invented secret","measurements":[{"name":"x","unit":"y","value":77.125}]}}'
         WHERE event_key=%s"""
     pg.execute(say, (items[0]["key"],))
-    # The file that was written before has the content, so it is not given out any more.
+    # A download redacts only the row whose protection changed after it was written.
     reply = exports.client.get(f"/api/v1/exports/{clear['id']}/file")
-    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+    assert reply.status_code == 200 and "invented secret" not in reply.text
+    revised = json.loads(reply.content)["items"]
+    changed = next(row for row in revised if row["key"] == items[0]["key"])
+    assert changed["encrypted"] and changed["texts"] == {}
     # A new one leaves the content out, and finish() gets it.
     rows = json.loads(exports.write("json", items))["items"]
     row = next(row for row in rows if row["key"] == items[0]["key"])
@@ -503,17 +511,20 @@ def test_a_protected_body_is_encrypted_too(exports: Exports) -> None:
     assert panel["encrypted"] and "invented secret" not in json.dumps(panel)
 
 
-def test_an_item_that_turns_out_encrypted_closes_the_file(exports: Exports) -> None:
+def test_an_item_that_turns_out_encrypted_is_redacted(exports: Exports) -> None:
     items = exports.items("e.kind='call'")
     made = exports.ask(format="json", items=items)
     exports.claim()
     exports.finish(made)
+    changed_key = exports.items("e.kind='call' AND NOT e.encrypted")[0]["key"]
     exports.world.pg.execute(
-        "UPDATE radio.event SET encrypted=true WHERE event_key=%s",
-        (exports.items("e.kind='call' AND NOT e.encrypted")[0]["key"],),
+        "UPDATE radio.event SET encrypted=true WHERE event_key=%s", (changed_key,)
     )
     reply = exports.client.get(f"/api/v1/exports/{made['id']}/file")
-    assert (reply.status_code, reply.json()["error"]["code"]) == (410, "now_encrypted")
+    assert reply.status_code == 200
+    rows = json.loads(reply.content)["items"]
+    changed = next(row for row in rows if row["key"] == changed_key)
+    assert changed["encrypted"] and changed["texts"] == {} and changed["raw_hex"] is None
 
 
 def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: Exports) -> None:
@@ -536,11 +547,366 @@ def test_an_item_that_goes_does_not_hide_one_that_turns_out_encrypted(exports: E
     )
     assert pg.execute("SELECT count(*) FROM radio.event WHERE encrypted").fetchone() == (6,)
     reply = exports.client.get(f"{address}/file")
-    assert reply.status_code == 410, "the file was given out"
-    assert reply.json()["error"]["code"] == "now_encrypted"
-    assert "Export the items again" in reply.json()["error"]["message"]
-    assert exports.client.head(f"{address}/file").status_code == 410
-    assert exports.client.get(f"{address}/check").json() == reply.json()
+    assert reply.status_code == 200
+    assert exports.client.head(f"{address}/file").status_code == 200
+    assert exports.client.get(f"{address}/check").status_code == 200
+
+
+def test_csv_redaction_survives_large_padding_on_a_later_download(exports: Exports) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:6]
+    assert len(items) == 6
+    # Each cell stays below the default csv field limit; together they remove more than it.
+    chunk = "invented " * 5000
+    pg.execute(
+        "UPDATE radio.document d SET text=%s FROM radio.event e "
+        "WHERE d.event_id=e.id AND d.part='message' AND e.event_key = ANY(%s)",
+        (chunk, [one["key"] for one in items[:4]]),
+    )
+    made = exports.ask(format="csv", items=items)
+    assert exports.claim() == UUID(made["id"])
+    before = table(exports.finish(made))
+    found = exports.show(made)
+    address = found["file"]
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([one["key"] for one in items[:4]],),
+    )
+    first = exports.client.get(address)
+    assert first.status_code == 200, first.text
+    assert len(first.content) == found["bytes"]
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([items[4]["key"]],),
+    )
+    second = exports.client.get(address)
+    assert second.status_code == 200, second.text
+    assert len(second.content) == found["bytes"]
+    after = table(second.text)
+    assert [row["key"] for row in after] == [row["key"] for row in before]
+    original = {row["key"]: row for row in before}
+    changed = {one["key"] for one in items[:5]}
+    for row in after:
+        if row["key"] in changed:
+            assert row["encrypted"] == "true"
+            assert not row["texts.message"]
+            assert not row["raw_hex"]
+    assert chunk not in first.text and chunk not in second.text
+    unchanged = [row for row in after if row["key"] not in changed]
+    assert unchanged and all(row == original[row["key"]] for row in unchanged)
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_padding_stays_bounded(exports: Exports, format_: str) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:64]
+    assert len(items) == 64
+    text = "invented " * 6000
+    pg.execute(
+        "UPDATE radio.document d SET text=%s FROM radio.event e "
+        "WHERE d.event_id=e.id AND d.part='message' AND e.event_key = ANY(%s)",
+        (text, [one["key"] for one in items]),
+    )
+    made = exports.ask(format=format_, items=items)
+    assert exports.claim() == UUID(made["id"])
+    exports.finish(made)
+    pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE event_key = ANY(%s)",
+        ([one["key"] for one in items],),
+    )
+    gc.collect()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        reply = exports.client.get(f"/api/v1/exports/{made['id']}/check")
+    finally:
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    assert reply.status_code == 200, reply.text
+    removed = len(text) * len(items)
+    assert peak < removed // 2, "redaction padding must stay bounded"
+    found = exports.show(made)
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200 and len(reply.content) == found["bytes"]
+    assert text not in reply.text
+
+
+def _rewrite_source(folder: Path, format_: str, rows: int) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / f"source.{format_}"
+    if format_ == "json":
+        with source.open("wb") as file:
+            header = {"export": {"version": 1, "made": "2025-01-01T00:00:00Z", "items": rows}}
+            file.write(export._json(header).encode() + b',\n"items":[\n')
+            for place in range(1, rows + 1):
+                row = {
+                    "key": f"{place:064x}",
+                    "state": "present",
+                    "texts": {"message": f"invented text {place}"},
+                    "raw_hex": "5ec2e7",
+                    "links": {"item": "invented", "audio": "invented", "clips": "invented"},
+                    "fields": {"decoded": {"text": f"invented text {place}"}},
+                }
+                file.write(export._json(row).encode() + (b",\n" if place < rows else b"\n"))
+            file.write(b"]}\n")
+    else:
+        columns = [
+            "key",
+            "state",
+            "encrypted",
+            "texts.message",
+            "raw_hex",
+            "links.audio",
+            "links.clips",
+            "tags",
+        ]
+        with source.open("w", newline="") as file:
+            writer = csv.writer(file, quoting=csv.QUOTE_STRINGS, lineterminator="\r\n")
+            writer.writerow(columns)
+            for place in range(1, rows + 1):
+                writer.writerow(
+                    [
+                        f"{place:064x}",
+                        "present",
+                        "false",
+                        f"invented text {place}",
+                        "5ec2e7",
+                        "invented",
+                        "invented",
+                        "[]",
+                    ]
+                )
+    return source
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_rewrite_tracks_only_changed_rows(tmp_path: Path, format_: str) -> None:
+    rows = 150_000
+    changed = {rows}
+    source = _rewrite_source(tmp_path / "large", format_, rows)
+    target = tmp_path / f"target.{format_}"
+    gc.collect()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        with source.open("rb") as reader, target.open("wb") as writer:
+            if format_ == "json":
+                found = export._rewrite_json(reader, writer, changed)
+            else:
+                found = export._rewrite_csv(reader, writer, changed)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert found == changed
+    assert peak < 1 << 20, f"row tracking allocated {peak} bytes"
+
+    changed_line = rows + (2 if format_ == "json" else 1)
+    changed_output = b""
+    with source.open("rb") as old, target.open("rb") as new:
+        number = 0
+        while True:
+            left, right = old.readline(), new.readline()
+            if not left and not right:
+                break
+            number += 1
+            assert left and right, "rewrite changed the number of rows"
+            if number == changed_line:
+                changed_output = right
+            else:
+                assert left == right
+    assert changed_output
+    if format_ == "json":
+        row = json.loads(changed_output)
+        assert row["encrypted"] is True
+        assert row["texts"] == {} and row["raw_hex"] is None
+        assert row["links"]["audio"] is None and row["links"]["clips"] is None
+        assert "invented text" not in json.dumps(row)
+    else:
+        with target.open("r", newline="") as file:
+            header = next(csv.reader(file, quoting=csv.QUOTE_STRINGS))
+        cells = next(
+            csv.reader(io.StringIO(changed_output.decode(), newline=""), quoting=csv.QUOTE_STRINGS)
+        )
+        row = dict(zip(header, cells, strict=True))
+        assert row["encrypted"] == "true"
+        assert not row["texts.message"] and not row["raw_hex"]
+        assert not row["links.audio"] and not row["links.clips"]
+
+    short = _rewrite_source(tmp_path / "short", format_, 3)
+    missing = tmp_path / f"missing.{format_}"
+    with short.open("rb") as reader, missing.open("wb") as writer:
+        found = (
+            export._rewrite_json(reader, writer, {4})
+            if format_ == "json"
+            else export._rewrite_csv(reader, writer, {4})
+        )
+    assert found == set()
+    assert not {4} <= found
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_keeps_the_disk_reserve(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    assert exports.claim() == UUID(made["id"])
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    path = exports.folder / f"{made['id']}.{format_}"
+    original = path.read_bytes()
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[0]["key"],))
+    # CSV writes the rewritten file and a full-sized padded copy beside it.
+    needed = found["bytes"] * (2 if format_ == "csv" else 1)
+
+    monkeypatch.setattr(
+        export.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(free=needed + export.SPARE_BYTES - 1),
+    )
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 503
+    assert reply.json()["error"]["code"] == "disk_full"
+    assert path.read_bytes() == original
+    assert {one.name for one in exports.folder.iterdir()} <= {
+        path.name,
+        f"{made['id']}.withheld",
+        f"{made['id']}.redact",
+    }
+
+    monkeypatch.setattr(
+        export.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(free=needed + export.SPARE_BYTES),
+    )
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    assert len(reply.content) == found["bytes"]
+    assert path.stat().st_size == found["bytes"]
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_abandoned_redaction_files_are_reclaimed(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    number = UUID(made["id"])
+    assert exports.claim() == number
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[0]["key"],))
+    created: list[Path] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        fd, name = real_mkstemp(*args, **kwargs)
+        created.append(Path(name))
+        return fd, name
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export.tempfile, "mkstemp", mkstemp)
+        reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    assert created and all(path.name.endswith(export.REWRITE_SUFFIX) for path in created)
+    assert not any(path.exists() for path in created)
+
+    # A redaction killed mid-write leaves its rewrite files behind.
+    stale = [exports.folder / f"{number}.{tag}.rewrite" for tag in ("first", "second")]
+    for path in stale:
+        path.write_bytes(b"invented partial rewrite")
+    lock_path = exports.folder / f"{number}.redact"
+    with os.fdopen(
+        os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b"
+    ) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        exports.tidy()
+        assert all(path.exists() for path in stale)
+    exports.tidy()
+    assert not any(path.exists() for path in stale)
+    assert (exports.folder / f"{number}.{format_}").exists()
+    assert (exports.folder / f"{number}.withheld").exists()
+    orphan = uuid4()
+    orphan_file = exports.folder / f"{orphan}.orphan.rewrite"
+    orphan_file.write_bytes(b"invented orphan")
+    exports.tidy()
+    assert not orphan_file.exists()
+    assert not (exports.folder / f"{orphan}.redact").exists()
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_manifest_is_replaced_atomically(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    items = exports.items(
+        "e.kind='message' AND NOT e.encrypted AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    number = UUID(made["id"])
+    assert exports.claim() == number
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    notes_path = exports.folder / f"{number}.withheld"
+    old_notes = notes_path.read_bytes()
+    assert len(old_notes) == len(items) and old_notes[0] == 0
+
+    blocked, release = Event(), Event()
+    replaced: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        source, target = Path(src), Path(dst)
+        replaced.append((source, target))
+        if target == notes_path:
+            blocked.set()
+            assert release.wait(5)
+        real_replace(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export.os, "replace", replace)
+        worker = Thread(
+            target=export._redact,
+            args=(exports.world.settings, number, format_, {1}, found["bytes"]),
+        )
+        worker.start()
+        assert blocked.wait(5), "manifest was not replaced atomically"
+        for _ in range(10):
+            assert export._kept(exports.world.settings, number, format_) == (
+                old_notes,
+                found["bytes"],
+            )
+        release.set()
+        worker.join(10)
+        assert not worker.is_alive()
+    new_notes = (exports.folder / f"{number}.withheld").read_bytes()
+    assert len(new_notes) == len(old_notes) and new_notes != old_notes
+    assert export._kept(exports.world.settings, number, format_) == (
+        new_notes,
+        found["bytes"],
+    )
+    assert any(
+        target == notes_path and source.name.endswith(export.REWRITE_SUFFIX)
+        for source, target in replaced
+    )
+    assert not list(exports.folder.glob(f"{number}.*{export.REWRITE_SUFFIX}"))
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
@@ -558,7 +924,7 @@ def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:
     address = f"/api/v1/exports/{made['id']}/check"
     assert exports.client.get(address).json() == exports.show(made)
     pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[4]["key"],))
-    assert exports.client.get(address).status_code == 410
+    assert exports.client.get(address).status_code == 200
     # Without the notes of what was withheld nobody can tell, so the file stays here.
     pg.execute("UPDATE radio.event SET encrypted=false WHERE event_key=%s", (items[4]["key"],))
     (notes,) = exports.folder.glob("*.withheld")
@@ -1185,9 +1551,10 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
     # The item in the last place, so that the check has to look at all the others.
     pg.execute("UPDATE radio.event SET encrypted=true WHERE freq_hz=200000 AND sample_start=1")
     began = time.monotonic()
-    assert exports.client.head(found["file"]).status_code == 410
-    refused = time.monotonic() - began
-    print(f"the check takes {allowed:.1f} s to allow the file and {refused:.1f} s to refuse it")
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    redacted = time.monotonic() - began
+    print(f"the check takes {allowed:.1f} s to allow the file and {redacted:.1f} s to redact a row")
     path = exports.folder / f"{made['id']}.{format_}"
     with path.open(newline="") as file:
         if format_ == "csv":
@@ -1195,4 +1562,5 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
         else:
             lines = file.readlines()
             assert len(lines) == many + 3
-            assert json.loads(lines[-2])["fields"]["n"] == 1
+            last = json.loads(lines[-2])
+            assert last["encrypted"] and "n" not in last["fields"]

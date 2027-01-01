@@ -9,7 +9,7 @@ from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space_sniffers"
-VERSION = 1
+VERSION = 2
 # alphafox02 options.c and satellites.c. Neither CLI publishes versioned tags.
 # Check the actual interface before handing it a file: --feed on the wrong
 # executable can mean a network connection instead of JSON on stdout.
@@ -95,6 +95,8 @@ def _headers(rows, tool):
 def _safetynet(rows, duration):
     # stdc_decode.c accepts packets with an absent (zero) checksum and feed.c
     # does not expose that distinction. Never claim a checked message.
+    from airsweeper.listen_inmarsat import _EGC_SERVICES
+
     for item in _headers(rows, "inmarsat-sniffer"):
         if item.get("source") != "inmarsat-sniffer":
             raise ReaderError("incompatible inmarsat-sniffer output")
@@ -102,27 +104,64 @@ def _safetynet(rows, duration):
         descriptor = item.get("descriptor")
         if (
             item["type"] == "egc"
-            and descriptor in ("0xB1", "0xB2")
-            and "mes_id" not in item
+            and descriptor in ("0xB0", "0xB1", "0xB2")
             and type(service) is int
-            and service in (0x04, 0x13, 0x24, 0x31)
+            and service in _EGC_SERVICES
             and type(priority) is int
             and 0 <= priority <= 3
         ):
-            yield (
-                0.0,
-                None,
-                {
-                    "type": "inmarsat-c",
-                    "variant": "SafetyNET",
-                    "descriptor": descriptor,
-                    "service": service,
-                    "priority": priority,
-                    "timing": "window",
-                    "time_window_s": duration,
-                    "certainty": "measured",
-                },
-            )
+            name, variant = _EGC_SERVICES[service]
+            fields = {
+                "type": "inmarsat-c",
+                "variant": variant,
+                "descriptor": descriptor,
+                "service": service,
+                "service_name": name,
+                "priority": priority,
+                "timing": "window",
+                "time_window_s": duration,
+                "certainty": "measured",
+            }
+            for key, low, high in (
+                ("sat_id", 0, 3),
+                ("les_id", 0, 63),
+                ("channel", 0, 255),
+                ("mes_id", 0, 2**24 - 1),
+                ("repetition", 0, 31),
+                ("message_id", 0, 65535),
+                ("packet_no", 0, 255),
+            ):
+                value = item.get(key)
+                if type(value) is int and low <= value <= high:
+                    fields[key] = value
+                    if key == "message_id":
+                        fields["sequence"] = value
+                    elif key == "packet_no":
+                        fields["packet_number"] = value
+            for key, target in (
+                ("sat_name", "satellite_name"),
+                ("les_name", "les_name"),
+                ("text", "text"),
+            ):
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    fields[target] = value
+            for key, target in (("uplink_mhz", "uplink_mhz"), ("downlink_mhz", "downlink_mhz")):
+                value = item.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    fields[target] = value
+            lat, lon = item.get("lat"), item.get("lon")
+            if (
+                isinstance(lat, (int, float))
+                and isinstance(lon, (int, float))
+                and not isinstance(lat, bool)
+                and not isinstance(lon, bool)
+                and -90 <= lat <= 90
+                and -180 <= lon <= 180
+            ):
+                fields["latitude"] = lat
+                fields["longitude"] = lon
+            yield 0.0, None, fields
 
 
 def _broadcasts(parser, bursts, work, duration):

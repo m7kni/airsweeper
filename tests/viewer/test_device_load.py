@@ -212,3 +212,50 @@ def test_newest_device_pages_and_multiple_tunings(world: World) -> None:
     assert newest["freq_hz"] == recording.centre
     catch_up(world)
     assert pages() == direct
+
+
+def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
+    shifts = reports._rows()
+    load(world, shifts[0])
+    catch_up(world)
+    uid = UUID(hex=shifts[0].source["uid"][:32])
+    client = world.browser()
+    before = ask(client, "devices", tab="meters", device=reports.DEFAULT)
+    assert before["devices"][0]["readings"] == 1
+    assert before["devices"][0]["last_measured"]["value"] == 7
+    # Simulate a search copy whose loaded stamp and cached totals came from the previous
+    # step, when a default-key meter reading was still classified as encrypted.
+    stamp = world.pg.execute(
+        "SELECT stamp FROM viewer_derived.loaded WHERE step=%s AND recording=%s",
+        (totals.STEP, uid),
+    ).fetchone()[0]
+    assert stamp
+    world.pg.execute(
+        "DELETE FROM viewer_derived.device_total WHERE recording=%s AND device=%s AND measured",
+        (uid, "EX-Default"),
+    )
+    world.pg.execute(
+        "UPDATE viewer_derived.device_total SET encrypted=true WHERE recording=%s AND device=%s",
+        (uid, "EX-Default"),
+    )
+    world.pg.execute(
+        "DELETE FROM viewer_derived.loaded WHERE recording=%s AND step=%s", (uid, totals.STEP)
+    )
+    world.pg.execute(
+        "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES(%s,%s,%s)",
+        ("devices-v3", uid, stamp),
+    )
+    after = ask(client, "devices", tab="meters", device=reports.DEFAULT)
+    assert after["devices"][0]["readings"] == 1
+    assert after["devices"][0]["last_measured"]["value"] == 7
+    assert [r["reading_state"] for r in after["recent"]] == ["measured"]
+    catch_up(world)
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v3',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [(totals.STEP,)]
+    assert ask(client, "devices", tab="meters", device=reports.DEFAULT) == after
+    assert world.pg.execute(
+        "SELECT count(*) FROM viewer_derived.device_total WHERE recording=%s AND device=%s AND measured",
+        (uid, "EX-Default"),
+    ).fetchone() == (1,)

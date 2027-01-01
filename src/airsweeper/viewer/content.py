@@ -30,10 +30,18 @@ def too_short(row: dict[str, Any]) -> bool:
     return seconds is not None and seconds <= listen_conversations.SHORT_SECONDS
 
 
+# A decoded obfuscated, scrambled, RAS or default-key row is open over the air, not encrypted.
+WEAK = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}','')
+        IN ('obfuscated','scrambled')
+    OR coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}','')
+        IN ('default','published')
+    OR coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}','false')='true'
+    OR coalesce(e.fields->>'algorithm',e.fields#>>'{decoded,algorithm}','')
+        IN ('basic','Hytera basic'))"""
 # A message can also have only a protected body. The fields of the decoder say so, and not the
 # column. Written so that the indexes of the search copy find such messages among millions.
-MARKED = """(e.encrypted OR e.fields @> '{"protected":true}'
-    OR e.fields @> '{"decoded":{"protected":true}}')"""
+MARKED = f"""(e.encrypted OR (NOT {WEAK} AND (e.fields @> '{{"protected":true}}'
+    OR e.fields @> '{{"decoded":{{"protected":true}}}}')))"""
 # For a statement with parameters, on event e and call c.
 ENCRYPTED = f"coalesce({MARKED} OR c.status LIKE 'encrypted%%',false)"
 
@@ -53,6 +61,7 @@ FIELDS = frozenset(
     service service_options opcode function sap extended_sap packet_format blocks sequence priority
     emergency
     encrypted protected cipher_type algorithm key_id encryption_mode air_interface_encryption
+    protection key_source default_key privacy_evidence access_restricted access_label
     payload_state payload_skipped
     check passed checked certainty crc corrected_bits corrected_words phase_corrected_bits
     phase_corrected_words address_corrected payload_checked payload_crc_present

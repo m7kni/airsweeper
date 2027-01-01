@@ -24,7 +24,7 @@ from airsweeper.picture_rules import (
 from airsweeper.viewer import content
 from airsweeper.viewer.refresh import step
 
-STEP = "pictures-v3"
+STEP = "pictures-v4"
 MOST_SAMPLES = 10**15 - 1  # an exact integer in the browser and accepted by the signal API
 _MOST_LINES = 512
 _VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,79}")
@@ -66,7 +66,7 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         LEFT JOIN call c ON c.event_id=e.id
         WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%s) AND NOT {content.ENCRYPTED}
           AND ((e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image')
-            OR ((d.name='listen_amateur' OR (d.name='listen-wefax' AND p.name='wefax'))
+            OR ((d.name='listen_amateur' OR d.name='listen-' || p.name)
               AND e.fields->'decoded' ? 'file'
               AND ((e.kind='signal' AND p.name=ANY(%s))
                 OR (e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s)))))

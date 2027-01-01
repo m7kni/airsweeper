@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from airsweeper import listen_devices, listen_fields, listen_metadata, listen_meters
+from airsweeper.framing import crc16
 from airsweeper.synth import scene, srd, telemetry
 
 
@@ -79,7 +80,7 @@ def _wmbus_iq(monkeypatch, body):
     rng = np.random.default_rng(7)
     head = srd.mbus_frame(rng, "B")[1:10]
     wire = srd.mbus_format_b(head + body)
-    monkeypatch.setattr(srd, "mbus_frame", lambda rng, layout: wire)
+    monkeypatch.setattr(srd, "mbus_frame", lambda rng, layout: list(wire))
     chips = srd.mbus_chips(rng, "C", "B")
     return np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
 
@@ -109,33 +110,123 @@ def test_wmbus_vife_units(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("extension", ["7d", "22", "bb22", "fd3b", "7f"])
-def test_wmbus_vife_modifiers_stay_raw(monkeypatch, extension):
-    # M-Bus §8.4.5: a factor of 1000, per hour, chains and manufacturer data.
+@pytest.mark.parametrize(
+    ("extension", "expected"),
+    [
+        ("7d", [{"name": "volume_1", "unit": "m³", "value": 3.0}]),
+        ("22", [{"name": "volume_flow_1", "unit": "m³/h", "value": 0.003}]),
+        ("bb22", [{"name": "volume_flow_1", "unit": "m³/h", "value": 0.003}]),
+        ("fd3b", [{"name": "volume_1", "unit": "m³", "value": 3.0}]),
+        ("7f", []),
+    ],
+)
+def test_wmbus_standard_vifes_decode_and_manufacturer_stays_raw(monkeypatch, extension, expected):
     body = [0x78, 2, 0x93, *bytes.fromhex(extension), 3, 0, 2, 0x93, 0x3C, 5, 0]
     [(_, _, item, *_)] = listen_fields.packets(_wmbus_iq(monkeypatch, body), 500000, "wmbus")
     first, following = item["records"]
     assert first["vif"] == "93" + extension and first["data_hex"] == "0300"
     assert following["vif"] == "933c"
-    assert item["measurements"] == [{"name": "volume_2", "unit": "m³", "value": 0.005}]
+    assert item["measurements"] == [
+        *expected,
+        {"name": "volume_2", "unit": "m³", "value": 0.005},
+    ]
+
+
+def test_wmbus_per_hour_vifes_preserve_source_units(monkeypatch):
+    # EN 13757-3 per-hour VIFEs: J/h and extended units keep their source
+    # scale instead of being relabelled as W or m³/h without conversion.
+    body = [
+        0x78,
+        0x04,
+        0x88,
+        0x22,
+        *((3600).to_bytes(4, "little")),
+        0x02,
+        0xFB,
+        0xA1,
+        0x22,
+        *((10).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0xA2,
+        0x22,
+        *((10).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0x81,
+        0x22,
+        *((5).to_bytes(2, "little")),
+        0x02,
+        0xFB,
+        0x88,
+        0x22,
+        *((20).to_bytes(2, "little")),
+    ]
+    [(_, _, item, *_)] = listen_fields.packets(_wmbus_iq(monkeypatch, body), 500000, "wmbus")
+    assert item["measurements"] == [
+        {"name": "power_1", "unit": "J/h", "value": pytest.approx(3600.0)},
+        {"name": "volume_flow_2", "unit": "ft³/h", "value": pytest.approx(1.0)},
+        {"name": "volume_flow_3", "unit": "US gal/h", "value": pytest.approx(1.0)},
+        {"name": "power_4", "unit": "MWh/h", "value": pytest.approx(5.0)},
+        {"name": "power_5", "unit": "GJ/h", "value": pytest.approx(2.0)},
+    ]
+
+
+def _ell_body(ci: int, inner: bytes) -> bytes:
+    if ci == 0x8C:
+        return bytes([ci, 7, 3]) + inner
+    if ci == 0x8E:
+        return bytes([ci, 7, 3]) + bytes.fromhex("7452010203040107") + inner
+    crc = (crc16(inner, 0x3D65, 0) ^ 0xFFFF).to_bytes(2, "little")
+    session = bytes(4)  # clear ELL: security mode 0
+    if ci == 0x8D:
+        return bytes([ci, 7, 3]) + session + crc + inner
+    return bytes([ci, 7, 3]) + bytes.fromhex("7452010203040107") + session + crc + inner
+
+
+@pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F])
+def test_wmbus_clear_ell_is_unwrapped(monkeypatch, ci):
+    inner = bytes([0x7A, 0, 0, 0, 0, 2, 0x13, 3, 0])
+    iq = _wmbus_iq(monkeypatch, list(_ell_body(ci, inner)))
+    frames = list(listen_meters.frames(iq, 500000, "wmbus"))
+    [(_, _, item)] = listen_meters.read(iq, 500000, "wmbus")
+    assert item["link_ci"] == ci and item["ci"] == 0x7A and item["complete"]
+    assert item["measurements"] == [{"name": "volume_1", "unit": "m³", "value": 0.003}]
+    assert item["frame_hex"] and item["body_hex"] == "02130300"
+    assert frames and all(frame.encrypted is False for _, frame, _ in frames)
+    [(_, _, row, *_)] = listen_fields.packets(iq, 500000, "wmbus")
+    assert row["measurements"][0]["value"] == 0.003
 
 
 @pytest.mark.parametrize("ci", [0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x7A])
 def test_wmbus_header_formats(monkeypatch, ci):
-    iq = _wmbus_iq(monkeypatch, [ci, 0, 0, 0, 0, 2, 0x13, 3, 0])
+    if ci in (0x8C, 0x8D, 0x8E, 0x8F):
+        inner = bytes([0x7A, 0, 0, 0, 0, 2, 0x13, 3, 0])
+        body = list(_ell_body(ci, inner))
+    else:
+        body = [ci, 0, 0, 0, 0, 2, 0x13, 3, 0]
+    iq = _wmbus_iq(monkeypatch, body)
     frames = list(listen_meters.frames(iq, 500000, "wmbus"))
     [(_, _, item)] = listen_meters.read(iq, 500000, "wmbus")
-    assert item["ci"] == ci and item["complete"]
     rows = list(listen_fields.packets(iq, 500000, "wmbus"))
     if ci == 0x7A:
+        assert item["ci"] == ci and item["complete"]
         assert frames and all(frame.encrypted is False for _, frame, _ in frames)
         assert rows[0][2]["body_hex"] == "02130300"
         assert rows[0][2]["measurements"][0]["value"] == 0.003
+    elif ci in (0x8C, 0x8D, 0x8E, 0x8F):
+        assert item["link_ci"] == ci and item["ci"] == 0x7A
+        assert item["measurements"][0]["value"] == 0.003
+        assert frames and all(frame.encrypted is False for _, frame, _ in frames)
+        assert rows and rows[0][2]["measurements"][0]["value"] == 0.003
     else:
         assert item.get("protected") is True
         assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(item)
         assert frames and all(frame.encrypted is True for _, frame, _ in frames)
-        assert not rows
+        [row] = rows
+        header = row[2]
+        assert header.get("protected") is True and header["ci"] == ci and header["complete"]
+        assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(header)
 
 
 def _clear_wire(body, layout="B"):
@@ -180,14 +271,19 @@ def test_compact_transport_has_no_inferred_readings(ci):
 
 
 @pytest.mark.parametrize(
-    ("ci", "mode", "length"),
-    [(0x8C, "wmbus", 2), (0x8D, "mbus-2400", 8), (0x8E, "mbus-n-b", 10), (0x20, "mbus-n-b", 8)],
+    ("ci", "mode", "body", "extended"),
+    [
+        (0x8C, "wmbus", bytes([0x8C, 7, 3, 0x86]), True),
+        (0x8D, "mbus-2400", bytes([0x8D, 7, 3, 0]), False),
+        (0x8E, "mbus-n-b", bytes([0x8E, 7, 3, 0]), False),
+        (0x8F, "wmbus", bytes([0x8F, 7, 3, 0]), False),
+        (0x20, "mbus-n-b", bytes([0x20, 7, 3, 0]), False),
+    ],
 )
-def test_meter_wire_replay_leaves_ambiguous_payloads_opaque(ci, mode, length):
-    body = bytes([ci, 7, 3]) + bytes(length - 2) + bytes.fromhex("78 02 13 0300")
+def test_meter_wire_replay_keeps_damaged_or_ambiguous_payloads_opaque(ci, mode, body, extended):
     actual = listen_meters.parse_frame(_clear_wire(body), mode=mode)
     assert actual and actual["protected"]
-    if ci != 0x20:
+    if extended:
         assert actual["extended_link"] == {"control": 7, "access": 3}
     assert not {"frame_hex", "body_hex", "records", "measurements"}.intersection(actual)
 
@@ -346,14 +442,15 @@ def test_wize_clear_l6_l7_application_data():
     assert enc is not None and enc["protected"] is True and enc["encrypted"] is True
     assert "l7_hex" not in enc and "frame_hex" not in enc
 
-    # Diehl PRIOS / ambiguous mbus-n-b C=0x44 CI=0x20 stays opaque even if byte 1 is 0x30 (D14(d)).
-    prios_like = bytes(
+    # Clear Wize DATA on mbus-n-b is no longer blocked by the PRIOS ambiguity.
+    clear_data = bytes(
         srd.mbus_format_b(
-            list(bytes([0x44]) + addr + bytes([0x20]) + l6_hdr_ping + l7_ping + l6_ftr_ping)
+            list(bytes([0x44]) + addr + bytes([0x20]) + l6_hdr_data + l7_data + l6_ftr_ping)
         )
     )
-    prios = listen_meters.parse_frame(prios_like, mode="mbus-n-b")
-    assert prios is not None and prios["protected"] is True and "l7_hex" not in prios
+    parsed_data = listen_meters.parse_frame(clear_data, mode="mbus-n-b")
+    assert parsed_data is not None and not parsed_data.get("protected")
+    assert parsed_data["frame_type"] == "data" and parsed_data["l7_hex"] == l7_data.hex()
 
     # Near-miss: truncated INSTPING (3 bytes instead of 4) on mbus-n-b stays opaque.
     short_ping = bytes(
@@ -405,7 +502,6 @@ def test_wize_ld_unrecognised_envelopes_stay_opaque(header):
         "46 0000 01020304 0107 20 30 05 002a 02 10010408",  # Invalid manufacturer.
         "46 7452 01020304 0107 20 30 05 002a 04 10010408",  # Wrong application marker.
         "46 7452 01020304 0107 20 30 05 002a 02 1001040800",  # Extra byte.
-        "44 7452 01020304 0107 20 30 05 002a 02 10010408",  # Ambiguous Mode N data.
     ],
 )
 def test_wize_mode_n_near_misses_stay_opaque(payload):
@@ -417,6 +513,20 @@ def test_wize_mode_n_near_misses_stay_opaque(payload):
     )
     for bad in (raw[:-1], raw + b"\0", raw[:-1] + bytes([raw[-1] ^ 1])):
         assert listen_meters.parse_frame(bad, mode="mbus-n-b") is None
+
+
+@pytest.mark.parametrize("control", [0x44, 0x54])
+def test_wize_clear_data_and_data_prio_on_mode_n(control):
+    header = bytes.fromhex("7452 01020304 0107 20 30 07 0102 05")
+    l7 = bytes(range(1, 9))
+    raw = bytes(
+        srd.mbus_format_b(
+            list(bytes([control]) + header + l7 + bytes.fromhex("11223344 012c aabb"))
+        )
+    )
+    result = listen_meters.parse_frame(raw, mode="mbus-n-b")
+    assert result is not None and not result.get("protected")
+    assert result["frame_type"] in ("data", "data-prio") and result["l7_hex"] == l7.hex()
 
 
 @pytest.mark.parametrize("mode", ["mbus-n-b", "wize-ld1200"])
@@ -610,3 +720,219 @@ def test_short_range_private(mode):
     assert not receive(noise)
     assert not receive(x * np.exp(2j * np.pi * 0.4 * np.arange(len(x))) + noise)
     assert not receive(rng.permutation(x))
+
+
+def _wire_from_plain(data: bytes, layout: str) -> bytes:
+    if layout == "B":
+        return bytes(srd.mbus_format_b(list(data[1:])))
+    first = [data[0], *data[1:10]]
+    out = bytes(first + srd._mbus_crc(first))
+    body = data[10:]
+    for start in range(0, len(body), 16):
+        block = list(body[start : start + 16])
+        out += bytes(block + srd._mbus_crc(block))
+    return out
+
+
+def _prios_plain(length: int, ci: int) -> bytes:
+    header = bytes.fromhex("44 a511 01020304 0107")
+    body_header = bytes([ci]) + bytes.fromhex("01 3d 40 13")
+    decoded = (
+        b"\x4b"
+        + (1234).to_bytes(4, "little")
+        + (1200).to_bytes(4, "little")
+        + bytes.fromhex("1d32")  # 2024-02-29
+    )
+    data = bytes([length]) + header + body_header + bytes(len(decoded))
+    stream = listen_meters._diehl_lfsr(data, 0x39BC8A10 ^ 0xE66D83F8)
+    encrypted = bytes(a ^ b for a, b in zip(decoded, stream, strict=True))
+    return data[:15] + encrypted
+
+
+@pytest.mark.parametrize(
+    ("layout", "ci", "mode"),
+    [("A", 0xA2, "wmbus"), ("B", 0xA2, "wmbus"), ("A", 0x20, "mbus-n-b")],
+)
+def test_prios_lfsr_decodes_volume_history_alarms_and_battery(layout, ci, mode):
+    plain = _prios_plain(25, ci)
+    wire = _wire_from_plain(plain, layout)
+    item = listen_meters.parse_frame(wire, mode=mode)
+    assert item is not None and not item.get("protected")
+    assert item["key_source"] == "default" and item["obfuscated"] is True
+    assert item["manufacturer_code"] == "DME"
+    assert item.get("encrypted") is False
+    assert item["alarms"] == ["meter_blocked", "underflow"]
+    assert {m["name"]: m["value"] for m in item["measurements"]} == {
+        "volume_total": 1.234,
+        "volume_history": 1.2,
+        "battery_years": 14.5,
+        "alarm_status": 0x403D01,
+    }
+    assert item["records"][0]["transmit_period_s"] == 8
+    assert item["records"][-1]["date"] == "2024-02-29"
+    assert item["frame_hex"] == wire.hex()
+
+
+def test_prios_rejects_non_diehl_manufacturer_and_invalid_pattern():
+    body_header = bytes([0xA2]) + bytes.fromhex("01 3d 40 13")
+    decoded = (
+        b"\x4b"
+        + (1234).to_bytes(4, "little")
+        + (1200).to_bytes(4, "little")
+        + bytes.fromhex("1d32")
+    )
+    for manufacturer, payload_decoded in (
+        (bytes.fromhex("43 04"), decoded),  # ABC, valid-looking pattern
+        (bytes.fromhex("a5 11"), b"\x4b" + bytes(10)),  # DME, bad date
+    ):
+        header = bytes.fromhex("44 ") + manufacturer + bytes.fromhex(" 01020304 0107")
+        data = bytes([len(header) + len(body_header) + len(payload_decoded)]) + header
+        data += body_header + bytes(len(payload_decoded))
+        stream = listen_meters._diehl_lfsr(data, 0x39BC8A10 ^ 0xE66D83F8)
+        encrypted = bytes(a ^ b for a, b in zip(payload_decoded, stream, strict=True))
+        wire = _wire_from_plain(data[:15] + encrypted, "B")
+        item = listen_meters.parse_frame(wire)
+        assert item is not None and item.get("protected") is True, manufacturer.hex()
+        assert "obfuscation" not in item and "obfuscated" not in item
+        names = {m["name"] for m in item.get("measurements", [])}
+        assert not {"volume_total", "battery_years", "alarm_status"} & names
+
+
+def _cbc_encrypt(key: bytes, iv: bytes, plain: bytes) -> bytes:
+    from airsweeper.lora_body import _aes128_encrypt_block
+
+    out = bytearray()
+    previous = iv
+    for start in range(0, len(plain), 16):
+        block = bytes(a ^ b for a, b in zip(plain[start : start + 16], previous, strict=True))
+        encrypted = _aes128_encrypt_block(key, block)
+        out.extend(encrypted)
+        previous = encrypted
+    return bytes(out)
+
+
+def _mode5_wire(key: bytes, plain: bytes) -> bytes:
+    link = bytes.fromhex("44 7452 01020304 0107")
+    access = 0x10
+    iv = link[1:3] + link[3:9] + bytes([access]) * 8
+    encrypted = _cbc_encrypt(key, iv, plain)
+    body = bytes([0x7A, access, 0, (len(plain) // 16) << 4, 5]) + encrypted
+    return bytes(srd.mbus_format_b(list(link + body)))
+
+
+def test_wmbus_mode5_published_default_key_unlocks_and_unknown_stays_protected():
+    key = bytes.fromhex("0102030405060708090a0b0c0d0e0f11")
+    plain = b"\x2f\x2f" + bytes.fromhex("02 13 03 00") + b"\x2f" * 10
+    wire = _mode5_wire(key, plain)
+    item = listen_meters.parse_frame(wire)
+    assert item is not None and item["security_mode"] == 5
+    assert item["key_source"] == "default" and not item.get("protected")
+    assert not item.get("encrypted")
+    assert item["measurements"] == [{"name": "volume_1", "unit": "m³", "value": 0.003}]
+    assert item["frame_hex"] == wire.hex()
+    frame = listen_meters.srd._mbus(wire, "C", "B")
+    assert frame and frame.checked and frame.encrypted is False
+
+    unknown = _mode5_wire(bytes([0xEE]) * 16, plain)
+    hidden = listen_meters.parse_frame(unknown)
+    assert hidden is not None and hidden["security_mode"] == 5
+    assert hidden.get("protected") is True and hidden.get("encrypted") is True
+    assert not {"frame_hex", "body_hex", "records", "measurements"} & hidden.keys()
+    frame = listen_meters.srd._mbus(unknown, "C", "B")
+    assert frame and frame.checked and frame.encrypted is True
+
+    # A mode-5 record whose plaintext is already present with 2f2f check bytes.
+    link = bytes.fromhex("44 7452 01020304 0107")
+    already = bytes(srd.mbus_format_b(list(link + bytes([0x7A, 0x10, 0, 0x10, 5]) + plain)))
+    clear = listen_meters.parse_frame(already)
+    assert clear and clear["measurements"][0]["value"] == 0.003
+    assert "key_source" not in clear
+
+
+@pytest.mark.parametrize("ci", [0x8D, 0x8F])
+def test_wmbus_ell_nonzero_security_stays_protected(ci):
+    inner = bytes([0x7A, 0, 0, 0, 0, 2, 0x13, 3, 0])
+    session = (1 << 29).to_bytes(4, "little")
+    crc = (crc16(inner, 0x3D65, 0) ^ 0xFFFF).to_bytes(2, "little")
+    if ci == 0x8D:
+        body = bytes([ci, 7, 3]) + session + crc + inner
+    else:
+        body = bytes([ci, 7, 3]) + bytes.fromhex("7452010203040107") + session + crc + inner
+    wire = bytes(srd.mbus_format_b(list(bytes.fromhex("44 7452 01020304 0107") + body)))
+    item = listen_meters.parse_frame(wire)
+    assert item is not None and item["protected"] is True and item["encrypted"] is True
+    assert not {"frame_hex", "body_hex", "records", "measurements"} & item.keys()
+    frame = listen_meters.srd._mbus(wire, "C", "B")
+    assert frame and frame.encrypted is True
+
+
+def test_wmbus_ell_bad_payload_crc_stays_opaque():
+    inner = bytes([0x7A, 0, 0, 0, 0, 2, 0x13, 3, 0])
+    body = bytes([0x8D, 7, 3]) + bytes(4) + b"\x00\x00" + inner
+    wire = bytes(srd.mbus_format_b(list(bytes.fromhex("44 7452 01020304 0107") + body)))
+    item = listen_meters.parse_frame(wire)
+    assert item is not None and item["protected"] is True
+    assert not {"frame_hex", "body_hex", "records", "measurements"} & item.keys()
+
+
+def test_wmbus_dif_0f_manufacturer_block_is_retained(monkeypatch):
+    body = bytes.fromhex("78 02 13 0300 0f a1b2c3")
+    iq = _wmbus_iq(monkeypatch, list(body))
+    [(_, _, item, *_)] = listen_fields.packets(iq, 500000, "wmbus")
+    assert item["measurements"] == [{"name": "volume_1", "unit": "m³", "value": 0.003}]
+    assert item["records"][-1] == {
+        "dif": "0f",
+        "function": 0,
+        "data_hex": "a1b2c3",
+        "manufacturer_hex": "a1b2c3",
+    }
+
+
+def test_compact_ci79_pairs_with_full_frame_format():
+    link = bytes.fromhex("44 7452 01020304 0107")
+    full_body = bytes([0x78, 0x02, 0x13, 3, 0, 0x02, 0x59, 0xE6, 0x00])
+    full = listen_meters.parse_frame(bytes(srd.mbus_format_b(list(link + full_body))))
+    assert full and full["format_signature"] and len(full["measurements"]) == 2
+    signature = full["format_signature"]
+    reconstructed = bytes.fromhex("02 13 0300 02 59 e600")
+    data_crc = crc16(reconstructed, 0x3D65, 0) ^ 0xFFFF
+    compact_body = (
+        bytes([0x79])
+        + signature.to_bytes(2, "little")
+        + data_crc.to_bytes(2, "little")
+        + bytes.fromhex("0300e600")
+    )
+    compact = listen_meters.parse_frame(bytes(srd.mbus_format_b(list(link + compact_body))))
+    assert compact and compact["ci"] == 0x79
+    assert compact["compact"] == {"format_signature": signature, "data_crc": data_crc}
+    assert compact["measurements"] == full["measurements"]
+    wrong = bytearray(compact_body)
+    wrong[-1] ^= 1
+    broken = listen_meters.parse_frame(bytes(srd.mbus_format_b(list(link + wrong))))
+    assert broken and broken["compact"]["format_signature"] == signature
+    assert "measurements" not in broken and "records" not in broken
+
+
+def _iq_for_wire(monkeypatch, wire: bytes):
+    rng = np.random.default_rng(8)
+    monkeypatch.setattr(srd, "mbus_frame", lambda rng, layout: list(wire))
+    chips = srd.mbus_chips(rng, "C", "B")
+    return np.pad(srd.gfsk(chips, 5, 500000, 45000, 0.5), 3000)
+
+
+def test_default_key_and_prios_persist_through_private_packet_reader(monkeypatch):
+    key = bytes.fromhex("0102030405060708090a0b0c0d0e0f11")
+    plain = b"\x2f\x2f" + bytes.fromhex("02 13 03 00") + b"\x2f" * 10
+    for wire, name, value in (
+        (_mode5_wire(key, plain), "volume_1", 0.003),
+        (_wire_from_plain(_prios_plain(25, 0xA2), "B"), "volume_total", 1.234),
+    ):
+        iq = _iq_for_wire(monkeypatch, wire)
+        [(_, check, item, *_)] = listen_fields.packets(iq, 500000, "wmbus")
+        assert check and item["frame_hex"] == wire.hex()
+        assert not item.get("protected") and not item.get("encrypted")
+        assert item["measurements"][0]["name"] in (name, "volume_total", "volume_1")
+        assert item["parties"][0]["scheme"] == "wmbus"
+        assert any(
+            m["name"] == name and m["value"] == pytest.approx(value) for m in item["measurements"]
+        )

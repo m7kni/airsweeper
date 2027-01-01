@@ -2,6 +2,7 @@
 import { link } from "../core/address.js";
 import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
+import { copyText } from "../core/hex-inspector.js";
 import { roleHeading, statusName } from "../core/names.js";
 import { anchor, button, exactIdentity, note } from "../core/parts.js";
 import { channelWho, registerLookup } from "../core/suggestions.js";
@@ -113,7 +114,7 @@ export default {
       icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
       type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
     });
-    return h("div", {},
+    const body = h("div", {},
       found.unconfirmed && note("A short check alone cannot confirm this reading. It does not count as a checked result."),
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
@@ -144,5 +145,31 @@ export default {
         }))],
       readings.length > 0 && [h("h3", {}, "Readings"), lines(readings)],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
+    const jsonText = JSON.stringify(found, null, 2);
+    const jsonView = h("pre", { class: "json-view", tabindex: "0", "aria-label": "Item JSON" });
+    const jsonPanel = h("div", { class: "json-panel", hidden: true }, jsonView);
+    const status = h("span", { class: "quiet small json-status", "aria-live": "polite" });
+    const structured = button("Structured", () => showView("structured"), { cls: "small", pressed: true });
+    const asJson = button("JSON", () => showView("json"), { cls: "small", pressed: false });
+    function showView(view) {
+      const raw = view === "json";
+      body.hidden = raw;
+      jsonPanel.hidden = !raw;
+      jsonView.textContent = raw ? jsonText : "";
+      structured.setAttribute("aria-pressed", String(!raw));
+      asJson.setAttribute("aria-pressed", String(raw));
+    }
+    const copyJson = async () => {
+      status.textContent = "";
+      if (!jsonView.textContent) jsonView.textContent = jsonText;
+      const copied = await copyText(jsonText, jsonView);
+      if (copied && jsonPanel.hidden) jsonView.textContent = "";
+      status.textContent = copied ? "Copied."
+        : "Not copied, because the browser does not allow it. The JSON is selected: press Ctrl+C or Cmd+C.";
+    };
+    return h("div", {},
+      h("div", { class: "acts item-json-bar", role: "group", "aria-label": "Item view" },
+        structured, asJson, button("Copy JSON", copyJson, { cls: "small" }), status),
+      body, jsonPanel);
   },
 };

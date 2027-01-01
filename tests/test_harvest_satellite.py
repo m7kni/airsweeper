@@ -72,8 +72,14 @@ def test_doppler_harvest(tmp_path, monkeypatch, embedded):
     assert seen[0][:-1] == (7 * 64000, 64000, "sat-telemetry", {"centre": centre, "norad": 123})
     assert seen[0][-1] > 0.99
     with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
-        [(fields,)] = db.execute("select fields from messages").fetchall()
-        item = json.loads(fields)
+        stored = [
+            json.loads(row[0]) for row in db.execute("select fields from messages").fetchall()
+        ]
+        assert len(stored) == 2
+        item = next(row for row in stored if not row["decoded"].get("encrypted"))
+        protected = next(row for row in stored if row["decoded"].get("encrypted"))
+        assert protected["decoded"] == {"encrypted": True}
+        assert protected["sample_offset"] == round(1.7 * rate)
         assert item["sample_offset"] == round(1.5 * rate)
         assert item["decoded"]["predicted_norad"] == 123
         cuts = [
@@ -112,10 +118,16 @@ def test_doppler_harvest(tmp_path, monkeypatch, embedded):
         assert not seen
     else:
         assert len(seen) == 1 and seen[0][0] == 7 * 64000 and seen[0][-1] > 0.99
-    # A checked packet covered the first burst. Replaying the remaining
-    # signals needs its samples, but cannot replace that earlier packet.
+    # A checked packet covered the first burst and its protected header stays
+    # as metadata. Replaying the remaining signals needs its samples, but
+    # cannot replace either earlier row.
     with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
-        assert db.execute("select sample_offset from messages").fetchall() == [(round(1.5 * rate),)]
+        assert db.execute(
+            "select sample_offset from messages order by sample_offset"
+        ).fetchall() == [
+            (round(1.5 * rate),),
+            (round(1.7 * rate),),
+        ]
     decode.build.cache_clear()
 
 

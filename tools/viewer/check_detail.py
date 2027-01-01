@@ -144,7 +144,7 @@ def _open(page: Page, url: str, item: tuple[str, str], screen: str = "calls") ->
     page.goto("about:blank")  # an address that differs only after "#" would not load the page
     page.goto(f"{url}#/{screen}?item={item[0]}&rec={item[1]}")
     panel = page.locator("#panel")
-    expect(panel.locator("section", has_text="Payload check")).to_be_visible()
+    expect(panel.locator(".checks")).to_be_visible()
     expect(panel.get_by_text("Stored spectrum")).to_be_attached()
     return panel
 
@@ -284,14 +284,14 @@ def _copy(page: Page, viewer: Viewer, item: tuple[str, str], *, blocked: bool) -
     panel = _open(page, f"http://{HOME}:{urlsplit(viewer.url).port}/", item)
     assert page.evaluate("[isSecureContext, typeof navigator.clipboard]") == [False, "undefined"]
     _unfold(panel)
-    panel.get_by_role("button", name="Copy bytes").click()
+    panel.get_by_role("button", name="Copy hex").click()
     status = panel.get_by_role("status")
     if blocked:
         expect(status).to_contain_text("Not copied")
         chosen = page.evaluate("getSelection().toString()")
         assert bytes.fromhex(chosen) == raw, "the bytes are not selected"
         with page.expect_download() as wait:
-            panel.get_by_role("button", name="Download bytes").click()
+            panel.get_by_role("button", name="Download .bin").click()
         assert wait.value.path().read_bytes() == raw
         return
     expect(status).to_have_text("Copied.")
@@ -317,7 +317,7 @@ def _from_rows(page: Page, viewer: Viewer) -> None:
         row.click()
         panel = page.locator("#panel")
         expect(panel.get_by_text("Stored spectrum")).to_be_attached()
-        expect(panel.locator("section", has_text="Payload check")).to_be_visible()
+        expect(panel.locator(".checks")).to_be_visible()
         address = parse_qs(urlsplit(page.url).fragment.partition("?")[2])
         [(recording,)] = viewer.pg.execute(
             "SELECT r.uid FROM event e JOIN recording r ON r.id=e.recording_id WHERE e.event_key=%s",
@@ -589,8 +589,6 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.keyboard.press("Enter")
     expect(page.locator("#view h1")).to_have_text("Search")
     assert _query(page)[0] == "field.header.length:12"
-    viewer.tab_to(page, panel.locator("summary", has_text="Stored data"))
-    page.keyboard.press("Enter")
-    viewer.tab_to(page, panel.get_by_role("button", name="Copy bytes"))
+    viewer.tab_to(page, panel.get_by_role("button", name="Copy hex"), most=300)
     page.keyboard.press("Enter")
     expect(panel.get_by_role("status")).to_have_text("Copied.")

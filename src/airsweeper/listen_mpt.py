@@ -9,7 +9,7 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 6
+VERSION = 7
 MODES = ("mpt",)
 ALLI = 8191
 IPFIXI = 8189
@@ -425,7 +425,7 @@ def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
         if words := _appended(samples[: row["data_words"] * 64], row["data_words"], traffic):
             row["assembled_words"] = len(words)
             if text := _short_text(words):
-                row["content"] = text
+                row["text"] = text
                 row["encoding"] = "mpt1343-ascii"
     elif message == "SITH":
         _sith_end(row, samples, traffic)

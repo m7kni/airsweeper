@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from airsweeper import listen_space
+from airsweeper import listen_inmarsat, listen_space
 from airsweeper.synth.base import rrc_taps, shape
 from tests.test_listen import _tool
 
@@ -104,23 +104,35 @@ def test_weak_inmarsat_without_satdump_lock(tmp_path, monkeypatch, seed):
     _satdump(tmp_path, monkeypatch)
     rows = list(listen_space.read(_iq(seed, _bulletin() + _egc()), RATE, MODE))
     assert rows, "weak STD-C public broadcast was not recovered"
-    ((delay, check, row),) = rows
+    ((delay, check, bulletin), (_, _, egc)) = rows
     assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
-    assert check is None and row["variant"] == "bulletin"
-    assert row["frame"] == 42 and row["services"] == 258
-    assert row["safetynet"] == [{"service": 0x31, "priority": 1}]
-    assert row["certainty"] == "measured" and row["wire_check"] == "Fletcher-16"
-    assert not {"frame_hex", "address_hex", "text", "content", "payload"} & row.keys()
+    assert check == "Fletcher-16" and bulletin["variant"] == "bulletin"
+    assert bulletin["frame"] == 42 and bulletin["services"] == 258
+    assert bulletin["les_id"] == 0 and bulletin["frame_hex"] == _bulletin().hex()
+    assert bulletin["safetynet"][0]["text"] == "INVENTED"
+    assert egc["variant"] == "SafetyNET"
+    assert egc["service"] == 0x31 and egc["priority"] == 1
+    assert egc["text"] == "INVENTED"
+    assert egc["shape"] == "navarea-metarea"
+    assert egc["area"]["geometry"]["area_number"] == 0
+    assert egc["frame_hex"] == _egc().hex()
+    assert egc["sequence"] == 3 and egc["repetition"] == 0 and egc["packet_number"] == 0
 
 
 def test_coastal_headers_after_checked_descriptors(tmp_path, monkeypatch):
     _satdump(tmp_path, monkeypatch)
-    ((_, check, row),) = listen_space.read(_iq(7, _coastal_frame()), RATE, MODE)
-    assert check is None and row["certainty"] == "measured"
-    assert row["safetynet"] == [
-        {"service": 0x13, "priority": 1},
-        {"service": 0x13, "priority": 2},
+    rows = list(listen_space.read(_iq(7, _coastal_frame()), RATE, MODE))
+    bulletin = next(row for _, _, row in rows if row["variant"] == "bulletin")
+    assert [(entry["service"], entry["priority"]) for entry in bulletin["safetynet"]] == [
+        (0x13, 1),
+        (0x13, 2),
     ], "checked coastal headers were not recovered at packet boundaries"
+    egc = [row for _, _, row in rows if row["variant"] == "SafetyNET"]
+    assert [row["text"] for row in egc] == ["INVENTEDINVENTED", "INVENTED"]
+    assert all(row["shape"] == "coastal" for row in egc)
+    assert egc[0]["frame_hex"] == (
+        _egc(0x13, descriptor=0xB1).hex() + _egc(0x13, descriptor=0xB2).hex()
+    )
 
 
 @pytest.mark.parametrize("case", ["noise", "wrong", "damaged", "interrupted"])
@@ -155,7 +167,7 @@ def test_unverified_inmarsat_has_no_public_fields(tmp_path, monkeypatch, case):
         "long-length",
     ],
 )
-def test_inmarsat_does_not_read_past_restricted_or_invalid_packet(tmp_path, monkeypatch, case):
+def test_inmarsat_walks_checked_packets(tmp_path, monkeypatch, case):
     monkeypatch.setenv("PATH", str(tmp_path))
     if case == "padding":
         blocked = b"\x00"
@@ -176,23 +188,52 @@ def test_inmarsat_does_not_read_past_restricted_or_invalid_packet(tmp_path, monk
         blocked = _packet(b"\xb2\x0d\x13\x20\x00\x03\x00\x00" + bytes(5))
     elif case == "long-egc":
         egc = _egc(0x13, descriptor=0xB2)
-        blocked = _packet(b"\xf2\x00" + egc[1:-2])  # Not the supported medium header layout.
+        blocked = _packet(b"\xf2\x00" + egc[1:-2])
     else:
         blocked = b"\xd1\xff\xff"
     already_checked = _egc(0x04)
-    frame = _bulletin() + already_checked + blocked + _egc()
-    ((_, _, row),) = listen_space.read(_iq(2, frame), RATE, MODE)
-    assert row["frame"] == 42 and row["safetynet"] == [{"service": 0x04, "priority": 1}]
+    frame = _bulletin() + already_checked + blocked + _egc(0x31)
+    rows = list(listen_space.read(_iq(2, frame), RATE, MODE))
+    assert rows[0][2]["variant"] == "bulletin" and rows[0][2]["frame"] == 42
+    egc = [row for _, _, row in rows if row["variant"] in ("SafetyNET", "FleetNET", "egc")]
+    services = [row["service"] for row in egc]
+    if case in ("padding", "long-length"):
+        assert services == [0x04]
+    elif case == "fleet":
+        assert services == [0x04, 0x02, 0x31]
+        assert egc[1]["text"] == "INVENTED GROUP"
+    elif case == "binary":
+        assert services == [0x04, 0x31, 0x31]
+        assert egc[1]["presentation"] == 7 and "text" not in egc[1]
+        assert egc[1]["payload_hex"] == b"INVENTED".hex()
+    elif case == "long-egc":
+        assert services == [0x04, 0x13, 0x31]
+        assert egc[1]["header_size"] == 3 and egc[1]["text"] == "INVENTED"
+    else:
+        assert services == [0x04, 0x31]
+        assert egc[-1]["text"] == "INVENTED"
 
 
 def test_inmarsat_public_frames_across_a_window(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     channel = _packet(b"\x6c" + bytes(10))
-    frame = _bulletin() + channel + _egc() + _egc(0x04, descriptor=0xB1)
+    frame = _bulletin() + channel + _egc() + _egc(0x04)
     rows = list(listen_space.read(_iq(19, frame, prefix=27001, repeat=2), RATE, MODE))
+    first_at = 27001 / 1200
+    first_frame = [row for delay, _, row in rows if abs(delay - first_at) < 1]
+    second_frame = [row for delay, _, row in rows if abs(delay - first_at - 8.64) < 1]
     expected = [{"service": 0x31, "priority": 1}, {"service": 0x04, "priority": 1}]
-    assert [row["safetynet"] for _, _, row in rows] == [expected, expected]
-    assert [delay for delay, _, _ in rows] == pytest.approx(
+    assert [
+        {"service": row["service"], "priority": row["priority"]}
+        for row in first_frame
+        if row["variant"] == "SafetyNET"
+    ] == expected
+    assert [
+        {"service": row["service"], "priority": row["priority"]}
+        for row in second_frame
+        if row["variant"] == "SafetyNET"
+    ] == expected
+    assert [delay for delay, _, row in rows if row["variant"] == "bulletin"] == pytest.approx(
         [27001 / 1200, 27001 / 1200 + 8.64], abs=0.002
     )
 
@@ -200,27 +241,16 @@ def test_inmarsat_public_frames_across_a_window(tmp_path, monkeypatch):
 def test_inmarsat_preserves_satdump_results(tmp_path, monkeypatch):
     packet = _bulletin()
     _satdump(tmp_path, monkeypatch, packet.ljust(640, b"\0"))
-    # The built-in path could also read this input, but must not duplicate the
-    # existing checked bulletin or change its window timing.
     samples = _iq(2, packet + _egc())
     ((delay, check, row),) = listen_space.read(samples, RATE, MODE)
     assert delay == 0 and check == "Fletcher-16"
-    assert row == {
-        "type": MODE,
-        "variant": "bulletin",
-        "network_version": 1,
-        "frame": 42,
-        "signalling_channels": 2,
-        "satellite": 0,
-        "station": 0,
-        "services": 258,
-        "frame_hex": packet.hex(),
-        "timing": "window",
-        "time_window_s": len(samples) / RATE,
-    }
+    assert row["type"] == MODE and row["variant"] == "bulletin"
+    assert row["frame"] == 42 and row["services"] == 258
+    assert row["frame_hex"] == packet.hex() and row["safetynet"] == []
+    assert row["timing"] == "window" and row["time_window_s"] == len(samples) / RATE
 
 
-def test_weak_inmarsat_cli_saves_only_measured_public_fields(tmp_path, monkeypatch):
+def test_weak_inmarsat_cli_saves_checked_fields_and_frames(tmp_path, monkeypatch):
     import json
     import sqlite3
     from contextlib import closing
@@ -253,11 +283,331 @@ def test_weak_inmarsat_cli_saves_only_measured_public_fields(tmp_path, monkeypat
         == 0
     )
     with closing(sqlite3.connect(db)) as store:
-        rows = store.execute("SELECT fields FROM observations WHERE protocol=?", (MODE,)).fetchall()
-        assert store.execute("SELECT count(*) FROM messages").fetchone() == (0,)
-    assert len(rows) == 1
-    assert "INVENTED" not in rows[0][0]
-    data = json.loads(rows[0][0])["decoded"]
-    assert data["frame"] == 42 and data["certainty"] == "measured"
-    assert data["safetynet"] == [{"service": 0x13, "priority": 1}, {"service": 0x13, "priority": 2}]
-    assert not {"frame_hex", "address_hex", "text", "content", "payload"} & data.keys()
+        rows = store.execute(
+            "SELECT fields, raw, text FROM messages WHERE protocol=? ORDER BY rowid", (MODE,)
+        ).fetchall()
+        assert store.execute("SELECT count(*) FROM observations").fetchone() == (0,)
+    assert len(rows) == 3
+    decoded = [json.loads(fields)["decoded"] for fields, _, _ in rows]
+    bulletin = next(row for row in decoded if row["variant"] == "bulletin")
+    assert bulletin["frame"] == 42 and bulletin["frame_hex"] == _bulletin().hex()
+    assert rows[0][1] == bytes.fromhex(bulletin["frame_hex"])
+    egc = [row for row in decoded if row["variant"] == "SafetyNET"]
+    assert [row["text"] for row in egc] == ["INVENTEDINVENTED", "INVENTED"]
+    assert all(row["shape"] == "coastal" and row["frame_hex"] for row in egc)
+    assert any(text == "INVENTEDINVENTED" for _, _, text in rows)
+
+
+def _egc_packet(
+    service,
+    address,
+    text=b"INVENTED",
+    *,
+    descriptor=0xB0,
+    priority=1,
+    repetition=0,
+    sequence=3,
+    packet_number=0,
+    continuation=False,
+    presentation=0,
+):
+    flags = (0x80 if continuation else 0) | (priority << 5) | (repetition & 0x1F)
+    body = (
+        bytes((service, flags))
+        + sequence.to_bytes(2, "big")
+        + bytes((packet_number, presentation))
+        + address
+        + text
+    )
+    return _packet(bytes((descriptor, len(body) + 2)) + body)
+
+
+def test_safetynet_areas_and_repetition_fields():
+    frame = bytearray(_bulletin())
+    # A station/LES identity in the bulletin's TDM descriptor.
+    frame[7] = 0x40 | 7
+    # Recompute the bulletin checksum after setting satellite=1, station=7.
+    body = bytes(frame[:12])
+    first = -sum((13 - i) * byte for i, byte in enumerate(body)) % 256
+    frame = bytes(body + bytes((first, (-sum(body) - first) % 256)))
+    rectangular = _egc_packet(
+        0x04,
+        bytes((0x04, 0x3C, 0x0A, 0x9E, 0x19, 0, 0)),
+        b"RECT WARNING",
+        repetition=5,
+        sequence=12,
+        packet_number=1,
+    )
+    circular = _egc_packet(0x14, bytes((0x14, 0x0E, 0x42, 0x81, 0x2C, 0, 0)), b"CIRCLE DISTRESS")
+    navarea = _egc_packet(0x31, bytes((0x31, 12, 0, 0)), b"NAVAREA XII")
+    coastal = _egc_packet(0x13, bytes((0x13, 2, ord("C"), ord("A"), 0, 0)), b"COASTAL")
+    full = frame + rectangular + circular + navarea + coastal
+    rows = list(listen_space.signalling(full.ljust(640, b"\0"), "inmarsat-c"))
+    by_text = {row["text"]: row for row in rows if "text" in row}
+    rect = by_text["RECT WARNING"]
+    assert rect["les_id"] == 7 and rect["satellite"] == 1
+    assert rect["repetition"] == 5 and rect["sequence"] == 12 and rect["packet_number"] == 1
+    assert rect["shape"] == "rectangular"
+    assert rect["area"]["geometry"] == {
+        "sw_corner": {"lat_deg": 60, "lon_deg": -10},
+        "north_extent_deg": 30,
+        "east_extent_deg": 25,
+        "lat_hemisphere": "N",
+        "lon_hemisphere": "W",
+    }
+    assert (rect["latitude"], rect["longitude"]) == (75.0, 2.5)
+    circ = by_text["CIRCLE DISTRESS"]
+    assert circ["shape"] == "circular"
+    assert circ["area"]["geometry"] == {
+        "center": {"lat_deg": 14, "lon_deg": -66},
+        "radius_nm": 300,
+        "lat_hemisphere": "N",
+        "lon_hemisphere": "W",
+    }
+    nav = by_text["NAVAREA XII"]
+    assert nav["shape"] == "navarea-metarea"
+    assert nav["area"]["geometry"]["area_roman"] == "XII"
+    assert nav["area"]["geometry"]["coordinator"] == "United States of America (West)"
+    coast = by_text["COASTAL"]
+    assert coast["shape"] == "coastal"
+    assert coast["area"]["geometry"]["area_number"] == 2
+    assert coast["area"]["geometry"]["coastal_area"] == "C"
+    assert coast["area"]["geometry"]["subject"] == "navigational-warnings"
+
+
+def test_egc_multipart_and_ita2():
+    first = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"PART ONE ", sequence=20, packet_number=1, continuation=True
+    )
+    second = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"PART TWO", sequence=20, packet_number=2, continuation=False
+    )
+    ita2 = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        bytes((0x14, 0x01, 0x12, 0x12, 0x18)),
+        presentation=6,
+        sequence=21,
+    )
+    frame = _bulletin() + first + second + ita2
+    rows = list(listen_space.signalling(frame.ljust(640, b"\0"), "inmarsat-c"))
+    egc = [row for row in rows if row["variant"] == "SafetyNET"]
+    assert [row["text"] for row in egc] == ["PART ONE PART TWO", "HELLO"]
+    assert egc[0]["packet_numbers"] == [1, 2]
+    assert egc[0]["frame_hex"] == (first + second).hex()
+    assert egc[1]["text_encoding"] == "ita2"
+    assert all(
+        "incomplete" not in row and "payload_state" not in row and "payload_reason" not in row
+        for row in egc
+    )
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "continuation", "text"),
+    [(0xB1, False, "B1 FRAGMENT"), (0xB0, True, "CONTINUED")],
+)
+def test_incomplete_egc_fragment_is_retained_by_signalling(descriptor, continuation, text):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        text.encode(),
+        descriptor=descriptor,
+        sequence=20,
+        packet_number=1,
+        continuation=continuation,
+    )
+    rows = list(listen_space.signalling((_bulletin() + fragment).ljust(640, b"\0"), "inmarsat-c"))
+    egc = [row for row in rows if row["variant"] == "SafetyNET"]
+    assert len(egc) == 1
+    row = egc[0]
+    assert row["descriptor"] == f"0x{descriptor:02X}"
+    assert row["text"] == text
+    assert row["frame_hex"] == fragment.hex()
+    assert row["continuation"] is continuation
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "continuation", "text"),
+    [(0xB1, False, "B1 FRAGMENT"), (0xB0, True, "CONTINUED")],
+)
+def test_incomplete_egc_fragment_is_retained_by_native_read(descriptor, continuation, text):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        text.encode(),
+        descriptor=descriptor,
+        sequence=20,
+        packet_number=1,
+        continuation=continuation,
+    )
+    rows = list(listen_inmarsat.read(_iq(2, _bulletin() + fragment), RATE))
+    assert len(rows) == 2
+    (_, bulletin_check, bulletin), (delay, check, row) = rows
+    assert bulletin_check == check == "Fletcher-16"
+    assert bulletin["variant"] == "bulletin"
+    assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
+    assert row["descriptor"] == f"0x{descriptor:02X}"
+    assert row["text"] == text
+    assert row["frame_hex"] == fragment.hex()
+    assert row["continuation"] is continuation
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
+
+
+def test_satdump_incomplete_egc_fragment_is_retained(tmp_path, monkeypatch):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"SATDUMP B1",
+        descriptor=0xB1,
+        sequence=20,
+        packet_number=1,
+    )
+    frame = (_bulletin() + fragment).ljust(640, b"\0")
+    _satdump(tmp_path, monkeypatch, frame)
+    rows = list(listen_space.read(_iq(2, _bulletin()), RATE, MODE))
+    assert len(rows) == 2
+    (_, _, bulletin), (_, check, row) = rows
+    assert bulletin["variant"] == "bulletin"
+    assert check == "Fletcher-16"
+    assert row["variant"] == "SafetyNET"
+    assert row["text"] == "SATDUMP B1"
+    assert row["frame_hex"] == fragment.hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
+
+
+def _egc_rows(frame, path):
+    if path == "signalling":
+        rows = list(listen_space.signalling(frame.ljust(640, b"\0"), "inmarsat-c"))
+    else:
+        rows = [row for _, _, row in listen_inmarsat.read(_iq(2, frame), RATE)]
+    return [row for row in rows if row["variant"] in ("SafetyNET", "FleetNET", "system", "egc")]
+
+
+@pytest.mark.parametrize("path", ["signalling", "native"])
+def test_egc_missing_intermediate_packet_is_incomplete(path):
+    first = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"FIRST ",
+        sequence=20,
+        packet_number=1,
+        continuation=True,
+    )
+    middle = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"MIDDLE ",
+        sequence=20,
+        packet_number=2,
+        continuation=True,
+    )
+    last = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"LAST",
+        sequence=20,
+        packet_number=3,
+        continuation=False,
+    )
+    (row,) = _egc_rows(_bulletin() + first + last, path)
+    assert row["text"] == "FIRST LAST"
+    assert row["packet_numbers"] == [1, 3]
+    assert row["frame_hex"] == (first + last).hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"] == "missing EGC packet"
+
+    (complete,) = _egc_rows(_bulletin() + first + middle + last, "signalling")
+    assert complete["text"] == "FIRST MIDDLE LAST"
+    assert complete["packet_numbers"] == [1, 2, 3]
+    assert complete["frame_hex"] == (first + middle + last).hex()
+    assert "incomplete" not in complete
+    assert "payload_state" not in complete
+    assert "payload_reason" not in complete
+
+
+@pytest.mark.parametrize("path", ["signalling", "native"])
+def test_egc_b2_without_b1_is_incomplete(path):
+    address = bytes((0x13, 2, ord("C"), ord("A"), 0, 0))
+    b1 = _egc_packet(0x13, address, b"FIRST HALF", descriptor=0xB1, sequence=30, packet_number=0)
+    b2 = _egc_packet(0x13, address, b"SECOND HALF", descriptor=0xB2, sequence=30, packet_number=0)
+    (row,) = _egc_rows(_bulletin() + b2, path)
+    assert row["descriptor"] == "0xB2"
+    assert row["text"] == "SECOND HALF"
+    assert row["frame_hex"] == b2.hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"] == "missing EGC fragment"
+
+    (complete,) = _egc_rows(_bulletin() + b1 + b2, "signalling")
+    assert complete["text"] == "FIRST HALFSECOND HALF"
+    assert complete["packet_numbers"] == [0]
+    assert complete["frame_hex"] == (b1 + b2).hex()
+    assert "incomplete" not in complete
+    assert "payload_state" not in complete
+    assert "payload_reason" not in complete
+
+
+def test_inmarsat_non_egc_packets():
+    def medium(descriptor, body):
+        return _packet(bytes((descriptor, len(body) + 2)) + body)
+
+    signalling_channel = _packet(b"\x6c\x81\x27\x48" + bytes((0, 0, 0, 0, 0, 0, 0)))
+    announcement = medium(
+        0x81,
+        bytes((0x12, 0x34, 0x56, 0x44, 0x20, 0xD0, 0x20, 7))
+        + bytes((0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x01, 0x02)),
+    )
+    login = medium(
+        0x92,
+        bytes((0x12, 0x34, 0x56, 0x20, 0xD0, 0x77, 1))
+        + bytes((0x44, 0x01, 0x40, 0x20, 0x20, 0xD0)),
+    )
+    poll = medium(0xA3, bytes((0xC1, 0x24, 0xBB, 0x44)) + bytes(7) + b"POLL TEXT" + bytes(14))
+    message = medium(0xAA, bytes((0x44, 7, 3)) + b"HELLO MESSAGE")
+    les_list = medium(
+        0xAB,
+        bytes((0x05, 1)) + bytes((0x44, 0x01, 0x40, 0x20, 0x20, 0xD0)),
+    )
+    frame = _bulletin() + signalling_channel + announcement + login + poll + message + les_list
+    rows = list(listen_space.signalling(frame.ljust(640, b"\0"), "inmarsat-c"))
+    variants = {row["variant"]: row for row in rows}
+    assert variants["signalling-channel"]["uplink_mhz"] == 1636.64
+    assert len(variants["signalling-channel"]["tdm_slots"]) == 28
+    assert variants["announcement"]["logical_channel"] == 7
+    assert variants["announcement"]["downlink_mhz"] == 1531.5
+    assert variants["login-ack"]["downlink_mhz"] == 1531.5
+    assert variants["login-ack"]["station_count"] == 1
+    assert variants["login-ack"]["stations"][0]["les"] == 104
+    assert variants["individual-poll"]["text"] == "POLL TEXT"
+    assert variants["message"]["text"] == "HELLO MESSAGE"
+    assert variants["les-list"]["station_count"] == 1
+    assert all(row["frame_hex"] for row in rows if row["variant"] != "bulletin")
+
+
+def test_egc_multipacket_continues_across_frames():
+    from airsweeper.listen_inmarsat import StdcParser, _public
+
+    first = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"PART ONE ", sequence=20, packet_number=1, continuation=True
+    )
+    second = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"PART TWO", sequence=20, packet_number=2, continuation=False
+    )
+    parser = StdcParser()
+    frame1 = (_bulletin() + first).ljust(640, b"\0")
+    frame2 = second.ljust(640, b"\0")
+    rows1 = _public(frame1, parser)
+    assert rows1 and rows1[0]["variant"] == "bulletin"
+    rows2 = _public(frame2, parser)
+    assert rows2 and rows2[0]["variant"] == "SafetyNET"
+    assert rows2[0]["text"] == "PART ONE PART TWO"
+    assert rows2[0]["packet_numbers"] == [1, 2]
+    assert rows2[0]["frame_hex"] == (first + second).hex()

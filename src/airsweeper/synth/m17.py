@@ -5,9 +5,12 @@ import numpy as np
 from airsweeper.synth import fourfsk as tx
 
 
-def packet(text: str, *, damage: bool = False, encrypted: bool = False) -> np.ndarray:
+def packet(
+    text: str, *, damage: bool = False, encrypted: bool = False, encryption_type: int | None = None
+) -> np.ndarray:
     bits = tx.m17_setup()[:224]
-    bits[96:112] = tx.bits_of(2 + 8 * int(encrypted), 16)
+    mode = int(encrypted) if encryption_type is None else encryption_type
+    bits[96:112] = tx.bits_of(2 + 8 * mode, 16)
     setup = np.concatenate([bits, tx.bits_of(tx.crc(bits, 0x5935, 16, 0xFFFF), 16)])
     parts = [
         np.tile(tx.hex_bits("77"), 48),

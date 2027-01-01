@@ -123,7 +123,7 @@ LISTEN_DEVICES = DEVICES | OFFLINE_PICTURE_READERS
 PACKET_LOOKAHEAD = {"mesh": 10, "sigfox": 3, "pulse_train": 6, "ffsk_sync": 1}
 PACKET_LEAD_DIVISOR = 20
 # Earlier and later frames can confirm a candidate owned by the current window.
-BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "dgps": (41, 61)}
+BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "tdf162": (61, 121), "dgps": (41, 61)}
 BEACON_SEAM_S = 0.035  # Much shorter than any two successive beacon frames.
 _PACKET_EDGES = frozenset({"e9ca", "knx-rf", "zigbee-subghz", "lorawan", "vdl2", "uat"})
 

@@ -542,8 +542,311 @@ def _format_b_good(data: bytes) -> bool:
     return len(data) >= 131 and _mbus_good(data[:128]) and _mbus_good(data[128:])
 
 
-# Treat ELL and AFL as protected without interpreting the inner layers.
+# ELL is unwrapped when clear; AFL and unknown ciphertext stay protected.
 MBUS_PROTECTED_CI = frozenset({0x8C, 0x8D, 0x8E, 0x8F, 0x90})
+
+# Published factory/default keys (OMS test vectors, wmbusmeters defaults, Diehl PRIOS).
+_MBUS_DEFAULT_KEYS: tuple[tuple[str, bytes], ...] = (
+    ("diehl-prios-key2", bytes.fromhex("51728910E66D83F8") * 2),
+    ("diehl-prios-key1", bytes.fromhex("39BC8A10E66D83F8") * 2),
+    ("oms-annex-n", bytes.fromhex("0102030405060708090a0b0c0d0e0f11")),
+    ("wmbus-demo", bytes.fromhex("00112233445566778899aabbccddeeff")),
+    ("oms-testkey", bytes.fromhex("000102030405060708090a0b0c0d0e0f")),
+    ("oms-testkey-rev", bytes.fromhex("0f0e0d0c0b0a09080706050403020100")),
+    ("wmbus-alt-demo", bytes.fromhex("0123456789abcdef0123456789abcdef")),
+    ("zero", bytes(16)),
+)
+
+
+def _mbus_gf_mul(a: int, b: int) -> int:
+    out = 0
+    for _ in range(8):
+        if b & 1:
+            out ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return out
+
+
+@lru_cache(maxsize=1)
+def _mbus_aes_tables() -> tuple[tuple[int, ...], tuple[int, ...]]:
+    sbox = [0] * 256
+    inv = [0] * 256
+    sbox[0] = 0x63
+    inv[0x63] = 0
+    for x in range(1, 256):
+        power, base, exp = 1, x, 254
+        while exp:
+            if exp & 1:
+                power = _mbus_gf_mul(power, base)
+            base = _mbus_gf_mul(base, base)
+            exp >>= 1
+        value = power
+        for shift in (1, 2, 3, 4):
+            value ^= ((power << shift) | (power >> (8 - shift))) & 0xFF
+        value ^= 0x63
+        sbox[x] = value
+        inv[value] = x
+    return tuple(sbox), tuple(inv)
+
+
+@lru_cache(maxsize=32)
+def _mbus_aes_round_keys(key: bytes) -> tuple[bytes, ...]:
+    sbox, _ = _mbus_aes_tables()
+    words = [list(key[i : i + 4]) for i in range(0, 16, 4)]
+    rcon = 1
+    for i in range(4, 44):
+        temp = words[i - 1][:]
+        if i % 4 == 0:
+            temp = [sbox[b] for b in temp[1:] + temp[:1]]
+            temp[0] ^= rcon
+            rcon = _mbus_gf_mul(rcon, 2)
+        words.append([a ^ b for a, b in zip(words[i - 4], temp, strict=True)])
+    return tuple(bytes(b for word in words[4 * r : 4 * r + 4] for b in word) for r in range(11))
+
+
+def _mbus_aes_decrypt_block(key: bytes, block: bytes) -> bytes:
+    _, inv = _mbus_aes_tables()
+    keys = _mbus_aes_round_keys(key)
+    state = [b ^ k for b, k in zip(block, keys[10], strict=True)]
+    for rnd in range(9, -1, -1):
+        state = [state[r + 4 * ((c - r) % 4)] for c in range(4) for r in range(4)]
+        state = [inv[b] for b in state]
+        state = [a ^ b for a, b in zip(state, keys[rnd], strict=True)]
+        if rnd:
+            mixed = []
+            for c in range(4):
+                s0, s1, s2, s3 = state[4 * c : 4 * c + 4]
+                mixed.extend(
+                    (
+                        _mbus_gf_mul(s0, 14)
+                        ^ _mbus_gf_mul(s1, 11)
+                        ^ _mbus_gf_mul(s2, 13)
+                        ^ _mbus_gf_mul(s3, 9),
+                        _mbus_gf_mul(s0, 9)
+                        ^ _mbus_gf_mul(s1, 14)
+                        ^ _mbus_gf_mul(s2, 11)
+                        ^ _mbus_gf_mul(s3, 13),
+                        _mbus_gf_mul(s0, 13)
+                        ^ _mbus_gf_mul(s1, 9)
+                        ^ _mbus_gf_mul(s2, 14)
+                        ^ _mbus_gf_mul(s3, 11),
+                        _mbus_gf_mul(s0, 11)
+                        ^ _mbus_gf_mul(s1, 13)
+                        ^ _mbus_gf_mul(s2, 9)
+                        ^ _mbus_gf_mul(s3, 14),
+                    )
+                )
+            state = mixed
+    return bytes(state)
+
+
+def _mbus_aes_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+    out = bytearray()
+    prev = iv
+    for at in range(0, len(data), 16):
+        block = data[at : at + 16]
+        plain = _mbus_aes_decrypt_block(key, block)
+        out.extend(a ^ b for a, b in zip(plain, prev, strict=True))
+        prev = block
+    return bytes(out)
+
+
+def mbus_default_decrypt(content: bytes, iv: bytes, blocks: int = 0) -> tuple[bytes, str] | None:
+    """Try published default keys; return decrypted content and key name when 2f2f matches."""
+    size = len(content)
+    if blocks:
+        size = min(blocks * 16, size)
+    size -= size % 16
+    if size < 16:
+        return None
+    encrypted = content[:size]
+    for name, key in _MBUS_DEFAULT_KEYS:
+        plain = _mbus_aes_cbc_decrypt(key, iv, encrypted)
+        if plain[:2] == b"\x2f\x2f":
+            return plain + content[size:], name
+    return None
+
+
+def mbus_ell(body: bytes) -> tuple[bytes | None, dict] | None:
+    """Unwrap clear EN 13757-4 ELL frames; keep non-clear or corrupt ELL opaque."""
+    if not body or body[0] not in (0x8C, 0x8D, 0x8E, 0x8F):
+        return None
+    ci = body[0]
+    meta: dict = {"link_ci": ci}
+    if ci in (0x8C, 0x8E):
+        need = 3 if ci == 0x8C else 11
+        if len(body) < need:
+            return None, {**meta, "protected": True, "type": "link header only"}
+        meta.update(control=body[1], access=body[2])
+        if ci == 0x8E:
+            meta.update(
+                target_manufacturer=int.from_bytes(body[3:5], "little"),
+                target_address=body[5:9][::-1].hex(),
+                target_version=body[9],
+                target_medium=body[10],
+            )
+        return body[need:], meta
+    need = 9 if ci == 0x8D else 17
+    if len(body) < need:
+        return None, {**meta, "protected": True, "type": "link header only"}
+    meta.update(control=body[1], access=body[2])
+    if ci == 0x8D:
+        session = body[3:7]
+        crc = body[7:9]
+        inner = body[9:]
+    else:
+        meta.update(
+            target_manufacturer=int.from_bytes(body[3:5], "little"),
+            target_address=body[5:9][::-1].hex(),
+            target_version=body[9],
+            target_medium=body[10],
+        )
+        session = body[11:15]
+        crc = body[15:17]
+        inner = body[17:]
+    security = (session[3] >> 5) & 0x7
+    meta.update(session=int.from_bytes(session, "little"), security_mode=security)
+    if security:
+        return None, {
+            **meta,
+            "protected": True,
+            "encrypted": True,
+            "type": "link and ELL header only",
+        }
+    if not crc_check(inner + crc, 0x3D65, 0, xor=0xFFFF, order="little"):
+        return None, {
+            **meta,
+            "protected": True,
+            "payload_crc": False,
+            "type": "link and ELL header only",
+        }
+    return inner, meta
+
+
+def mbus_tpl(data: bytes, body: bytes) -> dict | None:
+    """Parse short/long TPL headers and return content, security mode and CBC IV."""
+    if not body:
+        return None
+    ci = body[0]
+    if ci in (0x72, 0x73):
+        if len(body) < 13:
+            return None
+        config = int.from_bytes(body[11:13], "little")
+        access = body[9]
+        return {
+            "ci": ci,
+            "device": body[1:5][::-1].hex(),
+            "device_manufacturer": int.from_bytes(body[5:7], "little"),
+            "device_version": body[7],
+            "device_medium": body[8],
+            "access": access,
+            "status": body[10],
+            "configuration": config,
+            "security_mode": (config >> 8) & 0x1F,
+            "blocks": (config >> 4) & 0x0F,
+            "content": body[13:],
+            "iv": body[5:7] + body[1:5] + body[7:9] + bytes([access]) * 8,
+        }
+    if ci in (0x7A, 0x7B):
+        if len(body) < 5:
+            return None
+        config = int.from_bytes(body[3:5], "little")
+        access = body[1]
+        return {
+            "ci": ci,
+            "access": access,
+            "status": body[2],
+            "configuration": config,
+            "security_mode": (config >> 8) & 0x1F,
+            "blocks": (config >> 4) & 0x0F,
+            "content": body[5:],
+            "iv": data[2:4] + data[4:10] + bytes([access]) * 8,
+        }
+    if ci in (0x78, 0x79):
+        return {
+            "ci": ci,
+            "configuration": 0,
+            "security_mode": 0,
+            "blocks": 0,
+            "content": body[1:],
+            "iv": b"",
+        }
+    return None
+
+
+def _mbus_cbc_check(content: bytes, iv: bytes) -> bool:
+    if len(content) < 16:
+        return False
+    return any(
+        _mbus_aes_cbc_decrypt(key, iv, content[:16])[:2] == b"\x2f\x2f"
+        for _, key in _MBUS_DEFAULT_KEYS
+    )
+
+
+def mbus_encrypted(data: bytes, body: bytes) -> bool | None:
+    """Whether a checked M-Bus payload is still under an unknown secret key."""
+    while body:
+        if body[0] in (0x8C, 0x8D, 0x8E, 0x8F):
+            unwrapped = mbus_ell(body)
+            if unwrapped is None:
+                return None
+            inner, meta = unwrapped
+            if meta.get("encrypted"):
+                return True
+            if inner is None:
+                return True
+            body = inner
+            continue
+        if body[0] in (0x86, 0x90):
+            return True
+        if body[0] in (0x72, 0x73, 0x7A, 0x7B):
+            header = mbus_tpl(data, body)
+            if header is None:
+                return None
+            mode = header["security_mode"]
+            if mode == 0:
+                return False
+            if mode != 5:
+                return True
+            content = header["content"]
+            if content[:2] == b"\x2f\x2f":
+                return _mbus_cbc_check(content, header["iv"])
+            return not _mbus_cbc_check(content, header["iv"])
+        if body[0] in (0x78, 0x79):
+            return False
+        return None
+    return False
+
+
+def _mbus_full_data(data: bytes, layout: str) -> bytes | None:
+    """Strip valid block CRCs from a checked M-Bus wire frame."""
+    if len(data) < 12 or data[0] < 9:
+        return None
+    length = data[0]
+    if layout == "B":
+        if len(data) < length + 1:
+            return None
+        frame = data[: length + 1]
+        if len(frame) <= 128:
+            return frame[:-2] if len(frame) >= 2 else None
+        if len(frame) < 131:
+            return None
+        return frame[:126] + frame[128:-2]
+    if not _mbus_good(data[:12]):
+        return None
+    out = bytearray(data[:10])
+    for i in range(0, length - 9, 16):
+        size = min(length - 9 - i, 16) + 2
+        at = 12 + 18 * (i // 16)
+        block = data[at : at + size]
+        if len(block) != size or not _mbus_good(block):
+            break
+        out.extend(block[:-2])
+    return bytes(out)
 
 
 def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
@@ -561,12 +864,13 @@ def _mbus(data: bytes, mode: str, layout: str) -> _Frame | None:
         body = second[:-2] if len(second) > 2 and _mbus_good(second) else b""
     encrypted = None
     knx = layout == "A" and data[2:4] == b"\xff\x03"
-    if good and not knx and body and body[0] in MBUS_PROTECTED_CI:
-        encrypted = True
-    # the short and the long header of the transport layer hold the security mode
-    for control, at in ((0x7A, 4), (0x72, 12)):
-        if good and len(body) > at and body[0] == control:
-            encrypted = body[at] & 0x1F != 0
+    if good and not knx and body:
+        if body[0] in (0x72, 0x73, 0x7A, 0x7B, 0x78, 0x79, 0x8C, 0x8D, 0x8E, 0x8F, 0x86, 0x90):
+            full = _mbus_full_data(data, layout)
+            if full is not None:
+                encrypted = mbus_encrypted(full, full[10:])
+        elif body[0] in MBUS_PROTECTED_CI:
+            encrypted = True
     return _Frame("wmbus", mode, good, encrypted, layout=layout, wire=data if good else b"")
 
 
