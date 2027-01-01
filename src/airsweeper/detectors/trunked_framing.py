@@ -41,21 +41,31 @@ _PROVOICE_SYNC = re.compile(b"|".join(_word(word) for word in (0xA8EDCCCC, 0x6B2
 
 
 def _streams(channel: Channel, baud: int) -> Iterable[bytes]:
-    """Discriminate one continuous piece; never join sync across recording gaps."""
-    target = baud * _SPS
-    piece = max(channel.pieces, key=lambda s: s.stop - s.start, default=slice(0, 0))
-    iq = channel.iq[piece][: 2 * channel.rate_hz]
-    if iq.size < 2 or channel.rate_hz < baud * 2:
+    """Discriminate overlapping windows, never joining sync across recording gaps."""
+    rate = channel.rate_hz
+    if rate < baud * 2:
         return
-    divisor = gcd(channel.rate_hz, target)
-    samples = resample_poly(iq, target // divisor, channel.rate_hz // divisor)
-    phase = np.angle(samples[1:] * samples[:-1].conj())
-    track = uniform_filter1d(phase, _SPS)
-    track -= np.median(track)
-    for offset in range(_SPS):
-        signs = (track[offset::_SPS] > 0).astype(np.uint8).tobytes()
-        yield signs
-        yield signs.translate(_FLIP)
+    target = baud * _SPS
+    divisor = gcd(rate, target)
+    # Keep the two-second observation window and scan each retained piece. The
+    # one-second overlap lets framing straddle a window edge with at most two
+    # passes over any sample. Neither resampling nor matching crosses a gap.
+    for piece in channel.pieces:
+        for start in range(piece.start, piece.stop, rate):
+            stop = min(start + 2 * rate, piece.stop)
+            iq = channel.iq[start:stop]
+            if iq.size < 2:
+                break
+            samples = resample_poly(iq, target // divisor, rate // divisor)
+            phase = np.angle(samples[1:] * samples[:-1].conj())
+            track = uniform_filter1d(phase, _SPS)
+            track -= np.median(track)
+            for offset in range(_SPS):
+                signs = (track[offset::_SPS] > 0).astype(np.uint8).tobytes()
+                yield signs
+                yield signs.translate(_FLIP)
+            if stop == piece.stop:
+                break
 
 
 def _tetrapol_framed(bits: bytes) -> bool:
@@ -77,7 +87,7 @@ def _tetrapol_framed(bits: bytes) -> bool:
 
 class Tetrapol:
     name = "tetrapol"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("tetrapol",)
     needs: tuple[str, ...] = ()
@@ -93,7 +103,7 @@ class Tetrapol:
 
 class ProVoice:
     name = "provoice"
-    version = 1
+    version = 2
     scope: Literal["channel"] = "channel"
     types = ("provoice",)
     needs: tuple[str, ...] = ()
@@ -103,6 +113,7 @@ class ProVoice:
         return 5_000 <= candidate.width_hz <= 19_000 and candidate.longest_s >= 0.05
 
     def examine(self, subject: Channel, context: Context) -> Iterable[Evidence]:
+        # Require the syncs in one window; overlapping windows can see the same word.
         count = max(
             (
                 sum(1 for _ in _PROVOICE_SYNC.finditer(bits))
