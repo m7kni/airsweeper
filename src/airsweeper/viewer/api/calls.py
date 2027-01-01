@@ -156,8 +156,8 @@ async def _readings(conn: AsyncConnection, rows: list[Row]) -> dict[int, list[Ro
     return found
 
 
-async def _card_details(conn: AsyncConnection, cards: list[Row]) -> None:
-    """Read quality and observations for the call the card opens, not its preview."""
+async def _card_transcripts(conn: AsyncConnection, cards: list[Row]) -> None:
+    """Read quality for the call the card opens, not for the conversation or its preview."""
     if not cards:
         return
     rows = await _rows(
@@ -178,12 +178,10 @@ async def _card_details(conn: AsyncConnection, cards: list[Row]) -> None:
                 {name: part.get(name) for name in ("start", "end", "confidence")}
                 for part in reading["segments"]
             ]
-        detail = {"transcript": reading}
-        if metadata := content.call_metadata(row, row["type"]):
-            detail["call_metadata"] = metadata
-        found[row["key"], row["recording"].hex] = detail
+        found[row["key"], row["recording"].hex] = reading
     for card in cards:
-        card.update(found.get((card["key"], card["recording"]), {}))
+        if reading := found.get((card["key"], card["recording"])):
+            card["transcript"] = reading
 
 
 def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str]) -> Row:
@@ -456,7 +454,7 @@ async def show_page(request: Request) -> JSONResponse:
             _limit(request),
             sort=params.get("sort", "newest"),
         )
-        await _card_details(conn, found["items"])
+        await _card_transcripts(conn, found["items"])
     for one in found["items"]:
         one["title"] = one["title"] or title(one["type"])
     titles = {name: title(name) for name in given.types}
