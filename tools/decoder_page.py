@@ -43,8 +43,8 @@ OBS = "Measurements only"
 MODE_NOTES = {
     "listen-fm-signalling": Detail(
         "Narrow FM calling signals",
-        "Built-in MDC1200 and single-block FleetSync frame checks; DTMF and five-tone measurement",
-        "Checked calling fields and known parties; measured tone sequences without a check; no audio",
+        "Checks double-packet MDC1200 calls and multi-block FleetSync fleet, status and text. Measures DTMF and five-tone sequences.",
+        "Checked calling fields, known parties and text in private reads. No FleetSync GPS positions or audio. Tone sequences have no check.",
         SYNTH,
     ),
     "auto": Detail(
