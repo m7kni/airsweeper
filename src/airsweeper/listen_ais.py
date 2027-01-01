@@ -42,8 +42,8 @@ def _mmsi(value: int) -> str | None:
     return f"{value:09d}" if 0 < value < 1_000_000_000 else None
 
 
-def _party(scheme: str, value: str, role: str = "sender") -> dict:
-    return {"scheme": scheme, "role": role, "value": value}
+def _mmsi_party(value: str, role: str = "sender") -> dict:
+    return {"scheme": "mmsi", "role": role, "value": value}
 
 
 def _position(body: _Payload, item: dict, start: int, *, long_range: bool = False) -> None:
@@ -134,7 +134,7 @@ def _static(
         item["vessel_name"] = text
     if call is not None and (text := body.text(call, 7)):
         item["callsign"] = text
-        item["parties"].append(_party("callsign", text))
+        item["parties"].append({"scheme": "callsign", "role": "sender", "value": text})
     if ship is not None:
         item["ship_type"] = body(ship, 8)
 
@@ -222,7 +222,7 @@ def _fields(data: bytes) -> dict | None:
         "message_type": kind,
         "repeat_indicator": body(6, 2),
         "mmsi": mmsi,
-        "parties": [_party("mmsi", mmsi)],
+        "parties": [_mmsi_party(mmsi)],
         "frame_hex": data.hex(),
         "layout": "AIS payload octets, flags and FCS removed",
     }
@@ -239,7 +239,7 @@ def _fields(data: bytes) -> dict | None:
             if kind == 12:
                 item["sequence_number"] = body(38, 2)
                 if receiver := _mmsi(body(40, 30)):
-                    item["parties"].append(_party("mmsi", receiver, "receiver"))
+                    item["parties"].append(_mmsi_party(receiver, "receiver"))
                 item["retransmit"] = bool(body(70, 1))
             if text := body.text(72 if kind == 12 else 40):
                 item["text"] = text
