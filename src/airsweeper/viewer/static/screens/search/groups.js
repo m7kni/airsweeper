@@ -1,8 +1,8 @@
 // Search can group the rows it has loaded without changing the query or the shared list's cursor.
-import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
-import { count, mhz } from "../core/format.js";
-import { full } from "../core/time.js";
+import { h } from "../../core/dom.js";
+import { redraw } from "../../core/focus.js";
+import { count, mhz } from "../../core/format.js";
+import { full } from "../../core/time.js";
 
 export const GROUPS = [["", "None"], ["frequency", "Frequency"], ["protocol", "Protocol"]];
 

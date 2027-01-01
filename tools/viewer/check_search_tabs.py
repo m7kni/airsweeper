@@ -51,7 +51,9 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
             target.click()
 
     def scope(name: str) -> Locator:
-        return page.get_by_role("group", name="Search scope").get_by_role("button", name=name)
+        return page.get_by_role("group", name="Search scope").get_by_role(
+            "button", name=name, exact=True
+        )
 
     def choose(name: str, expected: list[str]) -> None:
         activate(scope(name))

@@ -14,7 +14,7 @@ import { firstPage, HAS, kindCount, KINDS, megahertz, question, resultList, STAT
 import { keep as saveSettings, settings } from "../core/settings.js";
 import { dateOf, day, moment, moments, time, zone, zoneLabel } from "../core/time.js";
 import { completeQuery } from "../core/search-complete.js";
-import { groupedBy, GROUPS } from "./search-groups.js";
+import { groupedBy, GROUPS } from "./search/groups.js";
 
 const HOUR = 3600e3;
 const SHOWN = 9; // choices of one filter before "More"
