@@ -543,6 +543,69 @@ def test_the_identities_of_an_item(full: World) -> None:
     ask(client, "/item/" + "0" * 64, status=404)
 
 
+def test_directory_directions_and_networks(world: World) -> None:
+    made = data.Recording(
+        "directory", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    for second, (mode, scheme, sender, recipient) in enumerate(
+        (
+            ("ysf", "ysf-radio", "source_id", "destination_id"),
+            ("ysf", "callsign", "uplink", "downlink"),
+            ("ramses2", "ramses2", "address-0", "address-1"),
+        ),
+        1,
+    ):
+        made.heard(
+            mode,
+            second,
+            decoded={"type": "example"},
+            parties=[
+                {"scheme": scheme, "value": "EX-TX", "role": sender},
+                {"scheme": scheme, "value": "EX-RX", "role": recipient},
+            ],
+        )
+    for second, network in enumerate(("example-one", "example-two"), 4):
+        made.heard(
+            "meshtastic",
+            second,
+            decoded={"type": "example"},
+            parties=[
+                {"scheme": "meshtastic", "network": network, "value": "EX-TX", "role": "sender"},
+                {"scheme": "meshtastic", "network": network, "value": "EX-RX", "role": "receiver"},
+            ],
+        )
+    load(world, made)
+    client = world.browser()
+    span = {"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"}
+
+    def heard() -> None:
+        for scheme in ("ysf-radio", "callsign", "ramses2"):
+            [peer] = ask(client, id=f"{scheme}::EX-TX")["met"]
+            assert peer["sent"] == 1, "The identity directory lost the sender role"
+
+    heard()  # before the worker reads the recording
+    catch_up(world)
+    heard()
+    assert {(p["from"]["id"], p["to"]["id"]) for p in get(client, "pairs", **span)["pairs"]} == {
+        (f"{scheme}::EX-TX", f"{scheme}::EX-RX")
+        for scheme in ("ysf-radio", "callsign", "ramses2", "meshtastic")
+    }
+    who = "meshtastic:example-one:EX-TX"
+    change(client, "name", "Invented sender", subject=who)
+    assert ask(client, id=who)["events"] == 1
+    assert ask(client, id="meshtastic::EX-TX")["events"] == 2
+    assert ask(client, id="meshtastic:not-present:EX-TX")["events"] == 0
+    [listed] = get(client, "identities", identity=who, **span)["identities"]
+    assert listed["identity"]["id"] == who and listed["events"] == 1
+    assert listed["identity"]["name"] == "Invented sender"
+    [pair] = get(client, "pairs", identity=who, **span)["pairs"]
+    assert (pair["from"]["id"], pair["to"]["id"], pair["events"]) == (
+        who,
+        "meshtastic:example-one:EX-RX",
+        1,
+    )
+
+
 def test_wrong_requests(full: World) -> None:
     client = full.browser()
     for params in (
