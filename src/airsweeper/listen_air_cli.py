@@ -310,9 +310,10 @@ def _hfdl_acars(acars, direction, parties):
     if isinstance(miam, dict):
         projected = listen_acars_apps._miam(_clean_json(miam))
         if projected is not None:
-            fields.pop("text", None)
             fields["application"] = "miam"
             fields["miam"] = projected
+            if text := listen_acars_apps._miam_text(projected):
+                fields["text"] = text
     ohma = acars.get("ohma")
     if isinstance(ohma, dict):
         if ohma.keys() & {"sym_key", "iv", "signature", "encrypted", "protected", "octet_string"}:
