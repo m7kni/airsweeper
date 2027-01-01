@@ -407,7 +407,11 @@ async def show(request: Request) -> JSONResponse:
 async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> list[Row]:
     """The busiest talkgroups or radios of all calls, or those with this number or name."""
     named = await names(conn)
-    called = [who for who, name in named.items() if text and text.lower() in name.lower()]
+    called = [
+        who
+        for who, name in named.items()
+        if text and text.lower() in name.lower() and not ids.Identity.parse(who).network
+    ]
     rows = await _rows(
         conn,
         """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.identity_hour h
