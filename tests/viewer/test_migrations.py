@@ -26,6 +26,9 @@ from tests.viewer.test_trunked import ask as ask_trunked
 pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
 
+# The checksum recorded by releases before the copy-mark audio migration.
+_SHIPPED_COPY_MARKS = "72261bb62f45531094e23297ca60277a3f758c1a42df9364257f62492ea26ca0"
+
 
 @pytest.fixture
 def earlier(world: World) -> World:
@@ -513,6 +516,56 @@ def test_missing_copy_marks(world: World, damage: str) -> None:
         listen_search.initialise(world.pg)
     with pytest.raises(ValueError, match="copy marks"):
         migrate.migrate(world.settings)
+
+
+def test_upgrade_keeps_shipped_copy_marks_baseline(postgres) -> None:
+    pg, _ = postgres
+    scripts = migrate._scripts("radio")
+    with pg.transaction():
+        migrate.apply(pg, "radio", only=[name for name in scripts if name < "0106"])
+    pg.execute(
+        "UPDATE radio.migration SET checksum=%s WHERE name='0081_copy_marks'",
+        (_SHIPPED_COPY_MARKS,),
+    )
+    listen_search.initialise(pg)
+    baseline = hashlib.sha256((migrate._BASE / "listen_copy_marks.sql").read_bytes()).hexdigest()
+    assert baseline == _SHIPPED_COPY_MARKS
+    assert pg.execute(
+        "SELECT checksum FROM radio.migration WHERE name='0081_copy_marks'"
+    ).fetchone() == (_SHIPPED_COPY_MARKS,)
+    assert pg.execute(
+        "SELECT 1 FROM radio.migration WHERE name='0106_copy-mark-audio'"
+    ).fetchone() == (1,)
+    pg.execute("INSERT INTO recording(uid,path,start) VALUES(gen_random_uuid(),'example',now())")
+    pg.execute("INSERT INTO decoder(name,version) VALUES('example','1')")
+    event = pg.execute(
+        """INSERT INTO event(t,freq_hz,uid,event_key_bytes,recording_id,decoder_id,kind,checked)
+        SELECT now(),100000,gen_random_uuid(),decode(repeat('ab',32),'hex'),r.id,d.id,'call','passed'
+        FROM recording r CROSS JOIN decoder d RETURNING id"""
+    ).fetchone()[0]
+    pg.execute(
+        """INSERT INTO call(event_id,status,mp3,observed_encrypted,observed_available,restricted)
+        VALUES(%s,'audio','invented.mp3',false,true,false)""",
+        (event,),
+    )
+    pg.execute(
+        """INSERT INTO encrypted_copy(recording,event_key,status,encrypted)
+        SELECT r.uid,e.event_key,'unknown',false FROM recording r JOIN event e ON e.recording_id=r.id"""
+    )
+    pg.execute("SELECT encrypted_copy_mark(%s::bigint[])", ([event],))
+    check = """SELECT e.encrypted,c.status,c.mp3 FROM event e JOIN call c ON c.event_id=e.id
+        WHERE e.id=%s"""
+    assert pg.execute(check, (event,)).fetchone() == (
+        True,
+        "encrypted-skip",
+        "invented.mp3",
+    )
+    pg.execute("UPDATE call SET mp3=NULL WHERE event_id=%s", (event,))
+    assert pg.execute(check, (event,)).fetchone() == (
+        True,
+        "encrypted-skip",
+        "invented.mp3",
+    )
 
 
 def test_radio_drift(world: World) -> None:
