@@ -50,7 +50,11 @@ def search(page: Page, press: Press, words: str, *, in_calls: bool = False) -> N
         press(page.get_by_role("link", name="Search", exact=True).first)
         expect(page.get_by_role("heading", name="Search", level=1)).to_be_visible()
         settled(page)
-    box = page.get_by_role("main").get_by_role("searchbox") if in_calls else search_box(page)
+    box = (
+        page.get_by_role("combobox", name="Search the calls", exact=True)
+        if in_calls
+        else search_box(page)
+    )
     press(box)
     expect(box).to_be_focused()
     page.keyboard.type(words)

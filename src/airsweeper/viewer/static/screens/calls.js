@@ -9,6 +9,7 @@ import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
@@ -334,9 +335,11 @@ function render(view, ctx) {
     h("div", { class: "split" },
       side,
       h("section", { "aria-label": "Results" }, list.node)));
+  completeQuery(box, ctx.signal);
 
   views.set(view, {
     leave() {
+      box.blur(); // Close suggestions before the router detaches this cached view.
       asking?.abort();
       for (const one_ of people) one_.leave();
       list.pause();

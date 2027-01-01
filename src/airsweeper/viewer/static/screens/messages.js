@@ -6,6 +6,7 @@ import { mhz } from "../core/format.js";
 import { roleHeading } from "../core/names.js";
 import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { date, full, time } from "../core/time.js";
 
 const views = new WeakMap();
@@ -205,10 +206,18 @@ function render(view, ctx) {
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
     tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [label, address(value), value === group])),
     h("p", { class: "quiet" }, words[group], shortcut), form.node, gallery && gallery.node, list.node));
-  views.set(view, list);
+  const box = form.node.elements.q;
+  if (box) completeQuery(box, ctx.signal);
+  views.set(view, {
+    leave() {
+      box?.blur(); // Close suggestions before the router detaches this cached view.
+      list.pause();
+    },
+    resume: list.resume,
+  });
 }
 
 export default {
   title: "Messages and data", styles: true, render,
-  leave: (view) => views.get(view)?.pause(), resume: (view) => views.get(view)?.resume(),
+  leave: (view) => views.get(view)?.leave(), resume: (view) => views.get(view)?.resume(),
 };

@@ -93,7 +93,7 @@ def calls_query(page: Page, viewer: Viewer, *, keys: bool) -> None:
     visit(page, viewer, address)
     settled(page)
     original = page.url
-    query = page.get_by_role("searchbox", name="Search the calls", exact=True)
+    query = page.get_by_role("combobox", name="Search the calls", exact=True)
     problem = page.locator("#q-problem")
     empty_live(problem, "Calls query alert")
     problem.evaluate("node => { window.callsAlert = node; }")
