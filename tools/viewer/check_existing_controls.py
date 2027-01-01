@@ -16,6 +16,7 @@ from tools.viewer.run import Viewer
 
 EDITS = True
 viewer_settings = picture_settings
+CALL_DATES = "from=2025-07-10T00:00Z&to=2025-07-12T00:00Z"
 
 
 def _select(
@@ -29,8 +30,8 @@ def _select(
 
 
 def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str]) -> None:
-    press = activate(page, viewer, keyboard_only)
-    visit(page, viewer, "#/calls")
+    press = activate(page, viewer, keyboard_only, most=350)
+    visit(page, viewer, f"#/calls?{CALL_DATES}")
     settled(page)
     sort = page.get_by_role("combobox", name="Sort by")
     expect(sort, "Conversation sort is not exposed").to_be_visible()
@@ -66,10 +67,28 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
     expect(card(page, key["ex-night-early.mp3"])).to_have_count(0)
     expect(sort).to_have_value("most_calls")
 
-    visit(page, viewer, f"#/calls?item={first}")
+    visit(page, viewer, f"#/calls?{CALL_DATES}&call_visibility=all&item={first}")
     expect(line(page, three)).to_be_visible()
-    press(line(page, three).get_by_role("button", name="Split conversation here"))
+    settled(page)
+    with (
+        page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/changes") as split,
+        page.expect_response(
+            lambda reply: urlsplit(reply.url).path == "/api/v1/calls/conversations"
+        ) as regrouped,
+    ):
+        press(line(page, three).get_by_role("button", name="Split conversation here"))
+    assert split.value.ok
+    assert regrouped.value.ok
+    groups = [
+        {member["key"] for member in row["members"]} for row in regrouped.value.json()["items"]
+    ]
+    assert any(three in group and first not in group for group in groups), (
+        "Split did not regroup the list"
+    )
+    expect(page.locator("#toast")).to_contain_text("1 of 1 changed")
+    expect(line(page, first)).to_be_visible()
     expect(line(page, three)).to_have_count(0)
+    settled(page)
     expect(card(page, three)).to_have_count(1)
     assert not card(page, three).evaluate(
         "(row, first) => row.dataset.keys.split(' ').includes(first)", first
@@ -81,14 +100,14 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
     expect(line(page, three)).to_contain_text("Manually joined")
     press(page.locator("#toast").get_by_role("button", name="Undo", exact=True))
     expect(line(page, three)).to_have_count(0)
-    visit(page, viewer, f"#/calls?item={three}")
+    visit(page, viewer, f"#/calls?{CALL_DATES}&item={three}")
     expect(line(page, three)).to_contain_text("Starts a conversation by hand")
     expect(line(page, first)).to_have_count(0)
 
 
 def _search(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str]) -> None:
     press = activate(page, viewer, keyboard_only)
-    visit(page, viewer, "#/search?kind=call")
+    visit(page, viewer, f"#/search?{CALL_DATES}&kind=call")
     settled(page)
     sort = page.get_by_role("combobox", name="Sort by")
     _select(page, viewer, keyboard_only, sort, "shortest", "End")
