@@ -86,3 +86,65 @@ def test_mobile_broadcast_nr(tmp_path, capsys, entry, wide, bad_crc, interleaved
     rng = np.random.default_rng(49)
     noise = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype("<c8")
     assert not read(noise, found=False)
+
+
+def test_nr_mixed_scs_table_13_2_decodes_sib1(monkeypatch):
+    from airsweeper import nr_sib
+    from tests.mobile_broadcast import nr_mixed_table_13_2
+
+    iq, rate, centre = nr_mixed_table_13_2()
+    mib = {
+        "coreset_zero": 0,
+        "search_space_zero": 0,
+        "k_ssb": 0,
+        "common_scs_hz": 30000,
+        "dmrs_type_a_position": 2,
+    }
+    assert nr_sib.sib1(iq, rate, centre, 0, 613, 568, (mib, 0, 0), 0, 15000) == {
+        "plmn": "00102",
+        "plmns": ["00102"],
+        "tac": 9,
+        "cell_id": 31,
+    }
+
+
+@pytest.mark.parametrize(
+    ("ssb_scs", "common_scs", "index", "blocks", "offset", "duration"),
+    [
+        (15000, 30000, 0, 24, 5, 2),  # Table 13-2 row 0
+        (15000, 30000, 8, 48, 18, 1),  # Table 13-2 row 8
+        (30000, 15000, 0, 48, 2, 1),  # Table 13-3 row 0
+        (30000, 15000, 6, 96, 28, 1),  # Table 13-3 row 6
+    ],
+)
+def test_nr_mixed_scs_tables_accept_layouts(
+    monkeypatch, ssb_scs, common_scs, index, blocks, offset, duration
+):
+    from airsweeper import nr_sib
+
+    calls = []
+
+    def slot_grid(iq, rate, centre, pos, spacing, low, width):
+        calls.append((spacing, low, width))
+        return np.zeros((14, width), np.complex64)
+
+    monkeypatch.setattr(nr_sib, "_slot_grid", slot_grid)
+    rate = 512 * common_scs
+    iq = np.zeros(rate // (1000 * (common_scs // 15000)), np.complex64)
+    mib = {
+        "coreset_zero": index,
+        "search_space_zero": 0,
+        "k_ssb": 0,
+        "common_scs_hz": common_scs,
+        "dmrs_type_a_position": 2,
+    }
+    ssb_ratio = ssb_scs // 15000
+    ssb_ticks = (2 * 274 + 18 + 2 * ssb_ratio * (1 + 2 // (7 * ssb_ratio))) * common_scs / ssb_scs
+    t = round(ssb_ticks * ssb_scs / common_scs)
+    result = nr_sib.sib1(iq, rate, 0, 0, 613, t, (mib, 0, 0), 0, ssb_scs)
+    assert result == {"sib1": "no checked SIB1"}
+    assert calls
+    spacing, low, width = calls[0]
+    assert spacing == common_scs
+    assert width == blocks * 12
+    assert low == -120 * ssb_scs - offset * 12 * common_scs

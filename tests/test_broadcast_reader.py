@@ -175,7 +175,13 @@ def test_broadcast_does_not_certify_noise_or_damage(tmp_path, monkeypatch, name,
         centre, width = 938_000_000, 220_000
     if noise:
         iq = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype(np.complex64)
-    assert not _read(tmp_path, iq, rate, centre, width, name).observations
+    observations = _read(tmp_path, iq, rate, centre, width, name).observations
+    if name == "metadata-gsm" and not noise:
+        ((_, fields),) = observations
+        assert fields["passed"] is True and fields["check"] == "GSM SCH parity"
+        assert "cell_id" not in fields
+    else:
+        assert not observations
 
 
 def test_gsm_r_scan_selection_includes_the_public_reader():
@@ -232,6 +238,10 @@ def test_harvest_cli_public_broadcast(tmp_path, monkeypatch, protocol, quality):
     broadcast = [row for _, row in rows if row.get("decoder", "").startswith("metadata-")]
     assert broadcast and all(row["metadata_only"] for row in broadcast)
     checked = [(mode, row) for mode, row in rows if row.get("passed") is True]
+    if quality == "damage" and protocol == "gsm":
+        assert len(checked) == 1 and checked[0][1]["check"] == "GSM SCH parity"
+        assert "cell_id" not in checked[0][1]
+        return
     if quality != "checked":
         assert not checked
         return

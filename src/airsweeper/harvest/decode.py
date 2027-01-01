@@ -143,7 +143,7 @@ def reader_context(name: str) -> ReaderContext:
         return ReaderContext(
             amateur.HISTORY.get(mode, 0),
             amateur.RIGHT.get(mode, 0),
-            adjacent=mode in amateur.CALLS,
+            adjacent=mode in amateur.CALLS and mode != "broadcast-fm",
         )
     if name == "packet-dmr":
         from airsweeper.listen_dmr import DATA_LOOKAHEAD
@@ -1399,6 +1399,17 @@ def _scan(
             )
             probes = mobile.Probes(samples, meta.rate_hz)
 
+        attempted = Counter()
+        fallback = {}
+
+        def publish_mobile(req, cells, start, size):
+            broadcasts[req] = {
+                "transmitters": cells,
+                "search_start_s": start / meta.rate_hz,
+                "search_duration_s": size / meta.rate_hz,
+            }
+            searching.remove(req)
+
         def on_mobile(block):
             if not searching:
                 return
@@ -1411,13 +1422,17 @@ def _scan(
                             found[req.decoder] = mobile.search(iq, meta, None, req.decoder)
                         timings[req.decoder] += time.monotonic() - before
                     cells = mobile.in_tuning(found[req.decoder], req.tuning)
-                    if cells:
-                        broadcasts[req] = {
-                            "transmitters": cells,
-                            "search_start_s": start / meta.rate_hz,
-                            "search_duration_s": iq.size / meta.rate_hz,
-                        }
-                        searching.remove(req)
+                    attempted[req] += 1
+                    checked = any(cell.get("cell_id") is not None for cell in cells)
+                    if cells and (checked or req not in fallback):
+                        fallback[req] = (cells, start, iq.size)
+                    if checked:
+                        publish_mobile(req, cells, start, iq.size)
+                    elif attempted[req] >= probes.total:
+                        if req in fallback:
+                            publish_mobile(req, *fallback[req])
+                        elif req in searching:
+                            searching.remove(req)
 
         frames = source(
             work,
@@ -1986,6 +2001,27 @@ def _scan(
             started = time.monotonic()
         for req, facts in broadcasts.items():
             declarations[req].update(classification="broadcast", facts=facts)
+            protocol = req.decoder.removeprefix("metadata-")
+            parties = []
+            for cell in facts.get("transmitters", []):
+                if not isinstance(cell, dict) or type(cell.get("cell_id")) is not int:
+                    continue
+                plmns = cell.get("plmns")
+                plmn = plmns[0] if isinstance(plmns, list) and plmns else cell.get("plmn")
+                if not isinstance(plmn, str):
+                    continue
+                tac = cell.get("tac")
+                value = (
+                    f"{plmn}/{tac}/{cell['cell_id']}"
+                    if type(tac) is int
+                    else f"{plmn}/{cell['cell_id']}"
+                )
+                if protocol == "lte":
+                    parties.append({"scheme": "lte-cell", "role": "sender", "value": value})
+                elif protocol == "nr":
+                    parties.append({"scheme": "nr-cell", "role": "sender", "value": value})
+            if parties:
+                declarations[req]["parties"] = parties
         for req, group in tracks.items():
             if req not in errors:
                 before = time.monotonic()

@@ -187,7 +187,7 @@ def _redsea_text(monkeypatch) -> dict[str, Any]:
 def test_ac2_readers_emit_indexable_text(monkeypatch):
     assert _mpt_text()["encoding"] == "mpt1343-ascii"
     assert _nxdn_text()["encoding"] == "ascii"
-    assert _redsea_text(monkeypatch)["certainty"] == "measured"
+    assert _redsea_text(monkeypatch)["certainty"] == "decoded"
 
 
 def test_ac2_reader_text_reaches_sqlite_and_search(world, tmp_path):

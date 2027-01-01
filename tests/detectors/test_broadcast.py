@@ -82,6 +82,11 @@ def test_rds_checked_metadata():
         "pi": "FACE",
         "pty": 10,
         "radiotext": "TEST1 RADIOTEXT ON AIRSWEEPER",
+        "tp": False,
+        "ta": False,
+        "ms": True,
+        "station": "TEST FM1",
+        "di": 0,
     }
     # A new PI, an AF list length followed by one VHF channel, then 2B with a text change.
     groups = [0xABCD, 0, 0xE101, 0, 0xABCD, 0x2800, 0xABCD, 0x4142, 0xABCD, 0x2811, 0xABCD, 0x4344]
@@ -89,6 +94,9 @@ def test_rds_checked_metadata():
         "pi": "ABCD",
         "pty": 0,
         "af_khz": [87600],
+        "tp": False,
+        "ta": False,
+        "ms": False,
     }
 
 
@@ -276,3 +284,129 @@ def test_short_cut_requires_a_checked_run() -> None:
             if hits:
                 assert hits[0].certainty == Certainty.DECODED
                 assert int(hits[0].facts["rds_blocks"]) >= 5
+
+
+def test_rds_extended_public_groups() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    # 4A clock time with +60 minute local offset (MJD 60000, 12:30 UTC).
+    mjd, hour, minute, half_hours = 60000, 12, 30, 2
+    clock_b = (4 << 12) | ((mjd >> 15) & 3)
+    clock_c = ((mjd & 0x7FFF) << 1) | (hour >> 4)
+    clock_d = ((hour & 15) << 12) | (minute << 6) | half_hours
+    # 3A ODA with AID CD46 and TMC system variant 0, location table 7.
+    oda_b = (3 << 12) | 22
+    oda_c = (0 << 14) | (7 << 6)
+    oda_d = 0xCD46
+    # 12A RT+ with two content tags (11A is declared as TMC ODA above).
+    plus_b = (12 << 12) | 0x18 | 1
+    plus_c = (5 << 7) | (1 << 1)
+    plus_d = (10 << 5) | 2
+    # 8A clear TMC alert with event code 101, extent 2 and location 0x1234.
+    alert_b = (8 << 12) | 0x08
+    alert_c = (2 << 11) | 101
+    alert_d = 0x1234
+    # 14A EON AFs, transmitter frequency, linkage, PTY/TA, PIN and broadcaster data.
+    eon = 0xFADE
+    groups = [
+        (0xFACE, clock_b, clock_c, clock_d),
+        (0xFACE, oda_b, oda_c, oda_d),
+        (0xFACE, plus_b, plus_c, plus_d),
+        (0xFACE, alert_b, alert_c, alert_d),
+        (0xFACE, (14 << 12) | 4, 0x0102, eon),
+        (0xFACE, (14 << 12) | 5, 0x0003, eon),
+        (0xFACE, (14 << 12) | 12, 0x8000 | 123, eon),
+        (0xFACE, (14 << 12) | 13, (22 << 11) | 1, eon),
+        (0xFACE, (14 << 12) | 14, (5 << 11) | (12 << 6) | 9, eon),
+        (0xFACE, (14 << 12) | 15, 0xABCD, eon),
+    ]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    stamp = datetime(1858, 11, 17, tzinfo=UTC)
+    from datetime import timedelta
+
+    utc = (stamp + timedelta(days=mjd, hours=hour, minutes=minute)).isoformat()
+    assert fields["ct_utc"] == utc and fields["lto_minutes"] == 60
+    assert fields["ct_local"] == (stamp + timedelta(days=mjd, hours=13, minutes=30)).isoformat()
+    assert fields["oda"] == [{"group": "11A", "aid": "CD46", "message": oda_c}]
+    assert fields["tmc_system"] == {
+        "encrypted": False,
+        "is_on_alt_freqs": False,
+        "location_table": 7,
+    }
+    assert fields["rt_plus"] == [
+        {
+            "item_running": True,
+            "item_toggle": 1,
+            "tags": [
+                {"content_type": 8, "start": 5, "length": 2},
+                {"content_type": 4, "start": 10, "length": 3},
+            ],
+        }
+    ]
+    assert fields["tmc_alerts"] == [
+        {
+            "duration": 0,
+            "diversion": False,
+            "direction": "+",
+            "extent": 2,
+            "event_codes": [101],
+            "location": 0x1234,
+        }
+    ]
+    assert fields["eon"] == [
+        {
+            "pi": "FADE",
+            "tp": False,
+            "af_khz": [87600, 87700],
+            "kilohertz": 87800,
+            "has_linkage": True,
+            "linkage_set": 123,
+            "pty": 22,
+            "ta": True,
+            "pin": {"day": 5, "hour": 12, "minute": 9},
+            "broadcaster_data": "ABCD",
+        }
+    ]
+
+
+def test_rds2_streams_decode_type_c_groups(monkeypatch) -> None:
+    from airsweeper.detectors.broadcast import rds2_streams
+    from airsweeper.synth import broadcast as synth_broadcast
+    from airsweeper.synth.base import bits_of, crc
+
+    groups = [((1 << 14) | (5 << 8) | 0x41, 0x1234, 0x5678, 0x9ABC)] * 6
+
+    def type_c_bits(count):
+        out = []
+        for a, b, c, d in groups:
+            for value, offset in zip(
+                (a, b, c, d),
+                (
+                    synth_broadcast.OFFSETS[0],
+                    synth_broadcast.OFFSETS[1],
+                    0x350,
+                    synth_broadcast.OFFSETS[3],
+                ),
+                strict=True,
+            ):
+                data = bits_of(value, 16)
+                check = crc(data, synth_broadcast.CHECK_POLYNOMIAL, 10) ^ offset
+                out.append(np.concatenate((data, bits_of(check, 10))))
+        bits = np.concatenate(out)
+        while bits.size < count:
+            bits = np.concatenate((bits, bits))
+        return bits[:count]
+
+    monkeypatch.setattr(synth_broadcast, "_rds_bits", type_c_bits)
+    rds = synth_broadcast._rds(2.0)
+    t = np.arange(rds.size) / synth_broadcast.RATE
+    multiplex = sum(rds * np.cos(2 * np.pi * hz * t) for hz in (66500.0, 71250.0, 76000.0))
+    iq = fm(multiplex, synth_broadcast.RATE)
+    rows = rds2_streams(iq, int(synth_broadcast.RATE))
+    assert {row["stream"] for row in rows} == {1, 2, 3}
+    assert all(
+        row["fid"] == 1 and row["channel"] == 5 and row["app_data"] == "41123456789abc"
+        for row in rows
+    )

@@ -21,6 +21,7 @@ class Probes:
         size = min(samples, rate * 2 // 5)
         last = samples - size
         self.starts = deque(sorted({0, last // 2, last}))
+        self.total = len(self.starts)
         self.buffer = np.empty(size, np.complex64)
         self.offset = 0
 

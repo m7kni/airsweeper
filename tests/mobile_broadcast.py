@@ -258,3 +258,38 @@ def nr_recording(
     frame = np.concatenate(waveform)
     iq = np.tile(frame, 2).astype(np.complex64)
     return iq, rate, centre
+
+
+def nr_mixed_table_13_2() -> tuple[IQ, int, int]:
+    """SSB 15 kHz, PDCCH/SIB1 30 kHz, TS 38.213 table 13-2 row 0 (24 RBs, 2 symbols, offset 5)."""
+    pci = 613
+    common, fft_size = 30000, 512
+    rate = fft_size * common
+    low_sc = -120
+    grid = np.zeros((14, fft_size), np.complex64)
+    bundles = [7, 3, 0, 4]
+    rb = sorted(bundle * 3 + i for bundle in bundles for i in range(3))
+    pilot = np.array(rb)[:, None] * 12 + np.array([1, 5, 9])
+    data = np.array(rb)[:, None] * 12 + np.array([0, 2, 3, 4, 6, 7, 8, 10, 11])
+    dci = _symbols(_DCI15, pci).reshape(2, -1)
+    for t in (0, 1):
+        seed = ((1 << 17) * (t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
+        grid[t, low_sc + pilot.ravel()] = _qpsk(_gold(seed, 144))[
+            (np.array(rb)[:, None] * 3 + np.arange(3)).ravel()
+        ]
+        grid[t, low_sc + data.ravel()] = dci[t]
+    values = iter(_symbols(_DATA15, (65535 << 15) + pci).reshape(-1, 144))
+    indices = np.array(tuple(range(4, 16)))[:, None] * 12 + np.arange(12)
+    k = indices.ravel()
+    for t in range(5, 12):
+        if t in (5, 9):
+            seed = ((1 << 17) * (t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
+            grid[t, low_sc + k[::2]] = _qpsk(_gold(seed, 288))[k[::2] // 2]
+        else:
+            grid[t, low_sc + k] = next(values)
+    waveform = []
+    for symbol, carriers in enumerate(grid):
+        cp = 36 + (8 if symbol % 14 == 0 else 0)
+        body = np.fft.ifft(carriers, norm="ortho")
+        waveform.extend((body[-cp:], body))
+    return np.concatenate(waveform).astype(np.complex64), rate, 0
