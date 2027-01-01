@@ -364,6 +364,109 @@ def test_calls_speech_filter(world: World, monkeypatch) -> None:
     assert client.get(path).status_code == 200  # ordinary Calls remains available
 
 
+def test_archive_batches_keep_whole_reception_families(world: World) -> None:
+    from airsweeper.viewer import speech_status
+
+    pg = world.pg
+    first = data.Recording("speech-archive", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    first.add("calls", "dmr", **calls.lamp(10, "original", source="EX-1"))
+    first.add("calls", "dmr", **calls.lamp(20, "conflict", source="EX-2"))
+    first.add("calls", "dmr", **calls.lamp(30, "rejected", source="EX-3"))
+    for n in range(1_000):
+        first.add("calls", "airband-am", 40 + 3 * n, seconds=1, status="audio")
+    later = data.Recording("speech-archive-later", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    later.add("calls", "dmr", **calls.lamp(10.05, "preferred", source="EX-1"))
+    later.add("calls", "dmr", **calls.lamp(35, "barred", source="EX-4"))
+    load(world, first)
+    load(world, later)
+    listen_conversations.rebuild(pg, replica=True)
+    audio = {
+        Path(mp3).stem.removeprefix("ex-lamp-"): (event, key)
+        for mp3, event, key in pg.execute(
+            "SELECT c.mp3,e.id,e.event_key FROM call c JOIN event e ON e.id=c.event_id "
+            "WHERE c.mp3 IS NOT NULL"
+        )
+    }
+    original, preferred = audio["original"][0], audio["preferred"][0]
+    assert pg.execute(
+        "SELECT copy_of FROM conversation_members WHERE call=%s", (preferred,)
+    ).fetchone() == (original,)
+    pg.execute(
+        """INSERT INTO viewer.reception_choice
+        SELECT array_agg(ref ORDER BY ref),max(ref) FILTER (WHERE id=%s) FROM (
+            SELECT e.id,e.event_key||r.uid::text AS ref FROM event e
+            JOIN recording r ON r.id=e.recording_id WHERE e.kind='call' AND e.id=ANY(%s)) calls""",
+        (preferred, [original, preferred]),
+    )
+    conflict, barred = audio["conflict"][0], audio["barred"][0]
+    pg.execute(
+        """UPDATE event e SET uid=a.uid,event_key_bytes=a.event_key_bytes
+        FROM event a WHERE e.id=%s AND a.id=%s""",
+        (barred, conflict),
+    )
+    pg.execute("UPDATE call SET restricted=true WHERE event_id=%s", (barred,))
+    reject, reject_key = audio["rejected"]
+    transcript_queue.register(pg, "invented-a")
+    transcript_queue.register(pg, "invented-b", backend="nvidia")
+    pg.execute(
+        """INSERT INTO transcript (event_key,model,version,state,failure,attempts,priority,
+        settings,run_started,source,digest) VALUES(%s,%s,'invented-a','failed','rejected_text',3,1,
+        '{"rejected_versions":["invented-a"]}',now(),'openvino','invented-rejection')""",
+        (reject_key, GENERAL),
+    )
+    client = world.browser()
+    assert client.get(PROGRESS).json() == {"state": "too_large", "models": []}
+    pinned = client.get(
+        "/api/v1/calls/conversations",
+        params={
+            "view": "rows",
+            "speech": json.dumps({"model": GENERAL, "state": "waiting", "generation": "f" * 32}),
+        },
+    )
+    assert (pinned.status_code, pinned.json()["error"]["code"]) == (410, "list_expired")
+
+    async def slices(conn):
+        after = 0
+        output = []
+        while True:
+            # The exact SELECT used by the persistent writer, without the 0110 tables yet.
+            result = await conn.execute(
+                (
+                    speech_status._ARCHIVE_UNITS
+                    + """
+                    SELECT (SELECT max(event_id) FROM seed),u.model,u.state,u.id,u.allowed
+                    FROM (VALUES(1)) one LEFT JOIN units u ON true"""
+                ).encode(),
+                speech_status._params([AIR, GENERAL]) | {"after": after, "take": 250},
+            )
+            rows = await result.fetchall()
+            after = rows[0][0]
+            if after is None:
+                return output
+            output.extend(row[1:] for row in rows if row[1] is not None)
+
+    units = world.run(slices)
+    assert sorted(
+        (event, state, allowed) for model, state, event, allowed in units if model == GENERAL
+    ) == sorted(
+        [
+            (preferred, "waiting", True),
+            (conflict, "not_allowed", False),
+            (barred, "not_allowed", False),
+            (reject, "waiting", True),
+        ]
+    )
+    assert sum(model == AIR and state == "not_allowed" for model, state, _, _ in units) == 1_000
+    assert len({(model, event) for model, _, event, _ in units}) == len(units) == 1_004
+
+    pg.execute(
+        """UPDATE transcript SET settings='{"rejected_versions":["invented-a","invented-b"]}'
+        WHERE event_key=%s AND model=%s""",
+        (reject_key, GENERAL),
+    )
+    assert (GENERAL, "failed", reject, True) in world.run(slices)
+
+
 def test_speech_selector_http(tmp_path: Path) -> None:
     path = "/api/v1/calls/conversations"
     with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
@@ -372,10 +475,13 @@ def test_speech_selector_http(tmp_path: Path) -> None:
         schema = freeze["content"]["application/json"]["schema"]
         check = Draft202012Validator(document).evolve(schema=schema)
         check.validate({"speech": {"model": GENERAL, "version": "invented", "score_below": 0}})
+        check.validate({"speech": {"model": GENERAL, "state": "waiting", "generation": "f" * 32}})
         check.validate({"filter": {"kinds": ["call"]}})  # older client request
         for selector in (
             {"state": "waiting"},
             {"model": GENERAL, "state": "no speech"},
+            {"model": GENERAL, "state": "waiting", "generation": "wrong"},
+            {"model": GENERAL, "generation": "f" * 32},
             {"model": GENERAL, "score_below": 0.25},
             {"model": GENERAL, "version": "invented", "score_below": True},
             {"model": GENERAL, "version": "invented", "score_below": float("nan")},

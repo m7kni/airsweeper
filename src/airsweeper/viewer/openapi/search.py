@@ -118,11 +118,13 @@ SCHEMAS = {
             "state": _SPEECH_STATE,
             "version": S | {"maxLength": 200},
             "score_below": N | {"minimum": -1e39, "maximum": 1e39},
+            "generation": S | {"pattern": "^[a-f0-9]{32}$"},
         },
     )
     | {
         "description": "One registered speech model. Omit state for all its states. "
-        "score_below is exclusive and requires an exact version and done (or no state). Missing scores never match."
+        "score_below is exclusive and requires an exact version and done (or no state). Missing scores never match. "
+        "For an unfiltered row drill-down by state, pass the generation from speech coverage to expire on a change."
     },
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),

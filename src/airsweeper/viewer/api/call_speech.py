@@ -1,5 +1,6 @@
-"""The bounded worklist behind a Calls speech filter and a Coverage drill-down."""
+"""The Calls speech worklist and its indexed archive-scale state drill-down."""
 
+import hmac
 import json
 import math
 import re
@@ -13,7 +14,7 @@ from psycopg import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from airsweeper.viewer import refresh, speech_status
+from airsweeper.viewer import paging, refresh, speech_status
 from airsweeper.viewer.api.changes import tables
 from airsweeper.viewer.api.search import _filter, _limit, _there
 from airsweeper.viewer.api.summary import _open
@@ -25,6 +26,7 @@ from airsweeper.viewer.query import match as matching
 from airsweeper.viewer.query.filter import Filter
 
 _Row = dict[str, Any]
+_BUCKET = "generation=%(_generation)s AND model=%(_model)s AND state=%(_state)s"
 _HITS = """SELECT e.id,coalesce(m.conversation,'call '||e.id) AS name
     FROM unnest(%(_units)s::bigint[],%(_keys)s::text[],%(_recordings)s::uuid[]) u(id,key,recording)
     CROSS JOIN LATERAL (SELECT * FROM event WHERE id=u.id AND kind='call' AND event_key=u.key OFFSET 0) e
@@ -35,9 +37,10 @@ _HITS = """SELECT e.id,coalesce(m.conversation,'call '||e.id) AS name
 @dataclass(frozen=True)
 class _Asked:
     model: str
-    state: str | None
+    state: speech_status.SpeechState | None
     version: str | None
     below: float | None
+    generation: UUID | None = None
 
 
 def _selector(value: Any) -> _Asked:
@@ -46,15 +49,33 @@ def _selector(value: Any) -> _Asked:
             value = json.loads(value)
         except (ValueError, RecursionError) as error:
             raise Problem("bad_filter", "speech must be a JSON object.") from error
-    if not isinstance(value, dict) or value.keys() - {"model", "state", "version", "score_below"}:
-        raise Problem("bad_filter", "speech takes model, state, version and score_below.")
-    model, state, version, below = (
-        value.get(key) for key in ("model", "state", "version", "score_below")
-    )
+    if not isinstance(value, dict) or value.keys() - {
+        "model",
+        "state",
+        "version",
+        "score_below",
+        "generation",
+    }:
+        raise Problem(
+            "bad_filter", "speech takes model, state, version, score_below and generation."
+        )
+    model, version, below = (value.get(key) for key in ("model", "version", "score_below"))
+    state = next((one for one in speech_status.STATES if one == value.get("state")), None)
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", model):
         raise Problem("bad_filter", "Choose one speech model.")
-    if "state" in value and state not in speech_status.STATES:
+    if "state" in value and state is None:
         raise Problem("bad_filter", "Choose a speech queue state.")
+    if "generation" in value:
+        generation = value["generation"]
+        if (
+            not isinstance(generation, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", generation)
+            or state is None
+            or "score_below" in value
+            or "version" in value
+        ):
+            raise Problem("bad_filter", "Choose one speech state with the archive generation.")
+        return _Asked(model, state, None, None, UUID(generation))
     if "score_below" in value:
         if (
             type(below) not in (float, int)
@@ -110,16 +131,12 @@ class _Work:
     marker: str
 
     def reading(self, event: int) -> _Row:
-        unit = self.units[event]
-        score = self.quality.get(event)
-        return {"model": unit.model, "state": unit.state} | (
-            {"version": score[0], "score": score[1]} if score else {}
-        )
+        return _reading(self.units[event], self.quality.get(event))
 
 
 async def _work(conn: AsyncConnection, asked: _Asked, given: Filter) -> _Work:
     await conn.execute("SET LOCAL jit=off")
-    projection = await speech_status.project(conn)
+    projection = await speech_status.project(conn, derived=False)
     if projection.state == "too_large":
         raise Problem(
             "speech_too_large", "This copy is too large for a complete speech worklist.", 409
@@ -167,9 +184,107 @@ async def _work(conn: AsyncConnection, asked: _Asked, given: Filter) -> _Work:
     return _Work(hits, groups, by_event, quality, members, match, marker)
 
 
-def _same(work: _Work, marker: Any) -> None:
-    if marker is not None and marker != work.marker:
-        raise Problem("list_expired", "The speech worklist changed. Load it again.", 410)
+def _expired() -> Problem:
+    return Problem(
+        "list_expired", "The speech worklist changed. Load it again from the start.", 410
+    )
+
+
+def _same(wanted: str, marker: Any) -> None:
+    if marker is not None and marker != wanted:
+        raise _expired()
+
+
+@dataclass(frozen=True)
+class _Archive:
+    generation: UUID
+    model: str
+    state: speech_status.SpeechState
+    total: int
+    marker: str
+
+    def params(self) -> _Row:
+        return {"_generation": self.generation, "_model": self.model, "_state": self.state}
+
+    def cursor(self, given: Filter, place: paging._Place) -> str:
+        at = "archive." + paging._seal(place)
+        return at + "." + search._sign(self.marker, given, at)
+
+    def anchor(self, given: Filter, after: str) -> paging._Place:
+        found = re.fullmatch(r"(archive\.[A-Za-z0-9_-]{1,150})\.([a-f0-9]{32})", after)
+        if not found or not hmac.compare_digest(
+            found[2], search._sign(self.marker, given, found[1])
+        ):
+            raise _expired()
+        return paging._open(found[1].removeprefix("archive."))
+
+
+async def _archive(
+    conn: AsyncConnection, asked: _Asked, given: Filter, view: str
+) -> _Archive | None:
+    # Coverage and Operations link to these exact units, not a group of cards.
+    # The general Calls filter still has its existing bounded, live contract.
+    if (
+        view != "rows"
+        or not asked.state
+        or asked.below is not None
+        or given not in (Filter(), Filter(kinds=("call",)))
+    ):
+        if asked.generation is not None:
+            raise Problem("bad_filter", "An archive generation lists calls by speech state only.")
+        return None
+    published = await speech_status.archive(conn)
+    generation = published.generation if published else None
+    if asked.generation is not None and asked.generation != generation:
+        raise Problem(
+            "list_expired", "The speech totals changed. Open the list again from the totals.", 410
+        )
+    if published is None or generation is None:
+        return None
+    if asked.model not in published.models:
+        raise Problem("speech_unavailable", "This speech model's worklist is not available.", 503)
+    marker = search._sign("speech archive", given, repr((generation, asked.model, asked.state)))
+    return _Archive(
+        generation, asked.model, asked.state, published.total(asked.model, asked.state), marker
+    )
+
+
+async def _archive_page(
+    conn: AsyncConnection, archive: _Archive, given: Filter, after: str | None, limit: int
+) -> tuple[list[_Row], str | None, list[str]]:
+    params = archive.params() | {"_take": limit + 1}
+    before = ""
+    if after is not None:
+        anchor = archive.anchor(given, after)
+        params |= {"_t": anchor.t, "_uid": anchor.uid, "_recording": anchor.recording}
+        before = "AND (t,uid,recording)<(%(_t)s,%(_uid)s,%(_recording)s)"
+    found_rows = await (
+        await conn.execute(
+            f"""SELECT event,key,t,uid,recording,playable FROM viewer_derived.speech_unit
+            WHERE {_BUCKET} {before} ORDER BY t DESC,uid DESC,recording DESC LIMIT %(_take)s""",
+            params,
+        )
+    ).fetchall()
+    units = [
+        speech_status.SpeechUnit(archive.model, archive.state, key, recording.hex, event, sound)
+        for event, key, _, _, recording, sound in found_rows[:limit]
+    ]
+    match = await matching.compile(conn, replace(given, kinds=("call",)), now=datetime.now(UTC))
+    items = await search._items(conn, match, [u.event for u in units], previews=False)
+    quality = await speech_status.quality(conn, archive.model, units)
+    for unit, row in zip(units, items, strict=True):
+        row.update(speech=_reading(unit, quality.get(unit.event)), sound=unit.playable)
+    following = None
+    if len(found_rows) > limit:
+        _, _, t, uid, recording, _ = found_rows[limit - 1]
+        following = archive.cursor(given, paging._Place(0, t, uid, recording))
+    return items, following, match.notes
+
+
+def _reading(unit: speech_status.SpeechUnit, score: tuple[str, float] | None) -> _Row:
+    return {"model": unit.model, "state": unit.state} | (
+        {"version": score[0], "score": score[1]} if score else {}
+    )
 
 
 def _offset(work: _Work, after: str | None, view: str) -> int:
@@ -178,7 +293,7 @@ def _offset(work: _Work, after: str | None, view: str) -> int:
     found = re.fullmatch(r"([a-f0-9]{32})\.([1-9][0-9]{0,4})\.(rows|cards)", after)
     if not found or found[3] != view:
         raise Problem("list_expired", "Load the speech worklist from the start.", 410)
-    _same(work, found[1])
+    _same(work.marker, found[1])
     return int(found[2])
 
 
@@ -193,38 +308,23 @@ async def page(request: Request) -> JSONResponse:
         )
     limit = _limit(request)
     async with _open(request) as conn:
-        work = await _work(conn, asked, given)
-        start = _offset(work, params.get("after"), view)
-        end = start + limit
-        if view == "rows":
-            ids = [row["id"] for row in work.hits[start:end]]
-            items = await search._items(conn, work.match, ids, previews=False)
-            for event, row in zip(ids, items, strict=True):
-                row.update(speech=work.reading(event), sound=work.units[event].playable)
-            total = len(work.hits)
+        archive = await _archive(conn, asked, given, view)
+        after = params.get("after")
+        if archive is not None:
+            items, after, notes = await _archive_page(conn, archive, given, after, limit)
+            total, marker = archive.total, archive.marker
         else:
-            groups = list(work.groups)[start:end]
-            items = await conversations._cards(
-                conn, work.match, work.members, dict.fromkeys(groups), previews=False
-            )
-            by_ref = {(unit.key, unit.recording): event for event, unit in work.units.items()}
-            for name, card in zip(groups, items, strict=True):
-                group = work.groups[name]
-                units = [work.units[event] for event in reversed(group)]
-                card.update(
-                    speech=work.reading(by_ref[card["key"], card["recording"]]),
-                    sound=any(unit.playable for unit in units),
-                    transcribed=sum(unit.state == "done" for unit in units),
-                    members=[
-                        {"key": u.key, "recording": u.recording, "sound": u.playable} for u in units
-                    ],
-                    matching=len(units),
-                )
-            total = len(work.groups)
+            if after and after.startswith("archive."):
+                raise _expired()
+            work = await _work(conn, asked, given)
+            start = _offset(work, after, view)
+            items, total = await _live_page(conn, work, view, start, start + limit)
+            marker, notes = work.marker, work.match.notes
+            end = start + limit
+            after = f"{marker}.{end}.{view}" if end < total else None
         state = await refresh.status(conn)
     for row in items:
         row["title"] = row["title"] or title(row["type"])
-    after = f"{work.marker}.{end}.{view}" if end < total else None
     return JSONResponse(
         {
             **state,
@@ -234,7 +334,7 @@ async def page(request: Request) -> JSONResponse:
             "titles": {name: title(name) for name in given.types},
             "items": items,
             "total": total,
-            "marker": work.marker,
+            "marker": marker,
             "after": after,
             "sort": "newest",
             "complete": after is None,
@@ -243,24 +343,56 @@ async def page(request: Request) -> JSONResponse:
             "last_recorded": None,
             "indexing": False,
             "empty": "no_matches" if not total else None,
-            "notes": work.match.notes,
+            "notes": notes,
         }
     )
+
+
+async def _live_page(
+    conn: AsyncConnection, work: _Work, view: str, start: int, end: int
+) -> tuple[list[_Row], int]:
+    if view == "rows":
+        ids = [row["id"] for row in work.hits[start:end]]
+        items = await search._items(conn, work.match, ids, previews=False)
+        for event, row in zip(ids, items, strict=True):
+            row.update(speech=work.reading(event), sound=work.units[event].playable)
+        return items, len(work.hits)
+    groups = list(work.groups)[start:end]
+    cards = await conversations._cards(
+        conn, work.match, work.members, dict.fromkeys(groups), previews=False
+    )
+    by_ref = {(unit.key, unit.recording): event for event, unit in work.units.items()}
+    for name, card in zip(groups, cards, strict=True):
+        units = [work.units[event] for event in reversed(work.groups[name])]
+        card.update(
+            speech=work.reading(by_ref[card["key"], card["recording"]]),
+            sound=any(unit.playable for unit in units),
+            transcribed=sum(unit.state == "done" for unit in units),
+            members=[{"key": u.key, "recording": u.recording, "sound": u.playable} for u in units],
+            matching=len(units),
+        )
+    return cards, len(work.groups)
 
 
 async def count(request: Request, *, arrivals: bool = False) -> JSONResponse:
     asked, given, _, view = _request(request.query_params)
     async with _open(request) as conn:
-        work = await _work(conn, asked, given)
         marker = request.query_params.get("marker")
         if arrivals and marker is None:
             raise Problem("bad_filter", "Give the marker of the speech worklist.")
-        _same(work, marker)
+        archive = await _archive(conn, asked, given, view)
+        if archive is not None:
+            _same(archive.marker, marker)
+            total = archive.total
+        else:
+            work = await _work(conn, asked, given)
+            _same(work.marker, marker)
+            total = len(work.hits) if view == "rows" else len(work.groups)
     if arrivals:
         return JSONResponse({"count": 0, "state": "exact"})
     return JSONResponse(
         {
-            "count": len(work.hits) if view == "rows" else len(work.groups),
+            "count": total,
             "state": "exact",
             "after": None,
         }
@@ -272,14 +404,27 @@ async def freeze(request: Request, body: _Row) -> JSONResponse:
         raise Problem(
             "bad_filter", "A speech selection takes the same filter and marker as its page."
         )
-    asked, given, _, _ = _request(body)
+    asked, given, _, view = _request(body)
     async with tables(request.app.state.db.edit()) as conn:
         await _there(conn)
-        work = await _work(conn, asked, given)
-        _same(work, body.get("marker"))
-        selection, items = await bulk.freeze(
-            conn,
-            "e.kind='call' AND e.id=ANY(%(ids)s::bigint[])",
-            {"ids": [row["id"] for row in work.hits]},
-        )
+        archive = await _archive(conn, asked, given, view)
+        if archive is None:
+            work = await _work(conn, asked, given)
+            _same(work.marker, body.get("marker"))
+            selection, items = await bulk.freeze(
+                conn,
+                "e.kind='call' AND e.id=ANY(%(ids)s::bigint[])",
+                {"ids": [row["id"] for row in work.hits]},
+            )
+        else:
+            _same(archive.marker, body.get("marker"))
+            selection, items = await bulk.freeze(
+                conn,
+                f"""e.kind='call' AND e.id IN (
+                    SELECT event FROM viewer_derived.speech_unit WHERE {_BUCKET})""",
+                archive.params(),
+            )
+            # Editing uses READ COMMITTED. A moved source rolls back the selection.
+            if await _archive(conn, asked, given, view) != archive or items != archive.total:
+                raise _expired()
     return JSONResponse({"selection": str(selection), "items": items, "filter": given.json()})
