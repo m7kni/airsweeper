@@ -458,14 +458,19 @@ def test_zero_bit_sensor_corroborates_and_keeps_partial(monkeypatch):
     import json
     from types import SimpleNamespace
 
+    rate = 1_000_000
+    rng = np.random.default_rng(43)
+    iq = (rng.normal(size=300_000) + 1j * rng.normal(size=300_000)) * 0.003
+    for start in (50_000, 200_000):
+        iq[start : start + 10_000] += 1.0
+    iq = iq.astype(np.complex64)
+
     def read(*reports):
         lines = b"\n".join(json.dumps(report).encode() for report in reports)
         monkeypatch.setattr(
             listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=lines)
         )
-        return list(
-            listen_sensors.read(np.ones(2000, complex), 250_000, "sensor-rtl433", partials=True)
-        )
+        return list(listen_sensors.read(iq, rate, "sensor-rtl433", partials=True))
 
     one = {
         "model": "Nexus-TH",
@@ -473,9 +478,9 @@ def test_zero_bit_sensor_corroborates_and_keeps_partial(monkeypatch):
         "id": 42,
         "temperature_C": 19,
         "humidity": 51,
-        "time": 0.1,
+        "time": 0.650,
     }
-    two = {**one, "time": 0.2}
+    two = {**one, "time": 0.800}
     [(_, check, partial)] = read(one)
     assert check is None and partial["partial_decode"]["reason"] == "no_check"
     assert partial["decoded"]["temperature_C"] == 19
@@ -490,3 +495,32 @@ def test_zero_bit_sensor_corroborates_and_keeps_partial(monkeypatch):
         check is None and row["partial_decode"]["reason"] == "no_check"
         for _, check, row in mismatched
     )
+
+
+def test_weak_sensor_needs_separate_bursts_not_report_times(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    rate = 1_000_000
+    rng = np.random.default_rng(41)
+    iq = (rng.normal(size=300_000) + 1j * rng.normal(size=300_000)) * 0.003
+    iq[150_000:160_000] += 1.0
+    first = {
+        "model": "Renault-0435R",
+        "id": 7,
+        "temperature_C": 25,
+        "mic": "CRC",
+        "time": 0.750,
+    }
+    reports = (first, {**first, "time": 0.754})
+    lines = b"\n".join(json.dumps(report).encode() for report in reports)
+    monkeypatch.setattr(
+        listen_sensors, "run_program", lambda *a, **kw: SimpleNamespace(stdout=lines)
+    )
+    rows = list(listen_sensors.read(iq.astype(np.complex64), rate, "sensor-rtl433"))
+    assert len(rows) == 2
+    for _, check, fields in rows:
+        assert check == "rtl_433 CRC (8 bits)"
+        assert fields["certainty"] == "unconfirmed"
+        assert "parties" not in fields and not fields.get("measurements")
+        assert fields["temperature_C"] == 25

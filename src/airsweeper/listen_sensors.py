@@ -244,7 +244,6 @@ def _corroborated(events, iq, rate, pad, disputed, *, repeated=False):
     cuts = list(spans(iq, rate))
     starts = [a for a, _ in cuts]
     reports = {}
-    by_time = {}
     for n, event in candidates:
         if "time" not in event:
             continue
@@ -262,7 +261,6 @@ def _corroborated(events, iq, rate, pad, disputed, *, repeated=False):
                 )
             )
         key = (device, values)
-        by_time.setdefault(key, []).append((sensors._start(event), n))
         at = round(sensors._start(event) * rate) - pad
         i = bisect_right(starts, at) - 1
         if i < 0 or at >= cuts[i][1]:
@@ -275,13 +273,6 @@ def _corroborated(events, iq, rate, pad, disputed, *, repeated=False):
         for group in bursts.values()
         for key in group
     }
-    if len(cuts) <= 1:
-        # A continuous synthetic carrier has no burst boundary to split. Fall
-        # back to distinct report times, never a second copy of one instant.
-        for rows in by_time.values():
-            times = sorted(t for t, _ in rows)
-            if len(times) > 1 and max(times) - min(times) >= 0.001:
-                supported.update(n for _, n in rows)
     return supported
 
 
