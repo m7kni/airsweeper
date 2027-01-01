@@ -13,6 +13,8 @@ from airsweeper import listen_home, listen_meters, listen_search
 
 _PROTOCOLS = ("ramses2", "wmbus", "mbus-2400", "mbus-n-b")
 _MAX_FRAMES = 1000
+# The transaction-level writer lock also used by listen_search and listen_replace.
+_LOADER_LOCK = 119323301
 _KEY = "clear_telemetry_replay"
 _METER_FIELDS = (
     "manufacturer_code",
@@ -30,14 +32,32 @@ _RECORD_FIELDS = (
     "software_version",
 )
 
+# Check metadata on the server before returning any bytes. Like the loader,
+# a checked column cannot override a partial marker. Only explicitly clear
+# values may override the default of treating an unexpected marker as barred.
 _SELECT = """
     SELECT f.id, f.t, f.raw, f.fields->%s::text,
         ARRAY(SELECT m.name FROM radio.measurement m WHERE m.event_id=f.id)
     FROM radio.frame f JOIN radio.protocol p ON p.id=f.protocol_id
     WHERE p.name=%s AND f.recording_id=%s AND f.t >= %s AND f.t < %s
         AND f.checked='passed' AND NOT f.encrypted
-        AND f.fields#>'{decoded,protected}' IS DISTINCT FROM 'true'::jsonb
-        AND (f.fields IS NULL OR jsonb_typeof(f.fields)='object')
+        AND NOT EXISTS (
+            SELECT FROM (VALUES (f.fields), (f.fields->'decoded'), (f.fields->'facts')) envelope(meta)
+            WHERE jsonb_typeof(meta)<>'object' OR meta ? 'partial_decode'
+                OR EXISTS (
+                    SELECT FROM unnest(ARRAY['protected','encrypted','metadata_only',
+                        'air_interface_encryption','payload_skipped','protected_voice']) marker(key)
+                    WHERE meta ? key AND meta->key <> 'false'::jsonb
+                )
+                OR EXISTS (
+                    SELECT FROM unnest(ARRAY['complete','passed','payload_checked']) marker(key)
+                    WHERE meta ? key AND meta->key <> 'true'::jsonb
+                )
+                OR (meta ? 'checked' AND meta->'checked' NOT IN ('true'::jsonb, '"passed"'::jsonb))
+                OR (meta ? 'security_mode' AND meta->'security_mode' <> '0'::jsonb)
+                OR (meta ? 'certainty' AND meta->'certainty' NOT IN ('"decoded"'::jsonb, '"measured"'::jsonb))
+                OR (meta ? 'payload_state' AND meta->'payload_state' <> '"complete"'::jsonb)
+        )
         AND octet_length(f.raw) BETWEEN 8 AND 290
     ORDER BY f.t, f.id LIMIT %s
 """
@@ -56,6 +76,11 @@ _INSERT = """
             AND ep.role IN ('sender','source','device') HAVING count(DISTINCT ep.party_id)=1
     ) owner ON true
     ON CONFLICT(event_id,name) DO NOTHING
+"""
+_DIRTY = """
+    INSERT INTO radio.dirty_recording(recording,revision)
+    SELECT uid,gen_random_uuid() FROM radio.recording WHERE id=%s
+    ON CONFLICT(recording) DO UPDATE SET revision=excluded.revision
 """
 
 
@@ -112,14 +137,23 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
     """Preview or add facts to one recording and UTC window in one transaction."""
     _check_scope(protocol, recording_id, start, stop, limit)
     with pg.transaction():
-        pg.execute(
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" + ("" if apply else " READ ONLY")
-        )
+        if apply:
+            # Take the writer lock before observing the selection, and lock
+            # the chosen rows against direct changes until commit.
+            pg.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            (locked,) = pg.execute(
+                "SELECT pg_try_advisory_xact_lock(%s)", (_LOADER_LOCK,)
+            ).fetchone()
+            if not locked:
+                raise ReplayRefused(
+                    "search copy writer is busy; stop the importer and preview again"
+                )
+        else:
+            pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         pg.execute("SET LOCAL statement_timeout = '5s'")
         pg.execute("SET LOCAL lock_timeout = '1s'")
-        rows = pg.execute(
-            _SELECT, (_KEY, protocol, recording_id, start, stop, limit + 1)
-        ).fetchall()
+        query = _SELECT + (" FOR NO KEY UPDATE OF f" if apply else "")
+        rows = pg.execute(query, (_KEY, protocol, recording_id, start, stop, limit + 1)).fetchall()
         if len(rows) > limit:
             raise ReplayRefused("frame limit exceeded; narrow the window")
         changes = []
@@ -139,8 +173,11 @@ def replay(pg, *, protocol, recording_id, start, stop, limit, apply=False):
         count = sum(len(change["readings"]) for change in changes)
         if apply and changes:
             patch = Jsonb(changes)
-            pg.execute(_UPDATE, (_KEY, patch, _KEY))
+            updated = pg.execute(_UPDATE, (_KEY, patch, _KEY)).rowcount
             count = pg.execute(_INSERT, (patch,)).rowcount
+            if updated or count:
+                pg.execute(_DIRTY, (recording_id,))
+                pg.execute("SELECT pg_notify('viewer_load','')")
     return {"selected_frames": len(rows), "changed_frames": len(changes), "new_measurements": count}
 
 

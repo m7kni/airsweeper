@@ -693,6 +693,39 @@ The connection reads the radio schema in a read-only transaction. The
 local harvest database still supplies sample ranges and receives all
 writes. Resynchronise the replica after a successful run.
 
+### Replay clear telemetry from stored frames
+
+Use this on a **disposable offline PostgreSQL search copy**, with the `search`
+extra installed. Replay does not open recordings. Only use frames you are
+allowed to decode, and keep the copy private. Stop any importer before applying.
+
+Preview one protocol and numeric recording ID, with an inclusive start and an
+exclusive stop. This example uses invented values. Replace them and supply a
+private connection settings file readable only by its owner.
+
+```sh
+python -m airsweeper.viewer.telemetry_replay --dsn-file ./offline-copy.dsn \
+  --protocol wmbus --recording-id 42 \
+  --start 2025-01-05T00:00:00Z --stop 2025-01-05T00:05:00Z --limit 100
+```
+
+Preview is read-only and reports counts, not frame contents. If they match your
+selection, repeat with `--apply`. The window can cover at most 31 days. The
+limit must be between 1 and 1000 and counts eligible rows before their wire
+checks. If too many rows match, narrow the window. If a writer is busy, wait
+for it to stop and preview again.
+
+Replay adds facts and missing readings. It does not change raw frames, existing
+readings or the harvest database. A later import that replaces a frame also
+replaces its replay facts and readings. After an apply that changed rows, let
+the viewer's refresh worker catch up before checking device summaries. The
+command marks that recording for refresh; it does not run the worker itself.
+
+Run the command with `--help` for supported protocols. Marked, uncertain and
+protected frames stay untouched. A good wire check does not make an unsupported
+payload readable. Replay does not recover PRIOS or Wize application readings,
+or readings from compact meter data without its matching record layout.
+
 ## Plan satellite passes
 
 Use `python -m airsweeper.satellite_passes_cli --help` from the installed
