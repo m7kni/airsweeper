@@ -550,7 +550,7 @@ def test_recording_archive_picker(night: Night) -> None:
     page = reply.json()
     assert [row["recording"] for row in page["recordings"]] == [oldest]
     assert page["after"]
-    next_page = night.get("", **filters, after=page["after"])
+    next_page = night.get("", 200, **filters, after=page["after"])
     assert [row["recording"] for row in next_page["recordings"]] == [newer]
     assert next_page["after"] is None
     assert night.get("", 400, sort="longest", after=page["after"])["error"]["code"] == "bad_place"
