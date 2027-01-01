@@ -1,0 +1,69 @@
+"""CRC-checked myenergi RF packets, without guessing the layouts of other lengths.
+
+The RF length is not an Ethernet or UDP subpacket length. In particular the
+Interceptor 0x3730 clamp layout is not a specification for a 38-byte RF frame.
+Use the short Eddi record's published serial and the detector's proven radio
+measurements. Leave the remaining wire bytes as received, not interpreted.
+"""
+
+from collections.abc import Iterator
+
+import numpy as np
+from numpy.typing import NDArray
+
+from airsweeper.detectors import mains
+from airsweeper.detectors.base import Context
+from airsweeper.model import Certainty
+
+NAME = "listen_mains"
+VERSION = 1
+MODES = ("mains-energy",)
+CHECK = "myenergi CRC-16"
+
+
+def _fields(frame: bytes) -> dict:
+    facts = mains._facts(frame)
+    item: dict = {
+        **facts,
+        "frame_length": frame[0],
+        "frame_hex": frame.hex(),
+        "layout": "wire length and payload; preamble, sync and CRC removed",
+    }
+    measurements = []
+    for name, value in facts.items():
+        if name.startswith("voltage"):
+            measurements.append({"name": name.removesuffix("_v"), "unit": "V", "value": value})
+        elif name == "frequency_hz":
+            measurements.append({"name": "frequency", "unit": "Hz", "value": value})
+    if measurements:
+        item["measurements"] = measurements
+    # mqtt-energi, Eddi type 1: serial is at 0x1e relative to a length at
+    # 0x18. Require both the established RF length and the type word.
+    if frame[0] == 30 and frame[2] ^ 0x7D == 0x10 and frame[3] ^ 0x7C == 0x35:
+        serial = int.from_bytes(bytes(frame[i] ^ (0x7F - i) for i in range(6, 10)), "little")
+        if serial not in (0, 0xFFFFFFFF):
+            item["device_type"] = "eddi"
+            item["parties"] = [{"role": "device", "scheme": "mains-energy", "value": str(serial)}]
+    return item
+
+
+def read(
+    iq: NDArray[np.complex64],
+    rate: int,
+    mode: str,
+    *,
+    context: Context | None = None,
+) -> Iterator[tuple[float, str, dict]]:
+    """Read one tuned cut. Pass the original recording context when processing windows."""
+    if mode not in MODES or rate < 200_000:
+        return
+    certainty, attempts = mains._budget(context or Context(0, rate, iq.size / rate))
+    if certainty != Certainty.DECODED:
+        return
+    # Avoid allocating a resampled copy of the whole recording. A frame is
+    # under 8 ms; own each start in one second and look ahead by 10 ms.
+    for start in range(0, iq.size, rate):
+        cut = iq[start : start + rate + rate // 100]
+        for delay, frame in mains._frames(cut, rate, set(), attempts):
+            if delay < 1 and frame[0] in mains._TYPES:
+                yield start / rate + delay, CHECK, _fields(frame)
