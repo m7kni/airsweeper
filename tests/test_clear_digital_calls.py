@@ -10,6 +10,7 @@ import psycopg
 import pytest
 
 from airsweeper import (
+    cli,
     listen,
     listen_automatic,
     listen_embed,
@@ -80,6 +81,10 @@ def test_real_clear_dmr_output_queues_and_displays(postgres, tmp_path, monkeypat
     assert job.historical and job.protocol == "dmr"
     reading = {"text": "thank you", "start": 0, "end": 0.1, "confidence": 0.8}
     assert transcript_queue.save(pg, job, "synthetic", "thank you", [reading], None)
+    documents = pg.execute(
+        "SELECT text FROM document WHERE event_id=%s AND part='transcript'", (job.event,)
+    ).fetchall()
+    assert len(documents) == 1 and "thank you" in documents[0][0], documents
 
     async def read_back():
         async with await psycopg.AsyncConnection.connect(dsn.read_text()) as conn:
@@ -89,7 +94,6 @@ def test_real_clear_dmr_output_queues_and_displays(postgres, tmp_path, monkeypat
     reply = asyncio.run(read_back())
     assert reply["encrypted"] is False
     assert [one["text"] for one in reply["transcripts"]] == ["thank you"]
-    assert any("thank you" in one["text"] for one in reply["texts"])
 
 
 @pytest.mark.parametrize("text", ["thank you", "thanks", "goodbye", "bye"])
@@ -163,7 +167,7 @@ def test_local_embedding_still_refuses_protected_content(fields):
 
 
 def test_local_embedding_endpoint_receives_previously_filtered_text(postgres, tmp_path):
-    pg, _ = postgres
+    pg, dsn = postgres
     accepted = [
         "Please move the vehicle",
         "xyzzy qvark",
@@ -195,5 +199,18 @@ def test_local_embedding_endpoint_receives_previously_filtered_text(postgres, tm
             allowed='{pocsag}',gateway=%s""",
             (listen_embed.gateway(settings),),
         )
-        listen_embed.embed(pg, settings, True)
+        assert (
+            cli.main(
+                [
+                    "listen",
+                    "embed",
+                    "--dsn-file",
+                    str(dsn),
+                    "--settings",
+                    str(tmp_path / "embedding.json"),
+                    "--execute",
+                ]
+            )
+            == 0
+        )
     assert sorted(received) == sorted(accepted)
