@@ -197,6 +197,52 @@ def test_application_rejection_keeps_link_check(tmp_path, monkeypatch, damage):
         assert "text" not in row["decoded"] and "frame_hex" not in row["decoded"]
 
 
+@pytest.mark.parametrize("mode", ["acars", "vdl2"])
+@pytest.mark.parametrize("state", ["absent", "no-result", "confirmed"])
+@pytest.mark.parametrize(
+    ("label", "text", "app", "decoded"),
+    [
+        pytest.param(
+            "MA", "A0010", "miam", {"file_transfer_abort": {"file_id": 1, "reason": 0}}, id="miam"
+        ),
+        pytest.param(
+            "H1", "OHMAVEVTVA==", "ohma", {"err": 0, "version": "1", "text": "TEST"}, id="ohma"
+        ),
+    ],
+)
+def test_application_fallback_keeps_envelope(
+    tmp_path, monkeypatch, mode, state, label, text, app, decoded
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
+    if state == "no-result":
+        _tool(
+            tmp_path,
+            "decode_acars_apps",
+            f"import sys\nassert sys.stdin.read() == {f'd {label} {text}\n'!r}\nprint({text!r})",
+        )
+    elif state == "confirmed":
+        _helper(tmp_path, label, text, {app: decoded})
+    frame = _embedded(text, label=label)
+    iq = acars.burst(text, label=label) if mode == "acars" else vdlreader.burst(frame)
+    ((kind, row),), _ = _harvest(iq, mode)
+    fields = row["decoded"]
+    assert kind == "messages" and row["passed"]
+    if state == "confirmed":
+        assert fields["application"] == app and fields[app] == decoded
+        assert not {"text", "frame_hex", "layout"} & fields.keys()
+    else:
+        assert fields.get("text") == text, "checked envelope text lost on application miss"
+        assert not {"application", app} & fields.keys()
+        if mode == "acars":
+            assert fields["frame_hex"] == frame[12:-1].hex()
+            assert fields["layout"] == "ARINC 618 mode through BCS, including parity"
+        else:
+            assert not {"frame_hex", "layout"} & fields.keys()
+    ((_, private),), _ = _harvest(iq, mode, retain=False)
+    assert private["passed"] and private["decoded"] == {}
+
+
 def test_miam_keeps_structure_not_file_body(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
