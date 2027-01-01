@@ -304,19 +304,32 @@ def test_harvest_publishes_weather_pictures(
         return b""
 
     monkeypatch.setattr(listen_space, "_run", external)
-    shapes = [
-        ("lrpt", 137_100_000, 1_000_000, 200_000),
-        ("hrpt", 1_700_000_000, 8_000_000, 3_000_000),
-    ]
-    for mode, centre, rate, width in shapes:
-        # A short recording is enough for the stand-in. The predicted pass lasts one second.
-        write_scene(tmp_path, mode, np.ones(rate // 8, dtype="c8"), centre, rate)
-        path = tmp_path / f"{mode}.sigmf-meta"
-        doc = json.loads(path.read_bytes())
-        doc["global"]["airsweeper:passes"] = [
-            {"start": 0, "end": 1, "hz": centre, "mode": mode, "norad": 123, "doppler_hz": [0, 0]}
-        ]
-        path.write_text(json.dumps(doc))
+    lrpt = ("lrpt", 137_100_000, 1_000_000, 200_000)
+    for index, (mode, centre, rate, width) in enumerate(
+        (lrpt, ("hrpt", 1_700_000_000, 8_000_000, 3_000_000), lrpt)
+    ):
+        name = f"weather-{index}"
+        # A short recording is enough for the stand-in. Predicted passes last one second.
+        write_scene(tmp_path, name, np.ones(rate // 8, dtype="c8"), centre, rate)
+        path = tmp_path / f"{name}.sigmf-meta"
+        if index < 2:
+            doc = json.loads(path.read_bytes())
+            doc["global"]["airsweeper:passes"] = [
+                {
+                    "start": 0,
+                    "end": 1,
+                    "hz": centre,
+                    "mode": mode,
+                    "norad": 123,
+                    "doppler_hz": [0, 0],
+                }
+            ]
+            path.write_text(json.dumps(doc))
+        else:
+            # An untracked request must also stage locally, even if listen has an output override.
+            override = tmp_path / "standalone"
+            override.mkdir(mode=0o700)
+            monkeypatch.setenv("SATDUMP_PICTURES", str(override))
         assert (
             main(
                 [
@@ -335,20 +348,22 @@ def test_harvest_publishes_weather_pictures(
         )
     assert (tmp_path / "audio" / filename).is_file(), "Harvest did not publish the checked PNG"
     assert (tmp_path / "audio" / filename).read_bytes() == png
+    assert not list((tmp_path / "standalone").iterdir()), "Harvest wrote outside its media stage"
     root = "[viewer.roots.pictures]\nprefix='/invented/audio'\nfolder='audio'\n"
     with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
         listen_search.initialise(pg)
         listen_search.sync(pg, tmp_path / "harvest.db")
         reader = servers.reader(pg, dsn)
         pictures.catalogue(dsn, reader)
-        expected = {"meteor_m2-x_lrpt", "meteor_hrpt"}
-        assert {
-            row[0] for row in pg.execute("SELECT source FROM viewer_derived.picture")
-        } == expected
+        expected = ["meteor_hrpt", "meteor_m2-x_lrpt", "meteor_m2-x_lrpt"]
+        assert (
+            sorted(row[0] for row in pg.execute("SELECT source FROM viewer_derived.picture"))
+            == expected
+        )
         with TestClient(create_app(settings(tmp_path, root, reader)), "http://localhost") as client:
             found = client.get("/api/v1/pictures")
             assert found.status_code == 200
-            assert {row["source"] for row in found.json()["items"]} == expected
+            assert sorted(row["source"] for row in found.json()["items"]) == expected
             for row in found.json()["items"]:
                 reply = client.get(f"/api/v1/pictures/{row['recording']}/{row['key']}/image")
                 assert reply.status_code == 200

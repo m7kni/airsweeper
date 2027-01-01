@@ -78,6 +78,7 @@ def test_packet_fields_keep_checked_qam():
         "listen_fields dropped checked QAM packets"
     )
     assert [row.get("data_bytes") for _, _, row in rows] == [64, None, None, 100]
+    assert all("frame_hex" not in row for _, _, row in rows)
 
 
 def test_a_burst_across_a_window_edge_is_read_once():
