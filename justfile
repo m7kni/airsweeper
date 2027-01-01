@@ -461,16 +461,16 @@ speech-sources:
     mkdir -p dist/speech
     git archive HEAD LICENSE README.md THIRD_PARTY.md deploy/speech src pyproject.toml uv.lock > dist/speech/build.tar
     tar -tf dist/speech/build.tar | awk '/\.(whl|safetensors|bin|onnx|pt)$/ {bad=1} END {exit bad}'
-    read -r sum url < <(sed -n 's/^ADD --checksum=sha256:\([0-9a-f]*\) \(https:[^ ]*\) .*/\1 \2/p' deploy/speech/Dockerfile)
-    curl --fail --location --retry 3 -o "dist/speech/${url##*/}" "$url"
-    echo "$sum  dist/speech/${url##*/}" | sha256sum -c
+    # Do not collect a different pin from the one shipped in build.tar.
+    tar -xOf dist/speech/build.tar deploy/speech/fetch-ffmpeg.sh | cmp - deploy/speech/fetch-ffmpeg.sh
+    ffmpeg=$(sh deploy/speech/fetch-ffmpeg.sh dist/speech)
     docker run --rm --network none --entrypoint bash speech:ci -euo pipefail -c '
         cd /
         find usr/share/doc opt/model opt/job -type f \( -path "usr/share/doc/*" -o \
             -iname "licen*" -o -iname "notice*" -o -iname "copying*" -o -path "*/licenses/*" \) \
             -print0 | tar -c --null -T -' > dist/speech/notices.tar
     # Name each attachment explicitly: never sweep up a previous build or private inputs.
-    files=(build.tar notices.tar "${url##*/}")
+    files=(build.tar notices.tar "$ffmpeg")
     if [[ ${SPEECH_TAG-speech} != speech ]]; then
         tar -cf dist/speech-sources.tar -C dist/speech "${files[@]}"
         exit 0
