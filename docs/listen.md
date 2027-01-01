@@ -685,6 +685,11 @@ The writer keeps reader fields under `decoded` and copies typed lists to the top
 
 With both `--database` and `--save-data`, use `--mode ax25` for packet radio, including APRS. Centre 300 baud SSB between the two tones. For 1200 baud Bell 202 and 4800 or 9600 baud scrambled direct FSK, tune to the FM carrier. The `il2p` and `fx25` modes also require the inner AX.25 frame check after Reed–Solomon correction. The private store keeps the addresses, path, control, information and frame bytes without the FCS. An IL2P frame without a valid trailer can still count as a detection.
 
+With private database output and data saving enabled, `navtex` saves complete
+checked maritime bulletins and `mains-energy` saves checked myenergi RF frames
+with documented voltage and frequency fields. See [harvest reader selection](operations.md#reader-selection)
+for the limits of these readers. Neither mode produces audio.
+
 With private database output and data saving enabled, `dme` measures pulse pairs and `nav-ident` measures repeated Morse identifiers. These are observations, not navigation advice. For `dvbt-tps`, centre an 8 MHz DVB-T multiplex. The reader saves signalling observations, never programme data.
 
 For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.

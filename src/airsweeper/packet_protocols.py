@@ -178,11 +178,20 @@ PROTOCOLS = (
     _device("ads-b", "modes", 4_000_000, packet_view=False),
     _device("mode-s", "modes", 4_000_000, packet_view=False),
     _device("uat", "uat", 2_500_000, packet_view=False),
+    _device(
+        "mains-energy",
+        "mains",
+        500000,
+        "device_type frame_type frame_length voltage_v voltage_1_v voltage_2_v voltage_3_v frequency_hz",
+    ),
     _device("ramses2", "home", 500000, "opcode symbol_rate variant"),
     _device("zwave", "home", 250000),
     _device("x3d", "home", 500000, "action id model network subtype"),
     PacketProtocol("dsc-vhf", "dsc", narrow=True, packet_view=False),
     PacketProtocol("dsc-mf", "dsc", narrow=True, packet_view=False),
+    PacketProtocol(
+        "navtex", "navtex", narrow=True, named_fields=("b1_station", "b2_subject", "serial")
+    ),
     PacketProtocol("acars", "acars", narrow=True, packet_view=False),
     PacketProtocol("vdl2", "vdlreader", narrow=True, packet_view=False),
 )

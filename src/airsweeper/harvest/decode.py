@@ -209,6 +209,7 @@ _SCOPED_INPUTS = frozenset(
         "detectors/lora.py",
         "detectors/mains.py",
         "detectors/modes.py",
+        "detectors/navtex.py",
         "detectors/packet.py",
         "detectors/polled_fsk.py",
         "detectors/reed_solomon.py",
@@ -219,6 +220,9 @@ _SCOPED_INPUTS = frozenset(
         "detectors/tones.py",
         "detectors/weak_modes.py",
         "dvbt.py",
+        "dvbt2_fec.py",
+        "dvbt2_l1.py",
+        "dvbt2_p1.py",
         "framing.py",
         "gen2.py",
         "growatt_link.py",
@@ -252,8 +256,10 @@ _SCOPED_INPUTS = frozenset(
         "listen_ffsk_sync.py",
         "listen_fx919.py",
         "listen_lj1200.py",
+        "listen_mains.py",
         "listen_modes.py",
         "listen_nav_ident.py",
+        "listen_navtex.py",
         "listen_packet.py",
         "listen_packet_fec.py",
         "listen_paging_batch.py",
@@ -529,7 +535,10 @@ def _scoped_inputs(name: str) -> set[str]:
         "listen_acars.py": ("detectors/aviation.py", "listen_acars_apps.py"),
         "listen_ais.py": ("detectors/hdlc.py",),
         "listen_dsc.py": ("detectors/dsc.py",),
+        "listen_mains.py": ("detectors/mains.py",),
         "listen_modes.py": ("detectors/modes.py",),
+        "listen_navtex.py": ("detectors/navtex.py",),
+        "dvbt2_l1.py": ("dvbt2_fec.py", "dvbt2_p1.py"),
         "listen_uat.py": ("detectors/aviation.py", "detectors/reed_solomon.py"),
         "listen_vdlreader.py": (
             "detectors/aviation.py",
@@ -560,7 +569,7 @@ def _scoped_inputs(name: str) -> set[str]:
         "detectors/sondes.py": ("detectors/hdlc.py",),
         "detectors/weak_modes.py": ("detectors/amateur.py", "detectors/ofdm.py"),
         # Importing the OFDM prefix helpers also loads these modules.
-        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py"),
+        "detectors/ofdm.py": ("dab_fic.py", "dvbt.py", "dvbt2_p1.py"),
         "detectors/widechirp.py": ("detectors/lora.py",),
         "detectors/dsc.py": ("detectors/hdlc.py",),
     }
@@ -737,7 +746,11 @@ def reader_minimum_rate(name: str, original_rate: int) -> int:
     if name == "packet-ramses2":
         # Resampling inside the reader cannot recover detail lost when cutting the clip.
         return min(250_000, original_rate)
-    if name == "dvbt-tps":
+    if name == "packet-mains-energy":
+        from airsweeper.listen_mains import MIN_RATE
+
+        return MIN_RATE
+    if name in signalling.BROADCAST:
         return original_rate
     if name.startswith("packet-") and name[7:] in BEACON_CONTEXT:
         return DEVICES[name[7:]][1]
@@ -1063,7 +1076,7 @@ def publish_pair(staging: Path, work: Work, cut: dict) -> None:
 
 def recogniser(name: str) -> bool:
     return (
-        name == "dvbt-tps"
+        name in signalling.BROADCAST
         or name in DECLARED
         or bool(set(getattr(registry().get(name), "types", ())) & events.METADATA)
     )
@@ -1105,7 +1118,7 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
     declared = tuple(
         (r.tuning.centre, r.tuning.width, 0, 2**63 - 1)
         for r in work.requests
-        if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+        if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
     )
     from . import pass_exchange
 
@@ -1226,7 +1239,7 @@ def _scan(
         protected.update(
             (r.tuning.centre, r.tuning.width)
             for r in work.requests
-            if r.decoder in DECLARED or r.decoder == "dvbt-tps"
+            if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
         )
         # Every retained pass must read the same bytes, even on a different node.
         disk = hashlib.sha256() if work.retain and not work.saved else None
@@ -1428,7 +1441,7 @@ def _scan(
                 and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
-                and not any(r.decoder == "dvbt-tps" for r in by_tune[tune])
+                and not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
             ):
                 encoded = slices.quantise(channel)
             reported = set()
@@ -1519,7 +1532,7 @@ def _scan(
                         row.attempts.append((first, stop, None, "found"))
                     continue
                 if (
-                    metadata_only
+                    (metadata_only and request.decoder not in signalling.BROADCAST)
                     or (restricted and not recogniser(request.decoder))
                     or (
                         work.gate_sensors
@@ -1528,7 +1541,7 @@ def _scan(
                     )
                     or (
                         not (forced or audit)
-                        and request.decoder != "dvbt-tps"
+                        and request.decoder not in signalling.BROADCAST
                         and request not in tracks
                     )
                 ):
@@ -1554,7 +1567,7 @@ def _scan(
                             raw = satellite.read(channel, name[7:], staging)
                             out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
-                            if name == "dvbt-tps":
+                            if name in signalling.BROADCAST:
                                 metadata_only = True
                                 row.restrictions.append((0, 2**63 - 1))
                             history = key_histories[tune] if name == "carrier-keying" else None

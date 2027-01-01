@@ -513,6 +513,24 @@ MODE_NOTES = {
         OBS,
         SYNTH,
     ),
+    "navtex": Detail(
+        "NAVTEX maritime bulletins",
+        "Built-in SITOR-B time diversity and complete bulletin envelope checks",
+        "Station, subject, serial and bulletin text only with data retention enabled",
+        SYNTH,
+    ),
+    "mains-energy": Detail(
+        "myenergi mains energy link",
+        "Built-in FSK framing and CRC-16",
+        "Checked RF frames and documented voltage, frequency and short Eddi identity; no CT layout inferred",
+        SYNTH,
+    ),
+    "dvbt2-l1": Detail(
+        "DVB-T2 L1 signalling",
+        "Built-in P1 and L1 checks (CRC, BCH and LDPC)",
+        "Transmission and checked physical layer pipe parameters; no programmes or retained IQ",
+        SYNTH,
+    ),
     "dvbt-tps": Detail(
         "DVB-T transmission parameters",
         "Built-in TPS search and BCH checks",

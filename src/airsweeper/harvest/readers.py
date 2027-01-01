@@ -55,6 +55,7 @@ BY_TYPE = {
     "telemetry-4fsk": ("telemetry-4fsk",),
     "rfid-uhf": ("gen2-query",),
     "dvb-t": ("dvbt-tps",),
+    "dvb-t2": ("dvbt2-l1",),
     "vor": ("packet-nav-ident",),
     "ndb": ("packet-nav-ident",),
     "ils": ("packet-nav-ident",),
