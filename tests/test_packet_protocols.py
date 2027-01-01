@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from airsweeper import cli, listen_devices, listen_readers, telemetry
+from airsweeper import cli, diagnostics, listen_devices, listen_readers, telemetry
 from airsweeper.harvest import decode, readers
 from airsweeper.packet_protocols import PacketProtocol, registration
 from airsweeper.viewer import fields
@@ -38,16 +38,28 @@ def test_ax25_registration_matches_existing_entry_points(capsys):
     assert mode in pilot.ax25_modes and mode in devices._AX25 and mode in devices._PACKET_TYPES
 
 
-def test_ais_registration_reaches_listen_harvest_and_viewer(capsys):
+def test_ais_registration_reaches_listen_harvest_and_viewer(capsys, receiver):
     assert cli.main(["listen", "modes"]) == 0
     assert capsys.readouterr().out.split().count("ais") == 1, "AIS missing from listen modes"
     assert readers.selection(False)["ais"] == ["ais", "packet-ais"]
     assert listen_readers.PACKET_READERS["ais"] == "listen_ais"
     assert "ais" not in listen_devices.DEVICES
     assert decode.reader_version("packet-ais") == listen_readers.reader("ais").VERSION
-    assert telemetry._decoder("ais", telemetry._DECODERS) == "ais"
     assert {"message_type", "mmsi", "callsign"} <= set(fields.NAMED["ais"])
     assert "ais" in devices._PACKET_TYPES and "ais" not in devices._AX25
+    assert diagnostics.init("listen")
+    try:
+        job = telemetry.start()
+        job.stage("decode", 0.1, "ais")
+        job.finish()
+    finally:
+        telemetry.shutdown()
+    _, spans, _ = test_telemetry.signals(receiver)
+    assert any(
+        attr.key == "radio.decoder" and attr.value.string_value == "ais"
+        for span in spans
+        for attr in span.attributes
+    )
 
 
 def test_ais_harvest_inputs_are_scoped_to_the_reader():

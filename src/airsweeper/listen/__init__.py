@@ -738,7 +738,7 @@ def decode_channel(
                 )
                 continue
             if (
-                mode in ("acars", "dsc-vhf", "dsc-mf")
+                mode in ("acars", "ais", "dsc-vhf", "dsc-mf")
                 and check
                 and fields.get("position_format") == mode
             ):

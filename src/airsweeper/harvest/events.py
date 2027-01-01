@@ -277,6 +277,8 @@ LONG_PACKET_LOOKAHEAD = {
 }
 # M.493 phasing and up to 40 symbol pairs at 1,200 or 100 baud.
 LONG_PACKET_LOOKAHEAD.update({"packet-dsc-vhf": 1, "packet-dsc-mf": 10, "packet-si443x": 6})
+# A maximally stuffed AIS packet finishes within 150 ms of its opening flag.
+LONG_PACKET_LOOKAHEAD["packet-ais"] = 1
 
 
 class LongPacketJoin:

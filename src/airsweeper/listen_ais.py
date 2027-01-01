@@ -17,6 +17,7 @@ NAME = "listen_ais"
 VERSION = 1
 MODES = ("ais",)
 CHECK = "HDLC CRC-16 FCS"
+MIN_RATE = 24_000
 BAUD = 9600
 _NEEDED_LENGTHS = frozenset((1, 2, 3, 4, 5, 9, 12, 14, 18, 19, 21, 24, 27))
 type Event = tuple[float, str, dict]
@@ -276,10 +277,11 @@ def _block(iq: IQ, rate: int) -> Iterator[tuple[float, bytes]]:
         return
     steps = base[1:] * base[:-1].conj()
     power = np.abs(steps)
-    active = power > 0.25 * np.quantile(power, 0.95)
+    # The shortest packet can occupy only about 1% of this block. Keep the
+    # bank's quiet filter tails out of the estimate of the two rails.
+    active = power > 0.25 * np.quantile(power, 0.995)
     if not active.any():
         return
-    # Move the two rails about zero. Ignore quiet gaps when estimating the tuning offset.
     phase = hdlc.smooth(np.clip(np.angle(steps), -1.3, 1.3), hdlc.SAMPLES)
     offset = hdlc.level_between(phase[active])
     base = base * np.exp(-1j * offset * np.arange(len(base))).astype(np.complex64)
@@ -310,7 +312,7 @@ def read(iq: IQ, rate: int, mode: str = "ais") -> Iterator[Event]:
     only make its transmitted bit string longer. There are fewer than 270
     such type/length pairs, so the union bound is under 4e-7 per cut.
     """
-    if iq.ndim != 1 or rate < 24_000 or mode not in MODES:
+    if iq.ndim != 1 or rate < MIN_RATE or mode not in MODES:
         raise ValueError("expected one AIS channel at 24 kS/s or more")
     recent: deque[tuple[float, bytes]] = deque(maxlen=4)
     for start in range(0, len(iq), rate):

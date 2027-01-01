@@ -84,6 +84,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ACARS aviation data | `acars` | `packet-acars` | Built-in AM demodulation, block parity and check sequence | None | Built in | Checked blocks, text and supported positions | Synthetic |
+| Marine AIS | `ais` | `packet-ais` | Built-in 9600-baud GMSK, AIS training and HDLC frame check | None | Built in | Checked positions, vessel and voyage fields, safety text and payload bytes | Synthetic |
 | Automatic Packet Reporting System | `aprs` | `listen-aprs` | Built-in AX.25 frame and report checks | None | Built in | Checked positions, or APRS report rows in the data path | Synthetic |
 | AX.25 packet radio | `ax25` | `packet-ax25` | Built-in demodulation and frame check | None | Built in | Checked frame bytes, addresses and APRS fields | Synthetic |
 | Digital coded squelch | `dcs` | `packet-dcs` | Built-in repeat and code checks | None | Built in | Code, polarity and timing; no speech | Synthetic |
