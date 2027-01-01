@@ -237,7 +237,12 @@ export function startOverlays() {
   drawerOverlay = matchMedia("(max-width: 900px)");
   detailsOverlay = matchMedia("(max-width: 640px)");
   compactRail = matchMedia("(900px < width < 1440px)");
-  compactRail.addEventListener("change", syncList);
+  compactRail.addEventListener("change", () => requestAnimationFrame(() => {
+    // Calls and Search first restore their normal rail as they leave the mobile breakpoint.
+    // Fold the popover after those breakpoint events, unless its controls are already in use.
+    syncList();
+    if (rail && !rail.contains(document.activeElement)) rail.open = false;
+  }));
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !rail?.open || !rail.contains(event.target)) return;
     event.preventDefault();
