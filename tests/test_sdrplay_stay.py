@@ -95,6 +95,20 @@ def test_one_tuner_loses_nothing_between_files(
     )
 
 
+def test_a_visit_may_have_more_paths_than_a_header_holds(
+    live: None, captures: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plan, "LONGEST_S", 0.002)
+    folder = tmp_path / ("long" * 50)
+    folder.mkdir()
+    assert _record(folder, 0.6) == 0
+    metas = _saved(folder / "recordings")
+    assert len(metas) * len(str(folder)) > sdrplay.MAX_HEADER
+    assert captures == ["capture"]
+    samples = _joined(folder, metas)
+    assert np.array_equal(samples, np.arange(samples[0], samples[0] + 6 * RATE // 10))
+
+
 def test_both_tuners_lose_nothing_between_files(
     live: None, captures: list[str], duo_args: list[str], tmp_path: Path
 ) -> None:

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import time
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -161,14 +162,20 @@ class SDRplay:
         return _receive(self.link, deadline)
 
     def request(
-        self, command: str, *, duration: float = 0, stays: Sequence[Stay] = (), **fields: Any
+        self,
+        command: str,
+        *,
+        duration: float = 0,
+        stays: Sequence[Stay] = (),
+        plan: bytes = b"",
+        **fields: Any,
     ) -> tuple[dict[str, Any], bytes]:
         """Ask for one thing. With stays, duration is for one file and each file has its own reply."""
         if not self.child:
             raise SourceError("SDRplay session ended")
         try:
             self.link.settimeout(TIMEOUT)
-            _send(self.link, {"command": command, **fields})
+            _send(self.link, {"command": command, **fields}, plan)
             header, data = self._reply(duration, stays)
             while stays and "files" in header:
                 for stay, result in zip(stays, header["files"], strict=True):
@@ -259,12 +266,16 @@ class SDRplay:
             return {"duration": seconds}
         first = stays[0]
         lengths = [end - begin for begin, end in pairwise((0, *first.ends))]
-        return {
-            "stays": stays,
-            "duration": max(lengths) / first.rate_hz + LOOK_S,
+        plan = {
             "files": [list(map(str, stay.paths)) for stay in stays],
             "lengths": lengths,
             "unit": first.unit,
+        }
+        # A day has thousands of paths, which differ little. They are too long for a header.
+        return {
+            "stays": stays,
+            "duration": max(lengths) / first.rate_hz + LOOK_S,
+            "plan": zlib.compress(json.dumps(plan).encode()),
         }
 
     @staticmethod
@@ -355,17 +366,24 @@ def _wire(capture: Capture) -> dict[str, Any]:
 
 
 def _stay(
-    link: socket.socket, capture: Callable[..., list[Capture]], fields: dict[str, Any]
+    link: socket.socket,
+    capture: Callable[..., Sequence[Capture]],
+    fields: dict[str, Any],
+    data: bytes,
 ) -> list[Capture]:
     """Run one reception and say when each file, or pair of files, is finished."""
-    files, lengths, unit = fields.pop("files"), fields.pop("lengths"), fields.pop("unit")
-    stays = [Stay(list(map(Path, paths)), lengths, fields["rate_hz"], unit) for paths in files]
+    plan = json.loads(zlib.decompress(data))
+    stays = [
+        Stay(list(map(Path, paths)), plan["lengths"], fields["rate_hz"], plan["unit"])
+        for paths in plan["files"]
+    ]
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(capture, **fields, stays=stays)
         try:
             for captures in zip(*(stay.captures(job) for stay in stays), strict=True):
                 _send(link, {"files": [_wire(capture) for capture in captures]})
-            return job.result()
+            # Each file has reported its own gaps. Those of a whole day may not fit in one reply.
+            return [replace(capture, gaps=()) for capture in job.result()]
         finally:
             for stay in stays:
                 stay.stop()
@@ -412,7 +430,7 @@ def _serve(link: socket.socket) -> None:
         stream = None
         try:
             while True:
-                fields, _ = _receive(link)
+                fields, plan = _receive(link)
                 header: dict[str, Any] = {}
                 data = b""
                 command = fields.pop("command")
@@ -426,8 +444,8 @@ def _serve(link: socket.socket) -> None:
                     try:
                         if command == "capture":
                             fields["path"] = Path(fields["path"])
-                            if "files" in fields:
-                                (capture,) = _stay(link, device.capture_stay, fields)
+                            if plan:
+                                (capture,) = _stay(link, device.capture_stay, fields, plan)
                             else:
                                 capture = device.capture(**fields)
                             header = _wire(capture)
@@ -440,8 +458,8 @@ def _serve(link: socket.socket) -> None:
                     fields["other"] = Radio(**fields["other"])
                     try:
                         captures = (
-                            _stay(link, device.capture_pair, fields)
-                            if "files" in fields
+                            _stay(link, device.capture_pair, fields, plan)
+                            if plan
                             else device.capture_pair(**fields)
                         )
                     except StreamOverflowError:
