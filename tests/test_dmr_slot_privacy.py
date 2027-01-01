@@ -142,6 +142,50 @@ def test_separate_corroborated_emb_runs_keep_time_local_evidence(tmp_path):
     assert parts[2][0].wav == calls[2].wav
 
 
+@pytest.mark.parametrize(
+    ("second_start", "cycles"),
+    [(1.08, (0, 6, 18, 24)), (0.72, (0, 6, 12, 18))],
+)
+def test_adjacent_corroborated_emb_calls_keep_their_own_evidence(tmp_path, second_start, cycles):
+    rng = np.random.default_rng(9)
+
+    def frame_at(step, lcss):
+        frame = f.dmr_superframe(rng, f.BS_VOICE)
+        frame[2][116:148] ^= 1  # No complete embedded LC can override the PI bit.
+        private = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | lcss, 7), f.RESIDUE_16_7, 9)
+        frame[step][108:116], frame[step][148:156] = private[:8], private[8:]
+        return frame
+
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    first = [idle] * 36
+    for cycle in cycles:
+        first[cycle : cycle + 6] = frame_at(4, 2)
+    second = [idle] * 36
+    # One sample of lead puts the first burst's CACH inside the detector window.
+    iq = np.pad(f.dmr_iq(f.dmr_downlink(rng, first, second)), (1, 0))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert len(privacy) == 1
+    tx = Transmission(0, len(iq), 0, "dmr")
+    calls = [
+        Call(tmp_path / "first.wav", 0, 0.72, slot=1, code=f"CC {f.COLOUR:02d}"),
+        Call(
+            tmp_path / "second.wav",
+            round(second_start * 48000),
+            0.72,
+            slot=1,
+            code=f"CC {f.COLOUR:02d}",
+        ),
+    ]
+    parts = listen_dmr.voice_calls(calls, rows, tx, privacy)
+    assert [call.encrypted for call, _ in parts] == [True, True]
+    assert all(call.wav is None for call, _ in parts)
+    assert [fields.get("privacy_evidence") for _, fields in parts] == [
+        "EMB indication",
+        "EMB indication",
+    ]
+
+
 def test_clear_alias_and_gps_survive_an_encrypted_voice_lc():
     rows, _ = listen_dmr.read(signalling_call(np.random.default_rng(5), private=True), 48000)
     assert [fields["type"] for _, _, fields in rows] == [
