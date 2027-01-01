@@ -87,6 +87,10 @@ def _clear_frames():
         _resource(_sds(b"\x82\x04\x35\x01OK", sender=42), address=100),
         _resource(_sds(tl_store, sender=42), address=5001),
         _resource(_sds(tl_external, sender=42), address=5001),
+        _resource(
+            _sds(b"\x02\x01Hello", sender=42, optional=_external_subscriber_optional("+441234567")),
+            address=100,
+        ),
         _resource(_sds(lip_data, sender=42, bits=len(lip_bits)), address=100),
     ]
 
@@ -122,7 +126,7 @@ def test_tetra_clear_sds_long_lip_and_headers_decoded(tmp_path):
     positions = [row["decoded"] for row in batch.positions]
 
     texts = {row["text"]: row for row in messages if "text" in row}
-    assert set(texts) == {"A^£", "Ω雪🙂", "OK", "testmessage", "hi"}
+    assert set(texts) == {"A^£", "Ω雪🙂", "OK", "testmessage", "hi", "Hello"}
     addressed = texts["A^£"]
     assert addressed["protocol_id"] == 2 and addressed["destination"] == 100
     assert addressed["source"] == 42 and addressed["certainty"] == "decoded"
@@ -154,6 +158,10 @@ def test_tetra_clear_sds_long_lip_and_headers_decoded(tmp_path):
         "forward_address_type": "external-subscriber-number",
         "forward_subscriber_number": "+441234567",
     }
+    optional = texts["Hello"]
+    assert optional["external_subscriber_number"] == "+441234567"
+    assert optional["optional_elements"] is True and optional["certainty"] == "decoded"
+    assert optional["frame_hex"] and optional["data_hex"]
 
     assert positions
     fix = positions[0]
@@ -206,7 +214,14 @@ def test_tetra_clear_sds_headers_and_long_lip_persist_through_listen(tmp_path):
             """SELECT text,raw,fields FROM messages
             WHERE protocol='tetra' AND passed=1 AND text IS NOT NULL"""
         ).fetchall()
-        assert {text for text, _, _ in saved} == {"A^£", "Ω雪🙂", "OK", "testmessage", "hi"}
+        assert {text for text, _, _ in saved} == {
+            "A^£",
+            "Ω雪🙂",
+            "OK",
+            "testmessage",
+            "hi",
+            "Hello",
+        }
         for text, raw, fields in saved:
             decoded = json.loads(fields)["decoded"]
             assert decoded["text"] == text
@@ -216,6 +231,7 @@ def test_tetra_clear_sds_headers_and_long_lip_persist_through_listen(tmp_path):
         typed = {text: json.loads(fields)["decoded"] for text, _, fields in saved}
         assert typed["testmessage"]["store_forward_control"]["forward_address_ssi"] == 0x010203
         assert typed["hi"]["store_forward_control"]["forward_subscriber_number"] == "+441234567"
+        assert typed["Hello"]["external_subscriber_number"] == "+441234567"
         # The document projection keeps text rows as message documents.
         with closing(sqlite3.connect(database)) as docs_db:
             docs_db.row_factory = sqlite3.Row
@@ -225,7 +241,7 @@ def test_tetra_clear_sds_headers_and_long_lip_persist_through_listen(tmp_path):
             for *_, kind, _, _, _, body, _, _ in documents
             if kind == "message"
         }
-        assert {"A^£", "Ω雪🙂", "OK", "testmessage", "hi"} <= message_texts
+        assert {"A^£", "Ω雪🙂", "OK", "testmessage", "hi", "Hello"} <= message_texts
         position = db.execute(
             """SELECT format,latitude,longitude,altitude,check_kind,passed,raw IS NOT NULL
             FROM positions JOIN messages ON messages.id=positions.message
@@ -283,12 +299,21 @@ def test_tetra_clear_sds_headers_and_long_lip_persist_through_harvest_retain(tmp
             """SELECT text,raw,fields FROM messages
             WHERE protocol='tetra' AND passed=1 AND text IS NOT NULL"""
         ).fetchall()
-        assert {text for text, _, _ in saved} == {"A^£", "Ω雪🙂", "OK", "testmessage", "hi"}
+        assert {text for text, _, _ in saved} == {
+            "A^£",
+            "Ω雪🙂",
+            "OK",
+            "testmessage",
+            "hi",
+            "Hello",
+        }
         for text, raw, fields in saved:
             decoded = json.loads(fields)["decoded"]
             assert decoded["text"] == text
             assert raw is not None and decoded["frame_hex"]
             assert decoded["parties"] and decoded["source"] == 42
+        typed = {text: json.loads(fields)["decoded"] for text, _, fields in saved}
+        assert typed["Hello"]["external_subscriber_number"] == "+441234567"
         position = db.execute(
             """SELECT format,latitude,longitude,altitude,check_kind,passed
             FROM positions JOIN messages ON messages.id=positions.message
@@ -331,5 +356,26 @@ def test_tetra_clear_sds_with_optional_external_subscriber_number(tmp_path):
     assert message["text"] == "Hello"
     assert message["protocol_id"] == 2 and message["destination"] == 100
     assert message["source"] == 42 and message["frame_hex"] and message["data_hex"]
+    assert message["external_subscriber_number"] == "+441234567"
+    assert message["optional_elements"] is True and message["certainty"] == "decoded"
     assert {"scheme": "tetra-ssi", "role": "sender", "value": "42"} in message["parties"]
     assert {"scheme": "tetra-ssi", "role": "receiver", "value": "100"} in message["parties"]
+
+
+def test_tetra_clear_sds_malformed_optional_keeps_payload(tmp_path):
+    # A truncated external subscriber number must not consume the fill marker
+    # or invent digits, but the clear SDS text and frame stay retained.
+    body = "".join(format("0123456789*#+".index(char), "04b") for char in "+441234567")
+    optional = "1" + "1" + "0010" + format(len(body), "011b") + body[:-4]
+    frame = _resource(_sds(b"\x02\x01Hello", sender=42, optional=optional), address=100)
+    rows = [
+        row["decoded"]
+        for row in _batch(tmp_path, _downlink(frame)).messages
+        if row["decoded"].get("type") == "sds"
+    ]
+    assert rows
+    message = rows[0]
+    assert message["text"] == "Hello"
+    assert message["optional_elements"] is True
+    assert "external_subscriber_number" not in message
+    assert message["frame_hex"] and message["data_hex"]

@@ -1068,7 +1068,49 @@ def _location(data, size, info):
     return False
 
 
-def _cmce(take, info):
+_EXTERNAL_SUBSCRIBER_DIGITS = "0123456789*#+"
+
+
+def _sds_options(take, info, tail_ok=None):
+    """Optional elements for D-SDS-DATA and D-STATUS (EN 300 392-2 tables 14.13, 14.14).
+
+    Both PDUs have no Type 2 elements, so the M-bit follows the O-bit directly.
+    Parse the clear external subscriber number and skip other length-delimited
+    elements. If the optional section is malformed or does not end at the PDU
+    boundary, keep the already decoded clear payload without adding optional
+    fields.
+    """
+    info["optional_elements"] = bool(take(1))
+    if not info["optional_elements"]:
+        return
+    parsed = {}
+    try:
+        more = take(1)
+        while more:
+            identifier = take(4)
+            length = take(11)
+            if not length:
+                return
+            if identifier == 2:  # External subscriber number, table 14.86.
+                if length % 4 or not 4 <= length <= 96:
+                    return
+                digits = []
+                for _ in range(length // 4):
+                    digit = take(4)
+                    if digit >= 13:  # Table 14.59: 13-15 are reserved.
+                        return
+                    digits.append(_EXTERNAL_SUBSCRIBER_DIGITS[digit])
+                parsed["external_subscriber_number"] = "".join(digits)
+            else:
+                take(length)
+            more = take(1)
+    except ValueError:
+        return
+    if tail_ok is None or tail_ok():
+        info.update(parsed)
+
+
+def _cmce(take, info, tail_ok=None):
     info["certainty"] = "decoded"
     kind = take(5)
     info["cmce_pdu"] = kind
@@ -1092,9 +1134,7 @@ def _cmce(take, info):
     elif not _sds(take, info, prefix):
         return False
     if not info.get("payload_skipped"):
-        info["optional_elements"] = bool(take(1))
-        if info["optional_elements"] and kind != 8:
-            return False
+        _sds_options(take, info, tail_ok)
     info.update(calling_party_type=party, source=source)
     if extension is not None:
         info.update(
@@ -1146,7 +1186,7 @@ def _sds(take, info, prefix):
     return True
 
 
-def _network(take, info):
+def _network(take, info, tail_ok=None):
     # Only clear MAC-RESOURCE headers with a subscriber identity, not a management address.
     for key, width in (
         ("fill", 1),
@@ -1207,7 +1247,7 @@ def _network(take, info):
         info["_exact_pdu"] = True
         return _mm(take, info)
     if discriminator == 2:
-        return _cmce(take, info)
+        return _cmce(take, info, tail_ok)
     if discriminator != 5 or "broadcast_address" not in info:
         return False
     kind = take(3)
@@ -1345,6 +1385,15 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
         "parties": cell["parties"].copy(),
         "measurements": [],
     }
+
+    def optional_tail_ok():
+        # The optional section must end at the length boundary or immediately
+        # before the clause 23.4.3 fill marker and trailing zeroes.
+        if info.get("fill"):
+            markers = np.flatnonzero(bits[:limit])
+            return bool(markers.size) and at == int(markers[-1]) and not bits[at + 1 : limit].any()
+        return at == limit
+
     try:
         kind = take(2)
         if kind == 2 and take(2) == 1:
@@ -1365,7 +1414,7 @@ def _broadcast(bits: np.ndarray, cell: dict, pending=None, place=0) -> dict | No
         elif kind == 0:
             if not fragments:
                 limit = 8 * int(fourfsk.number(bits[7:13]))
-            if limit > len(bits) or not _network(take, info):
+            if limit > len(bits) or not _network(take, info, optional_tail_ok):
                 return None
             if fragments:
                 if at != limit or info["optional_elements"]:
