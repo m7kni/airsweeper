@@ -698,7 +698,18 @@ With private database output and data saving enabled, `dme` measures pulse pairs
 
 For `lrpt` and `hrpt`, install SatDump (GPL-3.0) and select a compatible pipeline with `SATDUMP_WEATHER` if needed. These modes and `orbcomm` use the SatDump 2.0 `pipeline` command by default. Set `SATDUMP_PIPELINE_STYLE=direct` for the older syntax. The command saves verified PNGs in the private output folder. An explicit private `SATDUMP_PICTURES` folder still takes precedence. A picture without enough checked transfer frames is not published.
 
-SatDump and gr-satellites sometimes hang. All satellite modes stop a tool after 150 seconds and start it again with the same input, up to six tries (15 minutes) for each tool run. If every try times out, or a tool reports an error, the reading fails.
+SatDump and gr-satellites sometimes hang. All satellite modes stop a tool after 150 seconds and start it again with the same input, up to six tries (15 minutes) for each tool run. If every try times out, or a tool reports an error, the reading fails unless the Inmarsat-C fallback below recovers it.
+
+For `inmarsat-c`, tune to a known 1,200 symbol/s STD-C broadcast carrier. Use a fresh
+private `--database` with `--save-data` when checking a recording already read by SatDump.
+The reader keeps the existing SatDump bulletin results. If SatDump is absent or gives no
+checked bulletin in the cut, the built-in reader looks for complete frames lasting 8.64 seconds.
+It reports checked bulletin fields and supported clear geographic SafetyNET service and
+priority as measured observations, not messages or a recording-level decode. It saves no
+message text, addresses or frame bytes from the built-in path. It stops at an unknown,
+unverified or restricted packet instead of searching inside it. Do not use the results for
+safety decisions. Tests recovered invented frames at 1 dB Es/N0; this is not a reception
+threshold and no real recording was used in those tests.
 
 The sweep recognises second-generation 406 MHz beacons but reports only the self-test flag. Only the private `beacon-406-sgb` reader unpacks identity and position. First-generation beacons can recover three wrong bits in the first protected word and two in the second when sync is exact. RDS programme codes, alternative FM frequencies and RadioText are never detector facts.
 
