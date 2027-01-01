@@ -11,12 +11,18 @@
 .sweep-spectrum .controls { margin: 9px 0 0; align-items: end; }
 .sweep-spectrum .controls p { flex-basis: 320px; }
 .sweep-spectrum select { max-width: min(440px, 100%); }
-.sweep-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(24px,1fr)); margin-top: 10px; }
-.sweep-bands button {
-  background: color-mix(in srgb, var(--s1) var(--shade), var(--surface)); min-height: 24px;
-  border: 1px solid var(--surface); border-radius: 3px; cursor: pointer;
-}
+.sweep-heatmap { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; margin-top: 10px; }
+.sweep-heatmap > :only-child { grid-column: 1 / -1; }
+.sweep-band-ticks { position: relative; display: flex; justify-content: space-between; }
+.sweep-band-middle { position: absolute; inset-inline-start: var(--at); transform: translateX(-50%); }
+.sweep-bands { display: grid; grid-template-columns: repeat(var(--cells), minmax(0, 1fr)); border: 1px solid var(--ink-2); }
+.sweep-bands button, .sweep-legend i { background: color-mix(in srgb, var(--s1) var(--shade), var(--surface)); }
+.sweep-bands button { min-height: 24px; min-width: 0; padding: 0; border: 0; cursor: pointer; }
+.sweep-bands button + button { border-inline-start: 1px solid var(--ink-2); }
 .sweep-bands button:hover, .sweep-bands button[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: -2px; }
+.sweep-legend { margin-top: 6px; }
+.sweep-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.sweep-legend i { display: inline-block; width: 1em; height: 1em; border: 1px solid var(--ink-2); }
 .sweep-filters .fld { max-width: 100%; }
 .sweep-filters .ck { font-size: 14px; }
 .sweep-scroll {
@@ -46,5 +52,8 @@ dialog.sweep-box { width: min(990px, 94vw); scroll-padding-top: calc(18px + 36px
 .sweep-detail dd { overflow-wrap: anywhere; }
 .sweep-events .sweep-scroll { margin-top: 10px; max-height: 36vh; }
 @media (max-width: 900px) {
-  .sweep-dual, .sweep-detail dl { grid-template-columns: minmax(0,1fr); }
+  .sweep-dual, .sweep-detail dl, .sweep-heatmap { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 400px) {
+  .sweep-band-middle { display: none; }
 }

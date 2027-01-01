@@ -140,7 +140,7 @@ def context(parts: deque[Window], seconds: float) -> Channel:
 def lookahead(core: Channel, seconds: float, adjacent: bool) -> float:
     times = core.times[0]
     if adjacent and times.start % 60 == 0:
-        return max(seconds, times.start + 61 - times.stop)
+        return max(seconds, times.start + 60 + seconds - times.stop)
     return seconds
 
 

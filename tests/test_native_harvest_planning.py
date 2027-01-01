@@ -84,7 +84,7 @@ def test_native_modes_plan_runs_on_invented_frames(tmp_path, capsys):
 def test_native_finding_covers_reader(kind, hz, width, rate, expected):
     meta = Meta("test", "cf32_le", rate, hz, 0, "", "test")
     result = planner._channels(
-        meta, [(kind, hz, width, False)], readers.selection(False), (), (), lambda _: None
+        meta, [(kind, hz, width, False, set())], readers.selection(False), (), (), lambda _: None
     )
     assert expected in result
 

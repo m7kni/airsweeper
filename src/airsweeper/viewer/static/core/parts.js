@@ -52,6 +52,9 @@ export function fieldErrors(problem) {
   const existing = problem.getAttribute("id");
   const id = existing || `field-error-${++errorNumber}`;
   if (!existing) problem.setAttribute("id", id);
+  // Expose the alert before the form mounts. Only its empty box stays out of layout.
+  problem.classList.add("live-empty");
+  problem.hidden = false;
   const descriptions = (input) => input.getAttribute("aria-describedby")?.match(/\S+/g) || [];
   let fields = [];
   function clear() {
@@ -62,7 +65,6 @@ export function fieldErrors(problem) {
       input.removeAttribute("aria-invalid");
     }
     fields = [];
-    problem.hidden = true;
     problem.textContent = "";
   }
   return {
@@ -76,7 +78,6 @@ export function fieldErrors(problem) {
         input.setAttribute("aria-describedby", [...descriptions(input), id].join(" "));
       }
       problem.textContent = text;
-      problem.hidden = false;
     },
   };
 }

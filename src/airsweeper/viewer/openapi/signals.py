@@ -5,6 +5,7 @@ from airsweeper.viewer.media import signal
 from airsweeper.viewer.openapi.common import stream
 from airsweeper.viewer.openapi.edits import JOB_FIELDS
 from airsweeper.viewer.openapi.schema import (
+    AFTER,
     BINARY,
     KEY,
     REC,
@@ -331,6 +332,22 @@ OPERATIONS = {
         obj(**_CLIPS, complete=B),
         query={**_RANGE, **_HZ},
         description="Give low and high in Hz. Zoom in if complete is false.",
+    ),
+    "GET /bookmarks": op(
+        obj(
+            bookmarks=arr(
+                obj(
+                    id=UUID,
+                    at=T,
+                    note=S,
+                    frequencies_hz=arr(I) | {"minItems": 1, "maxItems": 2},
+                )
+            ),
+            after=nullable(AFTER),
+        ),
+        query={"limit": I | {"minimum": 1, "maximum": 100, "default": 50}, "after": AFTER},
+        description="Newest first. A bookmark with one frequency is a measurement; two is a "
+        "comparison. Open the bookmark separately to read its settings.",
     ),
     "POST /bookmarks": op(obj(id=UUID), body=ref("Bookmark")),
     "GET /bookmarks/{public}": op(ref("Bookmark")),

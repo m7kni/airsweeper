@@ -130,6 +130,7 @@ export default {
     if (!found) return null;
     const path = `/items/${encodeURIComponent(found.key)}`;
     const stored = await ctx.load(`${path}/media`, { recording: found.recording });
+    if (!ctx.signal.aborted) ctx.canMeasure(!found.encrypted && stored.samples.state === "available" && Boolean(stored.samples.clips?.length));
     // The player is a part of its own. Until it is there, the browser can open the sound itself.
     const listen = !found.encrypted && stored.audio.state === "available"
       && [" ", anchor("Open the audio", `api/v1${path}/audio?recording=${found.recording}`, { cls: "" })];

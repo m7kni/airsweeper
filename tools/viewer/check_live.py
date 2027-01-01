@@ -412,11 +412,23 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
     saved = where(viewer, keys(viewer)["ex-night-early.mp3"])
     key, uid = saved.split()
 
-    def press(name: str | re.Pattern, role: Literal["button", "link"] = "button") -> None:
+    def press(
+        name: str | re.Pattern,
+        role: Literal["button", "link"] = "button",
+        *,
+        backwards: bool = False,
+    ) -> None:
         target = page.get_by_role(role, name=name, exact=isinstance(name, str))
         expect(target).to_be_enabled()
         if keyboard:
-            viewer.tab_to(page, target)
+            if backwards:
+                for _ in range(100):
+                    page.keyboard.press("Shift+Tab")
+                    if target.evaluate("node => node === document.activeElement"):
+                        break
+                expect(target).to_be_focused()
+            else:
+                viewer.tab_to(page, target)
             page.keyboard.press("Enter")
         else:
             target.click()
@@ -733,7 +745,8 @@ def exercise(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
             _shot(page, viewer, "calls")
             tune.click()
             expect(freq).to_have_value("451.1")
-        press("Live radio", "link")
+        # From the new page heading the sidebar is backwards, before the results and player.
+        press("Live radio", "link", backwards=True)
         expect(page.locator("#view canvas")).to_be_visible()
         expect(strip).to_contain_text("Stopped on request.")
         press("Dismiss")
