@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -16,9 +16,9 @@ from airsweeper.viewer.db import Database
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.conversations import _members
-from airsweeper.viewer.refresh import pictures, summaries
+from airsweeper.viewer.refresh import devices, pictures, summaries
 
-STEP = "viewer-days"  # follows parties, pictures and unknown in the recording refresh
+STEP = "viewer-days"
 ZONE = ZoneInfo("Europe/London")
 HISTORY = 28
 Row = dict[str, Any]
@@ -60,9 +60,22 @@ _COUNTS = f"""INSERT INTO viewer_derived.day_count
     WHERE e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(rec)s)
     GROUP BY 2,3,4"""
 
+
+def _extra_devices(scope: LiteralString) -> LiteralString:
+    # The identity rollup loses the protocol. Check the stored protocol and role
+    # together here, and never count another role of the same device report twice.
+    return f"""SELECT e.t,p.scheme,p.value FROM event e JOIN protocol k ON k.id=e.protocol_id
+    CROSS JOIN LATERAL (SELECT party_id,array_agg(role) AS roles FROM event_party
+        WHERE event_id=e.id GROUP BY party_id) x JOIN party p ON p.id=x.party_id
+    WHERE {scope} AND k.name IN ({devices.PROTOCOLS}) AND ({devices.FRAME} OR {devices.OBSERVATION})
+        AND (('device'=ANY(x.roles) AND {devices.FRAME}) OR {devices.EXTRA_DEVICE})
+    GROUP BY e.id,e.t,p.scheme,p.value
+    HAVING NOT bool_or('device'=ANY(x.roles) AND {devices.FRAME})"""
+
+
 # A family is the worker's measured group. Keep its representative signal, so that
 # the link still names that signal after the owner splits or merges a group.
-_SEEN = """INSERT INTO viewer_derived.day_seen
+_SEEN = f"""INSERT INTO viewer_derived.day_seen
     SELECT %(rec)s,(t AT TIME ZONE 'Europe/London')::date,kind,scheme,value,t,hz,key
     FROM (
         SELECT DISTINCT ON (kind,scheme,value) * FROM (
@@ -70,6 +83,8 @@ _SEEN = """INSERT INTO viewer_derived.day_seen
                 i.scheme,i.value,h.first_t AS t,NULL::bigint AS hz,NULL::text AS key
             FROM viewer_derived.party_hour h JOIN viewer_derived.identity i ON i.id=h.identity
             WHERE recording=%(rec)s AND role IN ('device','group')
+            UNION ALL SELECT 'device',scheme,value,t,NULL,NULL
+            FROM ({_extra_devices("e.recording_id=(SELECT id FROM radio.recording WHERE uid=%(rec)s)")}) extra
             UNION ALL SELECT 'protocol','',protocol,first_t,hz,NULL
             FROM viewer_derived.day_count WHERE recording=%(rec)s AND protocol NOT IN ('unknown','')
             UNION ALL SELECT 'unknown','',family::text,t,freq_hz,key
@@ -94,7 +109,8 @@ _DIRTY = """WITH changed AS (
     ON CONFLICT(day) DO UPDATE SET due=now() WHERE day_page.due IS NULL"""
 
 
-@refresh.step(STEP, depends=(summaries.PARTIES, pictures.STEP, unknown.STEP))
+# A new device classification also invalidates prepared days from older workers.
+@refresh.step(STEP, depends=(summaries.PARTIES, pictures.STEP, unknown.STEP, devices.STEP))
 async def replace(conn: AsyncConnection, recording: UUID) -> None:
     """Refresh contributions atomically with the recording stamp, including on removal."""
     args = {"rec": recording, "history": HISTORY}
@@ -331,12 +347,16 @@ async def _make(conn: AsyncConnection, day: date) -> tuple[Row, str | None] | No
         ORDER BY t,key,recording LIMIT 4""",
         args,
     )
+    extra = _extra_devices("e.t>=%(start)s AND e.t<%(end)s")
     page["devices"] = await _rows(
         conn,
-        """SELECT i.scheme,i.value,d.reports,count(*) OVER () AS total FROM (
-        SELECT identity,sum(events)::bigint AS reports FROM viewer_derived.party_hour
-        WHERE role='device' AND hour>=%(start)s AND hour<%(end)s GROUP BY identity) d
-        JOIN viewer_derived.identity i ON i.id=d.identity ORDER BY reports DESC,i.scheme,i.value LIMIT 5""",
+        f"""WITH reports AS (
+            SELECT i.scheme,i.value,h.events FROM viewer_derived.party_hour h
+            JOIN viewer_derived.identity i ON i.id=h.identity
+            WHERE role='device' AND hour>=%(start)s AND hour<%(end)s
+            UNION ALL SELECT scheme,value,1 FROM ({extra}) extra
+        ) SELECT scheme,value,sum(events)::bigint AS reports,count(*) OVER () AS total
+        FROM reports GROUP BY scheme,value ORDER BY reports DESC,scheme,value LIMIT 5""",
         args,
     )
     for device in page["devices"]:

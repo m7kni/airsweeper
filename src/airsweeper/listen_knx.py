@@ -9,7 +9,7 @@ def link(data):
     src = data[11:13].hex()
     dst = data[13:15].hex()
     group = bool(data[15] & 128)
-    return {
+    fields = {
         "network": "knx-rf",
         "layout": "KNX RF Ready, EN 13757 format A",
         "complete": True,
@@ -34,3 +34,8 @@ def link(data):
             {"scheme": "knx-serial-or-domain", "value": domain, "role": "network"},
         ],
     }
+    # An unnumbered GroupValueRead has no value bytes. A checked link does
+    # not make any other application data safe to retain.
+    if group and len(data) == 18 and data[16:18] == b"\0\0":
+        fields["frame_hex"] = fields["header_hex"]
+    return fields

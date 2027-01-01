@@ -54,16 +54,42 @@ async def _readings(conn: psycopg.AsyncConnection, raw: Viewer) -> AsyncIterator
     # A replacement can change disclosure flags before the worker has rebuilt its counts.
     # Join the successful device receipt to the authoritative load in the same snapshot as
     # the grants and values. Never use an orphan, a pending refresh or a failed attempt.
+    # Devices also includes some sender and recipient roles, which the export has
+    # never included. Recount only recordings where such a reading won the cache.
     rows = await conn.execute(
-        f"""SELECT p.id,p.scheme,p.value,d.name,d.unit,d.value
-        FROM unnest(%s::text[],%s::text[]) a(scheme,device)
-        JOIN radio.party p ON (p.scheme,p.value)=(a.scheme,a.device)
-        JOIN viewer_derived.device_total d ON (d.scheme,d.device)=(a.scheme,a.device)
-        JOIN viewer_derived.loaded l ON l.recording=d.recording AND l.step=%s
-        JOIN ({await refresh._stamps(conn)}) s ON s.recording=d.recording AND s.stamp=l.stamp
-        WHERE l.failed IS NULL AND d.measured AND d.checked='passed' AND NOT d.encrypted AND NOT d.incomplete
-        ORDER BY d.t DESC,d.key DESC,d.name""".encode(),
-        ([key.scheme for key in allowed], [key.value for key in allowed], devices.STEP),
+        f"""WITH cached AS MATERIALIZED (
+            SELECT p.id,p.scheme,p.value AS device,d.recording,d.name,d.unit,d.value,d.t,d.key,d.checked,
+                EXISTS (SELECT FROM radio.event_party x JOIN radio.party q ON q.id=x.party_id
+                    JOIN radio.measurement m ON m.event_id=x.event_id AND m.party_id=x.party_id
+                    WHERE x.event_id=e.id AND x.role='device' AND (q.scheme,q.value)=(p.scheme,p.value)
+                    AND m.name=d.name AND m.unit IS NOT DISTINCT FROM d.unit) AS legacy
+            FROM unnest(%(schemes)s::text[],%(values)s::text[]) a(scheme,device)
+            JOIN radio.party p ON (p.scheme,p.value)=(a.scheme,a.device)
+            JOIN viewer_derived.device_total d ON (d.scheme,d.device)=(a.scheme,a.device)
+            JOIN viewer_derived.loaded l ON l.recording=d.recording AND l.step=%(step)s
+            JOIN ({await refresh._stamps(conn)}) s ON s.recording=d.recording AND s.stamp=l.stamp
+            JOIN radio.recording r ON r.uid=d.recording JOIN {store.KEYED_EVENT.format(w="d")}
+            WHERE l.failed IS NULL AND d.measured AND NOT d.encrypted AND NOT d.incomplete
+            AND d.name=ANY(%(names)s)
+        ), recount AS MATERIALIZED (SELECT DISTINCT recording FROM cached WHERE NOT legacy),
+        readings AS (
+            SELECT id,scheme,device,name,unit,value,t,key,checked FROM cached
+            WHERE recording NOT IN (SELECT recording FROM recount)
+            UNION ALL
+            SELECT p.id,p.scheme,p.device,d.name,d.unit,d.value,d.t,d.key,d.checked
+            FROM recount changed CROSS JOIN LATERAL ({devices.for_recording("changed.recording", legacy=True)}) d
+            JOIN (SELECT DISTINCT recording,id,scheme,device FROM cached) p
+                ON (p.recording,p.scheme,p.device)=(d.recording,d.scheme,d.device)
+            WHERE d.measured AND NOT d.encrypted AND NOT d.incomplete
+        ) SELECT id,scheme,device,name,unit,value FROM readings WHERE checked='passed'
+        ORDER BY t DESC,key DESC,name""".encode(),
+        {
+            "schemes": [key.scheme for key in allowed],
+            "values": [key.value for key in allowed],
+            "step": devices.STEP,
+            "meter_types": list(devices.METERS),
+            "names": sorted({name for name, _ in _METRICS}),
+        },
     )
     seen = set()
     async for party, scheme, device, name, unit, value in rows:

@@ -8,7 +8,7 @@ import { askName, edited, editEvents, historyLink, itemLink, notice, publicItem,
 import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { schemeName } from "../core/names.js";
-import { anchor, button, chip, exactIdentity, field } from "../core/parts.js";
+import { anchor, button, chip, exactIdentity, field, fieldErrors } from "../core/parts.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -121,7 +121,7 @@ async function review(_, signal) {
       await put("/edits/review", { item: publicItem(one), ...decision });
       edited();
     }
-    const errorBox = h("p", { class: "problem", role: "alert" });
+    const errorBox = h("p", { class: "problem live-empty", role: "alert" });
     return h("li", {}, h("div", {}, h("b", {}, when(one)), h("p", {}, one.reason),
       h("span", { class: "quiet" }, one.edits.map((kind) => labels[kind] || kind).join(", "))),
       h("div", { class: "acts" }, button("Link", () => chooseLink(one, save), small),
@@ -141,19 +141,29 @@ async function searches(ctx, signal) {
   }
   const { searches } = await get("/edits/saved-searches", {}, signal);
   return searches.length ? h("ul", { class: "plain card edit-list" }, searches.map((one) => {
+    const path = `/edits/saved-searches/${encodeURIComponent(one.id)}`;
+    const rename = () => edit({
+      title: "Rename saved search",
+      body: field("Name", { name: "name", value: one.name, required: true, maxlength: 120 }),
+      onSave: async ({ name }) => {
+        notice(await put(`${path}/rename`, { name, previous: one }));
+        edited();
+      },
+    });
     const problem = h("p", { class: "problem", role: "alert", hidden: true });
+    const errors = fieldErrors(problem);
     const remove = async () => {
       try {
-        notice(await send("DELETE", `/edits/saved-searches/${one.id}`, one));
+        notice(await send("DELETE", path, one));
         edited();
       } catch (error) {
-        problem.textContent = error.message;
-        problem.hidden = false;
+        errors.show(error.message);
       }
     };
     return h("li", {}, anchor(one.name, savedLink(one.id), { cls: "" }),
       anchor("Create alert", link("alerts", { tab: "new", filters: one.filters }), { cls: "btn small", aria: `Create alert for ${one.name}` }),
       button("Follow", () => follow(one), { ...small, aria: `Follow saved search ${one.name}` }),
+      button("Rename", rename, { ...small, aria: `Rename saved search ${one.name}`, name: `rename saved search ${one.id}` }),
       button("Remove", remove, { ...small, aria: `Remove saved search ${one.name}` }), problem);
   })) : empty("No saved searches yet", "Use Save this search in Search to keep a set of filters.");
 }

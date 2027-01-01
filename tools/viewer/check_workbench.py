@@ -7,6 +7,7 @@ import os
 import re
 from itertools import combinations
 from pathlib import Path
+from struct import unpack
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import Locator, Page, expect
@@ -48,8 +49,14 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     plot = page.get_by_role("group", name="Waterfall", exact=True)
     average = page.get_by_label("Averaging")
     expect(average).to_be_disabled()
-    expect(page.get_by_text("No clip storage is set up.", exact=False)).to_have_count(1)
+    expect(average).to_be_hidden()
+    expect(page.get_by_text("No clip storage is set up.", exact=False)).to_be_visible()
     viewer.tab_to(page, plot)
+    for key_name, tool in (("z", "Zoom box"), ("r", "Reference"), ("m", "Move")):
+        page.keyboard.press(key_name)
+        expect(page.get_by_role("button", name=tool, exact=True)).to_have_attribute(
+            "aria-pressed", "true"
+        )
     page.keyboard.press("+")
     page.keyboard.press("ArrowDown")
     expect(page.get_by_role("table", name="Visible items")).to_contain_text("900 s")
@@ -392,8 +399,11 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_text(re.compile(r"MHz · Δf .*Z · .*dBFS"))).to_be_visible()
     profile = page.get_by_role("img", name="Visible spectrum mean and peak hold")
     expect(profile.locator("path").first).to_have_attribute("d", re.compile("L"))
-    page.get_by_role("button", name="Reference", exact=True).click()
     waterfall = page.get_by_role("group", name="Waterfall", exact=True)
+    waterfall.press("r")
+    expect(page.get_by_role("button", name="Reference", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
     box = waterfall.bounding_box()
     assert box
     waterfall.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
@@ -410,6 +420,13 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     waterfall.press("ArrowDown")
     expect(page.get_by_label("Pointer reading")).to_contain_text("Δf 96.0 Hz")
     expect(page.get_by_label("Pointer reading")).to_contain_text("Δt 16.36364 s")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download waterfall PNG").click()
+    assert download.value.suggested_filename == "waterfall.png"
+    png = download.value.path().read_bytes()
+    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 1024
+    dimensions = page.locator("main canvas").evaluate("c => [c.width, c.height]")
+    assert unpack(">II", png[16:24]) == tuple(dimensions)
     page.get_by_role("button", name="Move", exact=True).click()
     _scroll(page, viewer, recording)
     _shift_wheel(page, recording)
@@ -471,8 +488,19 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     expect(page.get_by_label("Check", exact=True)).to_have_value("passed")
     expect(page.get_by_text("No items in this view.")).to_be_visible()
     page.get_by_label("Type", exact=True).select_option("")
-    page.get_by_label("Identity", exact=True).fill(IDENTITY)
-    page.get_by_label("Identity", exact=True).press("Enter")
+    identity = page.get_by_label("Identity", exact=True)
+    identity.fill("")
+    identity.press("r")
+    expect(identity).to_have_value("r")
+    expect(page.get_by_role("button", name="Move", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(
+        identity.locator("xpath=following::datalist[1]/option[@value='Example radio EX-W1']")
+    ).to_have_count(1)
+    identity.fill("Example radio EX-W1")
+    identity.press("Enter")
+    assert _params(page)["id"] == [IDENTITY]
     expect(table.get_by_role("row")).to_have_count(2)
     expect(table.get_by_role("link", name="Example radio EX-W1")).to_be_visible()
     page.get_by_label("Identity", exact=True).fill("")
@@ -480,7 +508,11 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
     page.get_by_label("Control frames", exact=True).select_option("show")
     expect(table.get_by_role("button", name=re.compile("control at"))).to_have_count(3)
 
-    expect(page.get_by_label("Averaging")).to_be_disabled()
+    average = page.get_by_label("Averaging")
+    expect(average).to_be_disabled()
+    expect(average).to_be_hidden()
+    page.get_by_text("Picture settings", exact=True).click()
+    expect(average).to_be_visible()
     page.get_by_role("button", name="Open raw clip").click()
     expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
     expect(page.get_by_label("Averaging")).to_be_enabled()
@@ -507,8 +539,19 @@ def _with_media(page: Page, viewer: Viewer, recording: str, key: str, secret: st
         expect(page.get_by_role("status").filter(has_text="Raw samples")).to_be_visible()
     chosen = drawing.value.json()["settings"]
     assert (chosen["window"], chosen["size"], chosen["overlap"]) == ("blackman", 1024, 0.25)
-    page.get_by_role("button", name="Auto-range").click()
+    plot.press("a")
     assert int(page.get_by_role("slider", name="Brightest").input_value()) < 20
+    plot.press("r")
+    box = plot.bounding_box()
+    assert box
+    plot.hover(position={"x": box["width"] * carrier / 1000, "y": box["height"] / 2})
+    widths = page.get_by_text(
+        re.compile(r"Peak widths at cursor: \u22123 dB [\d.]+ Hz · \u221220 dB [\d.]+ Hz")
+    )
+    expect(widths).to_be_visible()
+    narrow, wide = map(float, re.findall(r"([\d.]+) Hz", widths.inner_text()))
+    assert 0 < narrow < wide < 1000, widths.inner_text()
+    plot.press("m")
     _shot(page, viewer, "raw")
     page.get_by_text("Inspect samples").click()
     expect(page.get_by_role("img", name="IQ constellation")).to_be_visible()
@@ -765,6 +808,7 @@ def _round_trip(page: Page, plot: Locator) -> None:
             "window",
         ):
             assert current[key] == params[key]
+        expect(page.get_by_label("Colours")).to_be_visible()  # open preference survives navigation
         expect(page.get_by_label("Colours")).to_have_value("Amber")
         expect(page.get_by_label("Averaging")).to_have_value("5")
         expect(page.get_by_label("Control frames", exact=True)).to_have_value("show")
@@ -833,7 +877,29 @@ def _missing(page: Page, viewer: Viewer, recording: str) -> None:
         (recording,),
     ).fetchall()
     viewer.expected.add(f"404 for /api/v1/recordings/{other.hex}/spectrum")
-    viewer.pg.execute("UPDATE recording SET start='2030-01-01' WHERE uid=%s", (recording,))
+    # The readable picture is behind more recent entries, including a full filtered page
+    # of catalogued spectra without usable recording bounds and one missing file.
+    viewer.pg.execute(
+        "UPDATE recording SET start='2020-01-01',radio='EX-Archive' WHERE uid=%s", (recording,)
+    )
+    viewer.pg.execute(
+        """WITH newer AS (
+            INSERT INTO recording (uid,path,radio,start,seconds,centre_hz,rate)
+            SELECT md5('invented picker row '||i)::uuid,'/invented/recording/'||i,
+                'EX-Distractor', '2030-01-01'::timestamptz+i*interval '1 minute',120,
+                CASE WHEN i=35 THEN 80000000 END,48000 FROM generate_series(1,35) s(i)
+            RETURNING uid,path
+        ), sets AS (
+            INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,start,clips,state)
+            SELECT uid,%s,split_part(path,'/',4)::int,true,1,'2030-01-01',0,'available' FROM newer
+            RETURNING id
+        ) INSERT INTO viewer_derived.spectrum
+            (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,79900000,80100000,120,'[]',2000,100,'hash','index','available',1 FROM sets""",
+        ("ec" * 32,),
+    )
+    [(missing,)] = viewer.pg.execute("SELECT md5('invented picker row 35')::uuid").fetchall()
+    viewer.expected.add(f"404 for /api/v1/recordings/{missing.hex}/spectrum")
     with page.expect_response(lambda r: r.url.endswith("/spectrum")) as reply:
         page.goto(f"{viewer.url}#/workbench?recording={other.hex}&key={key}")
     reason = reply.value.json()["error"]["message"]
@@ -847,6 +913,33 @@ def _missing(page: Page, viewer: Viewer, recording: str) -> None:
     page.get_by_label("Identity", exact=True).press("Enter")
     expect(page.get_by_text("No items in this view.")).to_be_visible()
     find.click()
+    expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
+    assert _params(page)["recording"] == [recording]
+    _archive_picker(page, viewer, recording)
+
+
+def _archive_picker(page: Page, viewer: Viewer, recording: str) -> None:
+    page.goto(f"{viewer.url}#/workbench")
+    table = page.get_by_role("table", name="Recording archive")
+    expect(table).to_contain_text("EX-Distractor")
+    saved = table.get_by_role("row").filter(has_text="EX-Archive")
+    expect(saved).to_have_count(0)
+    with page.expect_response(lambda r: "/recordings?" in r.url and "after=" in r.url):
+        page.get_by_role("button", name="More recordings").click()
+    search = page.get_by_role("searchbox", name="Search recordings")
+    search.fill("EX-Archive")
+    search.press("Enter")
+    expect(saved).to_contain_text("Has spectrum")
+    expect(saved).to_contain_text("Has clips")
+    page.get_by_label("Has clips", exact=True).select_option("0")
+    expect(table).to_be_hidden()
+    page.get_by_label("Has clips", exact=True).select_option("1")
+    page.get_by_label("Has spectrum", exact=True).select_option("1")
+    with page.expect_response(lambda r: "/recordings?" in r.url and "sort=frequency" in r.url):
+        page.get_by_label("Sort recordings").select_option("frequency")
+    expect(saved).to_be_visible()
+    _shot(page, viewer, "archive")
+    saved.get_by_role("link").click()
     expect(page.get_by_role("status").filter(has_text="Stored spectrum")).to_be_visible()
     assert _params(page)["recording"] == [recording]
 

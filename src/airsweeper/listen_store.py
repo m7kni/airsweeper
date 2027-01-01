@@ -840,16 +840,21 @@ def _item(
         ).fetchone()[0]
         db.execute(
             """INSERT INTO positions(message,call,latitude,longitude,altitude,speed,course,format) VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(message) DO UPDATE SET call=excluded.call,latitude=excluded.latitude,longitude=excluded.longitude,altitude=excluded.altitude,speed=excluded.speed,course=excluded.course""",
+            ON CONFLICT(message) DO UPDATE SET call=excluded.call,latitude=excluded.latitude,longitude=excluded.longitude,altitude=excluded.altitude,speed=excluded.speed,course=excluded.course,format=excluded.format""",
             (
                 mid,
                 call,
                 row["latitude"],
                 row["longitude"],
-                data.get("altitude", data.get("altitude_m")),
-                data.get("speed", data.get("speed_kmh")),
-                data.get("course", data.get("course_deg")),
-                protocol,
+                row.get("altitude", data.get("altitude_m", data.get("altitude"))),
+                row.get(
+                    "speed",
+                    data.get(
+                        "speed_kmh", data.get("speed") if row.get("format") != "aprs" else None
+                    ),
+                ),  # In an AX.25 frame, decoded.speed is the modem's baud rate.
+                row.get("course", data.get("course_deg", data.get("course"))),
+                row.get("format") or protocol,
             ),
         )
 
@@ -1041,10 +1046,15 @@ POSITION_CHECKS = {
     "dsc-vhf": "ITU-R M.493 symbol checks and ECC",
     "dsc-mf": "ITU-R M.493 symbol checks and ECC",
     "acars": "ARINC 618 odd parity and CRC-16/KERMIT",
+    "ais": "HDLC CRC-16 FCS",
     "rs41": "block CRC",
     "dfm": "Hamming",
     "m10": "Meteomodem checksum",
     "m20": "Meteomodem checksum",
+    "imet4": "GPS and PTU CRC",
+    "imet54": "CRC or ECC",
+    "lms6": "frame CRC",
+    "meisei": "BCH",
     "beacon-406": "BCH-1 and BCH-2",
     "beacon-406-sgb": "BCH(250,202)",
     "ads-b": "CRC-24",
@@ -1061,6 +1071,7 @@ POSITION_CHECKS = {
     "dmr-lip": "USBD CRC-16",
     "dmr-hytera": "DMR CRC32",
     "dmr-locn": "DMR CRC32",
+    "tetra-lip": "BSCH and SCH CRC16",
 }
 
 

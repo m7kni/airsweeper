@@ -4,8 +4,9 @@ Every page, count, frozen list, rule and export uses "where" from here. walk.py 
 in a cheaper table first, but it always lets this condition decide. So a filter cannot be lost on
 the way, whichever table was read.
 
-A routine frame is a control frame. It is left out unless the filter asks for it. A frame with an
-edit of the owner is shown whenever the filter has words, an identity or an edit.
+Routine frames are left out unless the filter asks for them. A word search can find a checked
+frame by its decoded label. A frame with an owner edit is shown whenever the filter has words,
+an identity or an edit.
 
 What the owner wrote (names, tags, notes and corrections) is always read from the edits themselves.
 The search rows hold copies of it, which can be older than the last edit, so nothing here uses them.
@@ -16,20 +17,21 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from functools import cache
 from typing import Any
 
 from psycopg import AsyncConnection
 
-from airsweeper.viewer import content, ids, refresh
+from airsweeper.viewer import content, fields, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.filter import PLACES, Exactly, Field, Filter, Range, Who, Word
 from airsweeper.viewer.query.message import CONDITIONS as MESSAGE_GROUPS
+from airsweeper.viewer.refresh import search_items
 
 STRONG_DB = 30  # the loader keeps an index of items from this strength on
 # The columns of a search row that come from the item itself, by the public name of the place.
@@ -87,11 +89,15 @@ class Term:
 
     @property
     def live_columns(self) -> dict[str, str]:
-        """Only the text may be stale after a call changes in place."""
-        return {
-            place: f"(NOT e.encrypted AND ({sql}))" if place in ("text", "said") else sql
-            for place, sql in self.columns.items()
-        }
+        """A cached word must not find a frame or call whose payload is now withheld."""
+        shown = dict(self.columns)
+        for place in shown.keys() & {"text", "said"}:
+            shown[place] = f"(NOT e.encrypted AND ({shown[place]}))"
+        if "place" in shown:
+            shown["place"] = (
+                f"((e.kind<>'frame' OR NOT {search_items.FRAME_PLACE_HIDDEN}) AND ({shown['place']}))"
+            )
+        return shown
 
     @property
     def marks(self) -> dict[str, str]:
@@ -119,6 +125,8 @@ class Match:
     lookup_recording: bool = False  # keep the event scan in time order for expensive filters
     nothing: bool = False  # some part of the filter fits no item at all
     notes: list[str] = field(default_factory=list)
+    ranks: dict[Word, list[str]] = field(default_factory=dict)
+    frame_visible: str = "FALSE"  # a grouped predicate has a matching way to show a frame
 
     @property
     def where(self) -> str:
@@ -185,22 +193,42 @@ def _correction_path(subject: str) -> list[str]:
     return subject.removeprefix("field.").removeprefix("decoded.").split(".")
 
 
+def field_paths(name: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Match both generations of a decoder field, at each actual storage path."""
+    for alias in (name, *fields.ALIASES.get(name, ())):
+        paths = [tuple(alias.split("."))]
+        # The panel links to dotted keys as well as nested ones. Resolve both only for
+        # advertised names, and check visibility for each path as it was actually stored.
+        if alias == name and len(paths[0]) > 1 and alias in fields.KNOWN:
+            paths.append((alias,))
+        for outer in ((), ("decoded",)):
+            for one in paths:
+                yield alias, (*outer, *one)
+
+
 def _field(match: Match, part: Field) -> tuple[str, str]:
     """The item's own value, beside the call's own fields or inside "decoded", and a corrected one."""
     path = part.name.split(".")
     values = _variants(part.value)
 
-    def nest(value: str, *outer: str) -> str:
-        for name in reversed((*outer, *path)):
+    def nest(value: str, names: tuple[str, ...]) -> str:
+        for name in reversed(names):
             value = f"{{{json.dumps(name)}:{value}}}"
         return value
 
-    # A list matches when it holds the value.
+    # A list matches when it holds the value. An older reader may use another path.
     held = [form for value in values for form in (value, f"[{value}]")]
     own, restricted = [], []
-    for outer in ((), ("decoded",)):
-        target = own if content.shows((*outer, *path), part.value) else restricted
-        target.extend(f"e.fields @> {match.value(nest(value, *outer))}::jsonb" for value in held)
+    for name, names in field_paths(part.name):
+        target = own if content.shows(names, part.value) else restricted
+        tests = [f"e.fields @> {match.value(nest(value, names))}::jsonb" for value in held]
+        if part.name == "ps" and name == "station":
+            # Other protocols also use station, but it is not an RDS service label there.
+            target.append(
+                f"(e.protocol_id IN (SELECT id FROM protocol WHERE name='rds') AND ({' OR '.join(tests)}))"
+            )
+        else:
+            target.extend(tests)
     # The panel links to the call column, not a decoder's status of the same name.
     if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
         status = match.value(str(part.value))
@@ -538,12 +566,25 @@ async def compile(
     *,
     hidden: bool = False,
     document: int | None = None,
+    now: datetime | None = None,
 ) -> Match:
-    """Look up the names in a filter and build its condition.
+    """Build the common predicate, optionally at a previously pinned load and clock."""
+    from airsweeper.viewer.query import language
 
-    With a marker, items that were loaded later do not count. "hidden" turns the filter to the
-    routine frames that it leaves out.
-    """
+    return await language.compile(
+        conn, given, marker, hidden=hidden, document=document, now=now, base=_compile_flat
+    )
+
+
+async def _compile_flat(
+    conn: AsyncConnection,
+    given: Filter,
+    marker: int | None = None,
+    *,
+    hidden: bool = False,
+    document: int | None = None,
+) -> Match:
+    """Compile one conjunction and record any safe shortcuts for its required predicates."""
     await _needs_a_time(conn, given)
     match = Match(given, marker, document=document)
     if marker is not None:
@@ -730,10 +771,26 @@ async def _terms(conn: AsyncConnection, match: Match) -> None:
         condition = f"({' OR '.join(ways) or 'FALSE'})"
         proven = bool(term.columns and not term.people)
         match.add(condition, proven=proven)
+        # Rank by positive terms, favouring a hit in the actual message or transcript.
+        spoken = [sql for place, sql in term.live_columns.items() if place in ("text", "said")]
+        public = [term.columns[place] for place in ("type",) if place in term.columns]
+        safe = [f"({_CLEAR} AND {condition})", *[_ITEM.format(sql) for sql in term.edits.values()]]
+        if public:
+            safe.append(_ROW.format(" OR ".join(public)))
+        if term.people:
+            safe.append(_PARTY.format(named, ""))
+        boost = f"WHEN {_CLEAR} AND {_ROW.format(' OR '.join(spoken))} THEN 2 " if spoken else ""
+        match.ranks[term.asked] = [f"CASE {boost}WHEN {' OR '.join(safe)} THEN 1 ELSE 0 END"]
         # The fast walker trusts an index hit unless the live event can
         # contradict its text. Recheck just this term, not the whole result.
-        if proven and ("text" in term.columns or "said" in term.columns):
-            match.unproven.append(f"(NOT e.encrypted OR {condition})")
+        if proven:
+            guards = []
+            if "text" in term.columns or "said" in term.columns:
+                guards.append("NOT e.encrypted")
+            if "place" in term.columns:
+                guards.append(f"(e.kind<>'frame' OR NOT {search_items.FRAME_PLACE_HIDDEN})")
+            if guards:
+                match.unproven.append(f"(({' AND '.join(guards)}) OR {condition})")
         hints = [term.words] if term.columns else []
         hints += [in_row] if term.people else []
         match.hints.append(f"({' OR '.join(hints) or 'FALSE'})")
@@ -743,6 +800,9 @@ async def _kinds(conn: AsyncConnection, match: Match, *, hidden: bool) -> None:
     given = match.filter
     edited = _ITEM.format(_EDITED.format(""))
     special = bool(match.terms or match.edits)
+    labelled = (
+        search_items.LABELLED_FRAME if any("place" in term.columns for term in match.terms) else ""
+    )
     if given.message_group:
         # This scope explicitly selects its frames, so it leaves no routine frames hidden.
         kinds, protocols, condition = MESSAGE_GROUPS[given.message_group]
@@ -767,15 +827,20 @@ async def _kinds(conn: AsyncConnection, match: Match, *, hidden: bool) -> None:
         match.nothing |= any(not term.people for term in match.terms)
         match.kinds = ("frame",)
         match.add("e.kind='frame'" + (f" AND NOT {edited}" if special else ""))
+        if labelled:
+            match.add(f"NOT {labelled}")
     elif given.kinds:
         match.kinds = given.kinds
         chosen = ",".join(f"'{one}'" for one in given.kinds)  # from a fixed list
         match.add(f"e.kind IN ({chosen})")
         match.hints.append(f"s.kind IN ({chosen})")
     elif not given.routine and not match.position:
-        # A report without text is stored as a frame, but is not a routine control frame.
         match.kinds = ("call", "message", "signal")
-        match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")
+        if labelled:
+            match.kinds += ("frame",)
+            match.add(f"(e.kind<>'frame' OR {edited} OR {labelled})")
+        else:
+            match.add(f"(e.kind<>'frame' OR {edited})" if special else "e.kind<>'frame'")
         if match.terms and all(term.people for term in match.terms):
             # Its identities are enough, and the worker may not have made its search row yet.
             match.touched.append(

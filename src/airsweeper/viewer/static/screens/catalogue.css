@@ -3,6 +3,9 @@
 .type-grid .intro { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .type-grid .card > :last-child { margin-top: auto; padding-top: 6px; }
 .type-grid a { display: inline-block; min-height: 24px; }
+.type-grid img:not([hidden]) { display: block; max-width: 100%; height: auto; max-height: 180px; }
+.catalogue-filters > .fld { width: min(100%, 34ch); margin-bottom: 10px; }
+.catalogue-pages > section + section { margin-top: 18px; }
 .catalogue-entry { max-width: 1100px; overflow-wrap: anywhere; }
 .catalogue-entry p, .catalogue-entry .note-box { white-space: pre-wrap; margin-bottom: 10px; }
 .catalogue-entry dl > div { grid-template-columns: minmax(110px, 34%) minmax(0, 1fr); }
