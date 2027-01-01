@@ -90,7 +90,10 @@ def test_fusion_position_sender_checks_frame_order_and_radio_id(tmp_path):
               440000000, 48000, "cf32_le", 1, 0, None, ())  # fmt: skip
     fixes = read(iq, cut, cut.centre).positions
     assert [normalise(fix, "ysf", "positions").get("parties") for fix in fixes] == [
-        [{"scheme": "callsign", "role": "sender", "value": "EX-SOURCE"}],
+        [
+            {"scheme": "callsign", "role": "sender", "value": "EX-SOURCE"},
+            {"scheme": "ysf-radio", "role": "sender", "value": "X1234"},
+        ],
         [{"scheme": "ysf-radio", "role": "sender", "value": "X1234"}],
         None,
     ]

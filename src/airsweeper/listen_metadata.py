@@ -98,14 +98,11 @@ def _parties(data, protocol, kind):
     elif mode in ("pocsag", "flex"):
         yield from party("address", mode, "receiver")
     elif mode == "ysf" and kind == "positions":
-        # A checked source callsign and the radio ID can name the same sender.
-        # Use one identity for the trail, never the destination or relay.
-        for key, scheme in (
-            ("source", "callsign"),
-            ("source_id", "ysf-radio"),
-            ("radio_id", "ysf-radio"),
-        ):
-            if sender := next(party(key, scheme, "sender"), None):
+        # A checked source callsign and radio ID name the same sender in
+        # different schemes. Keep both; owner ranking prefers the callsign.
+        yield from party("source", "callsign", "sender")
+        for key in ("source_id", "radio_id"):
+            if sender := next(party(key, "ysf-radio", "sender"), None):
                 yield sender
                 break
     elif mode in ("aprs", "ax25", "fx25", "il2p", "d-star", "ysf", "m17"):
