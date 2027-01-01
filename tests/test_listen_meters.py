@@ -465,17 +465,25 @@ def test_wize_private_listen_retains_clear_recoverable_frame(tmp_path, mode):
     assert cli.main(args) == 1 and not db.exists()
     assert cli.main([*args, "--save-data"]) == 0
     with closing(sqlite3.connect(db)) as conn:
-        [(p, passed, checked, encrypted, raw, text, fields)] = conn.execute(
-            "SELECT protocol,passed,check_kind,encrypted,raw,text,fields FROM messages"
+        rows = conn.execute(
+            "SELECT protocol,passed,check_kind,raw,text,fields FROM messages ORDER BY utc"
         ).fetchall()
-    assert (p, passed, checked, encrypted, raw, text) == (mode, 1, check, 0, clear, None)
-    row = json.loads(fields)["decoded"]
+    assert [row[:5] for row in rows] == [
+        (mode, 1, check, clear, None),
+        (mode, 1, check, None, None),
+    ]
+    row, opaque = (json.loads(item[5])["decoded"] for item in rows)
+    assert opaque["protected"] is True and opaque["encrypted"] is True
+    assert not {"frame_hex", "body_hex", "l7_hex", field, "measurements"} & opaque.keys()
     assert row["frame_hex"] == clear.hex() and row[field] == expected
     assert row["certainty"] == "measured" and "measurements" not in row
     assert row["parties"][0]["role"] == "device"
-    parsed = replay(raw, **kwargs)
+    saved = rows[0][3]
+    parsed = replay(saved, **kwargs)
     assert parsed is not None and parsed[field] == expected
-    assert parsed == replay(raw, **kwargs)
+    assert parsed == replay(saved, **kwargs)
+    for bad in (saved[:-1], saved + b"\0", saved[:-1] + bytes([saved[-1] ^ 1])):
+        assert replay(bad, **kwargs) is None
 
 
 def test_enocean_local_peak():
