@@ -21,6 +21,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     )
     viewer.pg.execute("INSERT INTO viewer.tag(name) VALUES('Bench label')")
     visit(page, viewer, "#/catalogue")
+    expect(page.get_by_role("searchbox", name="Find a signal")).to_be_visible()
     page.keyboard.press("ControlOrMeta+k")
     box = page.get_by_role("dialog", name="Command palette")
     expect(box).to_be_visible()
