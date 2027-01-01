@@ -455,14 +455,7 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
-        from airsweeper import listen_bundled
-
-        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
-        raw = listen_bundled.read(
-            channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
-        )
-    elif mode in listen_fields.MEASUREMENT_READERS:
+    if mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -489,6 +482,13 @@ def _packets(
             raw = history.join(channel, mode, raw, extra)
     elif mode in SHORT_PACKET_RATES:
         raw = short_packets(channel, mode, listen_fields.packets)
+    elif (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
+        from airsweeper import listen_bundled
+
+        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
+        raw = listen_bundled.read(
+            channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
+        )
     elif decoder.startswith("packet-"):
         raw, counts = listen_fields.packets_with_checks(channel.iq, channel.rate_hz, mode)
     else:
