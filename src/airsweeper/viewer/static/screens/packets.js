@@ -2,33 +2,53 @@
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
-import { count } from "../core/format.js";
+import { count, mhz } from "../core/format.js";
 import { anchor, badge, button, CHECKS, field } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 
-const LABELS = { type: "Type", symbol_rate: "Symbol rate", tolerance: "Within (Bd)", variant: "Variant", address: "Address", path: "Path", check: "Check", from: "From", to: "Until" };
+const LABELS = { type: "Type", symbol_rate: "Symbol rate", tolerance: "Within (Bd)", variant: "Variant", address: "Address", path: "Path",
+  check: "Check", freq: "Frequency", receiver: "Receiver", encrypted: "Protection", payload_checked: "LoRa payload check", tag: "Tag",
+  from: "From", to: "Until", group: "Grouping" };
 const CHECK = { passed: "Passed", failed: "Failed", none: "No check" };
+const PROTECTION = { false: "Clear", true: "Encrypted" };
+const CRC = { true: "Passed", false: "Present, not verified", absent: "Not present", unknown: "Presence not known" };
+const SORTS = [["", "Newest first"], ["oldest", "Oldest first"], ["frequency", "Lowest frequency first"], ["strongest", "Strongest SNR first"]];
+const GROUPS = [["", "No grouping"], ["protocol", "By protocol"], ["frequency", "By frequency"]];
+const PREVIEW = { type: "Frame", factor: "Spreading factor", coding_rate: "Coding rate", frame_bits: "Bits",
+  modulation: "Modulation", opcode: "Opcode", medium: "Medium", manufacturer: "Manufacturer" };
+const EXPORT = ["t", "type", "title", "freq_hz", "snr_db", "receiver", "encrypted", "checked", "symbol_rate", "variant",
+  "address", "path", "path_hidden", "payload_check", "decoded_summary", "key", "recording"];
+
+function packetsLink(filters, sort, group, after) {
+  return link("packets", { sort, filters: { ...filters, group, after } });
+}
 
 function local(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return "";
   return `${dateOf(value)}T${time(value).slice(0, 8).replace(/:00$/, "")}`;
 }
 
-function controls(ctx, filters) {
+function controls(ctx, filters, sort, group) {
   const problem = h("p", { id: "packet-date-error", class: "problem", role: "alert", hidden: true });
   const clear = () => {
     problem.hidden = true;
     form.elements.to.removeAttribute("aria-invalid");
     form.elements.to.removeAttribute("aria-describedby");
   };
-  const submit = (event) => {
-    event.preventDefault();
-    const given = Object.fromEntries(new FormData(form));
+  function apply(hours) {
+    const { sort, group, ...given } = Object.fromEntries(new FormData(form));
+    if (hours) {
+      if (!form.reportValidity()) return;
+      const now = Date.now();
+      given.to = "";
+      // Use the instant rather than a local datetime, which can repeat on a clock-change day.
+      given.from = new Date(now - hours * 3600000).toISOString();
+    }
     for (const key of ["from", "to"]) {
       const text = given[key];
-      if (!text) continue;
+      if (!text || hours) continue;
       if (text === local(filters[key])) given[key] = filters[key]; // retain the linked instant and its precision
       else given[key] = new Date(moments(text).at(key === "from" ? 0 : -1) ?? moment(text)).toISOString();
     }
@@ -41,7 +61,11 @@ function controls(ctx, filters) {
       return;
     }
     if (!given.symbol_rate) delete given.tolerance;
-    ctx.go(link("packets", { filters: given }));
+    ctx.go(packetsLink(given, sort, group));
+  }
+  const submit = (event) => {
+    event.preventDefault();
+    apply();
   };
   const type = field("Type", { name: "type", value: filters.type,
     options: [["", "Any"], ...(filters.type ? [[filters.type, filters.type]] : [])] });
@@ -62,9 +86,19 @@ function controls(ctx, filters) {
     field("Address", { name: "address", value: filters.address }),
     field("Path", { name: "path", value: filters.path, hint: "One exact hop" }),
     field("Check", { name: "check", options: [["", "Any"], ...Object.entries(CHECK)], value: filters.check }),
+    field("Frequency (Hz)", { name: "freq", type: "number", min: "0", step: "1", value: filters.freq }),
+    field("Receiver", { name: "receiver", value: filters.receiver, hint: "Exact receiver name" }),
+    field("Protection", { name: "encrypted", options: [["", "Any"], ...Object.entries(PROTECTION)], value: filters.encrypted }),
+    field("LoRa payload check", { name: "payload_checked", options: [["", "Any"], ...Object.entries(CRC)], value: filters.payload_checked }),
+    field("Tag", { name: "tag", value: filters.tag }),
+    field("Sort", { name: "sort", options: SORTS, value: sort }),
+    field("Group this page", { name: "group", options: GROUPS, value: group }),
     ...["from", "to"].map((name) => field(`${LABELS[name]} (${zoneLabel()})`, {
       name, type: "datetime-local", step: "1", value: local(filters[name]),
     })),
+    h("div", { class: "acts", role: "group", "aria-label": "Time presets" },
+      button("Last 24 hours", () => apply(24), { cls: "small" }),
+      button("Last 7 days", () => apply(168), { cls: "small" })),
     h("button", { type: "submit", class: "btn main" }, "Filter packets"), problem);
   return { form, chooseTypes };
 }
@@ -83,18 +117,59 @@ function rate(value) {
   return h("details", {}, h("summary", {}, `${Math.round(value)} Bd`), `${value} Bd`);
 }
 
-function rows(items, filters) {
-  const narrow = (name, value) => anchor(value, link("packets", { filters: { ...filters, [name]: value } }), { cls: "" });
-  return table({ label: "Packets", rows: items, item: (r) => ({ key: r.key, rec: r.recording }), columns: [
+function preview(summary) {
+  return Object.entries(PREVIEW).flatMap(([k, label]) => summary?.[k] != null ? [`${label}: ${summary[k]}`] : []).join(" · ");
+}
+
+function rows(items, narrow, label) {
+  return table({ label, rows: items, item: (r) => ({ key: r.key, rec: r.recording }), columns: [
     { label: `Time (${zoneLabel()})`, cell: (r) => full(r.t) },
     { label: "Type", cell: (r) => [r.title, r.encrypted && h("span", { class: "packet-encrypted" }, badge("Encrypted", { icon: "lock" }))] },
-    { label: "Symbol rate", num: true, cell: (r) => rate(r.symbol_rate) },
-    { label: "Variant", cell: (r) => r.variant || "Not known" },
-    { label: "Address", cell: (r) => r.address ? narrow("address", r.address) : "Not known" },
-    { label: "Path", cell: (r) => r.path_hidden ? "Not shown" : r.path.length ? r.path.flatMap((hop, i) => [i > 0 && " → ", narrow("path", hop)]) : "Not known" },
+    { label: "Frequency", num: true, cell: (r) => Number.isFinite(r.freq_hz) ? narrow("freq", r.freq_hz, mhz(r.freq_hz)) : "Not known" },
+    { label: "SNR", num: true, cell: (r) => Number.isFinite(r.snr_db) ? `${Number(r.snr_db.toFixed(1))} dB` : "Not known" },
+    { label: "Receiver", cell: (r) => r.receiver ? narrow("receiver", r.receiver) : "Not known" },
+    { label: "Decoded fields", cell: (r) => r.encrypted ? "Not shown" : preview(r.decoded_summary) || "Not known" },
+    { label: "Symbol rate", num: true, cell: (r) => rate(r.symbol_rate), when: (r) => r.symbol_rate !== null },
+    { label: "Variant", cell: (r) => r.variant || "Not known", when: (r) => r.variant },
+    { label: "Address", cell: (r) => r.address ? narrow("address", r.address) : "Not known", when: (r) => r.address },
+    { label: "Path", cell: (r) => r.path_hidden ? "Not shown" : r.path.length ? r.path.flatMap((hop, i) => [i > 0 && " → ", narrow("path", hop)]) : "Not known",
+      when: (r) => r.path_hidden || r.path.length },
     { label: "Check", cell: (r) => CHECKS[r.checked]() },
-    { label: "Payload check (LoRa)", cell: (r) => payload(r.payload_check) },
-  ] });
+    { label: "Payload check (LoRa)", cell: (r) => payload(r.payload_check), when: (r) => r.payload_check },
+  ].filter(({ when }) => !when || items.some(when)) });
+}
+
+function grouped(items, narrow, group) {
+  if (!group) return rows(items, narrow, "Packets");
+  const sections = new Map();
+  for (const item of items) {
+    const key = group === "protocol" ? item.type : item.freq_hz;
+    const title = group === "protocol" ? item.title : Number.isFinite(key) ? mhz(key) : "Unknown frequency";
+    if (!sections.has(key)) sections.set(key, { title, items: [] });
+    sections.get(key).items.push(item);
+  }
+  return [...sections.values()].map(({ title, items }) =>
+    h("section", {}, h("h2", {}, title), rows(items, narrow, `Packets: ${title}`)));
+}
+
+function csvCell(value) {
+  if (value == null) return "";
+  if (typeof value === "number") return String(value);
+  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  // Do not let a decoder field or receiver label become a spreadsheet formula.
+  const safe = /^[\t\r\n]/.test(text) || /^[=+\-@'|%＝＋－＠]/u.test(text.trimStart()) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+function download(items, format) {
+  // Only the bounded, already-disclosed packet projection on this page goes into the file.
+  const json = format === "json";
+  const content = json ? JSON.stringify(items.map((row) => Object.fromEntries(EXPORT.map((name) => [name, row[name]]))), null, 2)
+    : [EXPORT.join(","), ...items.map((row) => EXPORT.map((name) => csvCell(row[name])).join(",")), ""].join("\r\n");
+  const href = URL.createObjectURL(new Blob([content], { type: json ? "application/json" : "text/csv;charset=utf-8" }));
+  const file = h("a", { href, download: `packets.${format}` });
+  file.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
 function total(filters, signal) {
@@ -118,18 +193,25 @@ export default {
   title: "Messages and data",
   styles: true,
   render(view, ctx) {
-    const filters = Object.fromEntries(Object.keys(LABELS).filter((k) => ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
-    const address = { ...ctx.address, filters: Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, [v]])) };
+    const filters = Object.fromEntries(Object.keys(LABELS).filter((k) => k !== "group" && ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
+    const sort = SORTS.some(([value]) => value === ctx.address.sort) ? ctx.address.sort : "";
+    const group = GROUPS.some(([value]) => value === ctx.filters.group?.[0]) ? ctx.filters.group[0] : "";
+    const chips = group ? { ...filters, group } : filters;
+    const address = { ...ctx.address, filters: Object.fromEntries(Object.entries(chips).map(([k, v]) => [k, [v]])) };
     const countLine = h("div");
-    const { form, chooseTypes } = controls(ctx, filters);
+    const { form, chooseTypes } = controls(ctx, filters, sort, group);
+    const narrow = (name, value, text = value) => anchor(text, packetsLink({ ...filters, [name]: value }, sort, group), { cls: "" });
     const part = region({ ...ctx, address }, {
-      label: (key, value) => `${LABELS[key]}: ${key === "check" ? CHECK[value] : value}`,
-      load: (signal) => get("/packets", { ...filters, after: ctx.filters.after?.[0] }, signal),
+      label: (key, value) => `${LABELS[key]}: ${{ check: CHECK, encrypted: PROTECTION, payload_checked: CRC, group: Object.fromEntries(GROUPS) }[key]?.[value] ?? value}`,
+      load: (signal) => get("/packets", { ...filters, sort, after: ctx.filters.after?.[0] }, signal),
       show: ({ items, next, types }) => {
         chooseTypes(types);
-        return [items.length ? rows(items, filters) : message("empty", { title: next ? "No matches in this part of the list" : "No packets matched",
-          text: next ? "Continue to earlier packets to look further back." : "Try a different check, type or other filter." }),
-        next && h("p", { class: "center" }, anchor("Earlier packets", link("packets", { filters: { ...filters, after: next } })))];
+        return [items.length ? [h("div", { class: "acts", role: "group", "aria-label": "Download this page" },
+          button("Download page as CSV", () => download(items, "csv"), { cls: "small" }),
+          button("Download page as JSON", () => download(items, "json"), { cls: "small" })), grouped(items, narrow, group)]
+          : message("empty", { title: next ? "No matches in this part of the list" : "No packets matched",
+            text: next ? "Continue to the next page to look further." : "Try a different check, type or other filter." }),
+        next && h("p", { class: "center" }, anchor(sort ? "More packets" : "Earlier packets", packetsLink(filters, sort, group, next)))];
       },
     });
     countLine.append(total(filters, ctx.signal));

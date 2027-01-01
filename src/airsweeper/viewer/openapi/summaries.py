@@ -269,6 +269,24 @@ _PACKETS = {
     "variant": _TEXT,
     "address": _TEXT,
     "path": _TEXT | {"description": "Match any one hop."},
+    "freq": I
+    | {
+        "minimum": 0,
+        "maximum": 9_999_999_999_999,
+        "description": "Exact observed frequency in Hz.",
+    },
+    "receiver": _TEXT | {"description": "Exact recording receiver label."},
+    "encrypted": enum("true", "false"),
+    "payload_checked": enum("true", "false", "absent", "unknown")
+    | {
+        "description": "LoRa CRC: passed, present but not verified, not present, or presence not known. Not the reception check."
+    },
+    "tag": _TEXT | {"description": "Exact viewer tag name, ignoring case."},
+    "sort": enum("newest", "oldest", "frequency", "strongest")
+    | {
+        "default": "newest",
+        "description": "Frequency is ascending; strongest sorts by SNR with unmeasured packets last.",
+    },
 }
 _PACKET = obj(
     **_HEARD,
@@ -281,6 +299,14 @@ _PACKET = obj(
     path=arr(S),
     path_hidden=B,
     payload_check=nullable(obj(present=nullable(B), passed=nullable(B))),
+    freq_hz=I,
+    snr_db=nullable(N),
+    receiver=nullable(S),
+    decoded_summary={
+        "type": "object",
+        "additionalProperties": either(S, N),
+        "description": "Selected decoded fields only. Empty for protected and partial items. No payload bytes or text.",
+    },
 )
 
 SCHEMAS = {
@@ -566,12 +592,12 @@ OPERATIONS = {
             types=arr(obj(type=S, title=S)),
         ),
         query=_PACKETS,
-        description="Continue with after (also called next), even if none of the candidates matched.",
+        description="Keep the same filters and sort when continuing with after (also called next), even if none of the candidates matched.",
     ),
     "GET /packets/count": op(
         obj(count=I, complete=B),
         query=_PACKETS,
-        description="With a symbol rate, variant, address or path, count matches in up to 1000 "
-        "candidates after the cursor. Otherwise ignore after and count up to 10000.",
+        description="With a symbol rate, variant, address, path, receiver or LoRa CRC filter, count matches in up to 1000 "
+        "candidates after the cursor. Otherwise ignore after and count up to 10000 (or use an exact precomputed count).",
     ),
 }
