@@ -10,6 +10,7 @@ import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -392,7 +393,7 @@ def test_publish_pair_rejects_invalid_name_and_linked_source(tmp_path):
     (staging / "intervals").mkdir(parents=True)
     folder.mkdir()
     (folder / "intervals").mkdir()
-    work = SimpleNamespace(folder=folder, cache_limit=1 << 20)
+    work = cast("decode.Work", SimpleNamespace(folder=folder, cache_limit=1 << 20))
     (staging / "outside.sigmf-meta").write_bytes(b"meta")
     (staging / "outside.sigmf-data.zst").write_bytes(b"data")
     with pytest.raises(ValueError):
