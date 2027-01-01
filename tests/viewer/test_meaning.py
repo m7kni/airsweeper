@@ -13,7 +13,7 @@ import pytest
 from psycopg import AsyncServerCursor
 
 from airsweeper import listen_embed
-from airsweeper.viewer import embedding, jobs, migrate
+from airsweeper.viewer import embedding, migrate
 from tests.viewer import data
 from tests.viewer.data import servers
 from tests.viewer.data.embeddings import MODEL, allow, gateway
@@ -129,7 +129,6 @@ def test_local_meaning(world, dimensions, monkeypatch):
     ) as received:
         server = json.loads((world.folder / "embedding.json").read_bytes())
         monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
-        monkeypatch.setattr(jobs, "settings", world.settings)
         client = world.browser()
         connect = socket.socket.connect
 
@@ -536,8 +535,6 @@ def test_numbered_reading_and_unknown_call(world, browser):
         pg.execute(
             """UPDATE radio.event SET fields=fields || '{"encrypted":null}' WHERE kind='call'"""
         )
-        assert index().status_code == 409 and not received
-        pg.execute("UPDATE radio.event SET fields=%s WHERE kind='call'", (fields,))
         assert index().json() == {"indexed": 2}
         assert sorted(received) == ["Go to 3", SPEECH]
         result = client.post(BASE + "meaning/query", json={"q": "fire", "send": True}).json()

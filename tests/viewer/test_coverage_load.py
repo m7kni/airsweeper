@@ -458,9 +458,9 @@ def test_estimate_continues_through_tied_readings(world, browser, monkeypatch):
         seen = []
         safe = embedding.sender.safe
 
-        def observe(row):
+        def observe(row, local=False):
             seen.append(row["text"])
-            return safe(row)
+            return safe(row, local=local)
 
         monkeypatch.setattr(embedding.sender, "safe", observe)
 

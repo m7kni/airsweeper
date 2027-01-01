@@ -21,7 +21,6 @@ from airsweeper import (
 )
 from airsweeper.listen import openvino_job, transcript_queue
 from airsweeper.synth.base import speech
-from airsweeper.viewer import jobs
 from airsweeper.viewer.api import items
 from airsweeper.viewer.refresh import coverage
 from tests.test_dmr_call_time import _input as dmr_input
@@ -244,7 +243,6 @@ def test_local_viewer_finds_previously_filtered_passage(world: World, monkeypatc
     ) as received:
         server = json.loads((world.folder / "embedding.json").read_bytes())
         monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
-        monkeypatch.setattr(jobs, "settings", world.settings)
         client = world.browser()
         options = {
             "server": True,
