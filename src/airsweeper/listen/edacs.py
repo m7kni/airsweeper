@@ -46,6 +46,10 @@ def _standard(first: int, second: int) -> dict:
             info.update(talkgroup=first & 2047, emergency=bool(first & 8192))
     else:
         return {}
+    return _with_parties(info)
+
+
+def _with_parties(info: dict) -> dict:
     info["parties"] = [
         {"role": role, "scheme": scheme, "value": str(info[k])}
         for k, role, scheme in (
@@ -58,7 +62,48 @@ def _standard(first: int, second: int) -> dict:
     return info
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def _extended(first: int, second: int) -> dict:
+    """Extended Addressing MT1/MT2, cross-checked against DSD-FME edacs-fme.c."""
+    kind = first >> 23
+    info = {"variant": "extended", "message_type": kind}
+    if kind in (2, 3, 6):
+        channel = first >> 17 & 31
+        if not 1 <= channel <= 25:  # Other values include busy and deny, not assignments.
+            return {}
+        info.update(channel=channel, talkgroup=first & 0xFFFF, source=second & 0xFFFFF)
+        if kind == 2:
+            info["grant"] = "data"
+        else:
+            info.update(
+                grant="voice-update" if first & (1 << 16) else "voice-group",
+                digital=kind == 3,
+                transmission_trunking=bool(second & (1 << 21)),
+                emergency=bool(second & (1 << 20)),
+            )
+    elif kind == 0x10:
+        channel = second >> 20 & 31
+        target, source = first & 0xFFFFF, second & 0xFFFFF
+        if not (1 <= channel <= 25 and target and source):
+            return {}  # Test calls do not identify two parties.
+        info.update(
+            grant="voice-update" if first & (1 << 20) else "voice-private",
+            digital=bool(first & (1 << 21)),
+            channel=channel,
+            destination=target,
+            source=source,
+        )
+    elif kind == 0x1F and first >> 19 & 15 == 0xA:
+        info.update(
+            message="site-id", site=(first >> 7 & 0xE0) | (first & 31), area=first >> 5 & 127
+        )
+    else:
+        return {}
+    return _with_parties(info)
+
+
+def frames(bank: radio.Bank, *, extended: bool = False) -> Iterator[tuple[float, dict]]:
+    """Read either provisioned addressing mode; their CRC-valid layouts overlap."""
+    parse = _extended if extended else _standard
     for wave in trunk.EDACS:
         symbols = bank.symbols(wave)
         hits = radio.evenly(
@@ -81,7 +126,7 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                     continue
                 details = {}
                 if index == 0 and all(valid):
-                    details = _standard(words[0] >> 12, words[1] >> 12)
+                    details = parse(words[0] >> 12, words[1] >> 12)
                     if details:
                         details["second_word_hex"] = words[1].to_bytes(5).hex()
                 found.append(

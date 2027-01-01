@@ -42,6 +42,48 @@ def test_rds_transfer_metadata_only(tmp_path, monkeypatch):
         _decode(tmp_path, iq, "rds2", 480000)
 
 
+def test_rds_public_service_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    iq = synth.rds()[:48000]
+    group = {"stream": 0, "group": "0A", "pi": "0x0123", "time_from_start": 0.05}
+    record = {
+        **group,
+        "ps": "TEST FM ",
+        "prog_type": "Pop music",
+        "alt_freqs": [88.1, 99.9, 88.1],
+        "radiotext": "invented programme content",
+        "tmc": {"data": "not for storage"},
+        "raw": "not for storage",
+    }
+    damaged = {**group, "ps": "too long to be PS", "prog_type": {}, "alt_freqs": [True, 99.95]}
+    _tool(
+        tmp_path,
+        "redsea",
+        f"print({json.dumps(record)!r})\nprint({json.dumps(damaged)!r})",
+    )
+    batch = _decode(tmp_path, iq, "rds2", 480000)
+    assert not batch.messages and not batch.positions
+    first, second = batch.observations
+    assert first["check"] is None
+    common = {
+        "type": "rds2",
+        "stream": 0,
+        "group": "0A",
+        "certainty": "measured",
+        "timing": "window",
+        "programme_code": "0x0123",
+    }
+    assert first["decoded"] == {
+        **common,
+        "station_name": "TEST FM",
+        "programme_type": "Pop music",
+        "af_khz": [88100, 99900],
+    }
+    assert second["decoded"] == common
+    _tool(tmp_path, "redsea", "print()")
+    assert not _decode(tmp_path, iq, "rds2", 480000).observations
+
+
 @pytest.mark.parametrize("mode", ["ft4", "ft8"])
 def test_slot_uses_sync_score_not_snr(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("PATH", str(tmp_path))

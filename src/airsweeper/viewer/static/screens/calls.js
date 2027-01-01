@@ -120,13 +120,15 @@ function person(label, name, filters, open, signal) {
 /** Keep literal matches separate from the normal list, its counts and play queue. */
 function duringCalls(ctx, initial) {
   const box = h("input", { type: "search", "aria-label": "Words during calls", autocomplete: "off", maxlength: 500, value: initial, required: true });
-  const hits = h("div", { "aria-live": "polite" });
+  const hits = h("div", { "aria-live": "polite", tabindex: "-1" });
   const limit = 50;
   let pending;
-  async function find(during, offset = 0) {
+  async function find(during, offset = 0, backwards = false) {
     pending?.abort();
     pending = new AbortController();
     const signal = AbortSignal.any([pending.signal, ctx.signal]);
+    // Park focus before removing the pager. Only restore it if the user stays here.
+    if (hits.contains(document.activeElement)) hits.focus({ preventScroll: true });
     hits.textContent = "Searching…";
     try {
       const { filters } = ctx.address;
@@ -137,13 +139,19 @@ function duringCalls(ctx, initial) {
         hits.textContent = "Update the viewer to search messages during calls.";
         return;
       }
-      hits.replaceChildren(h("p", {}, page.items.length ? `Conversations matching “${during}”` : "No conversations match."),
-        ...page.items.map(({ key, recording, kind, t, text }) => {
-          const href = link("calls", { ...ctx.address, filters: { ...filters, during }, item: { key, rec: recording } });
-          return h("p", {}, h("a", { href }, `${full(t)} · ${kind === "message" ? "Message" : "Transcript"}: ${text}`));
-        }));
-      if (offset) hits.append(button("Previous matches", () => find(during, Math.max(0, offset - limit))));
-      if (page.next !== null) hits.append(button("Next matches", () => find(during, page.next)));
+      const links = page.items.map(({ key, recording, kind, t, text }) => {
+        const href = link("calls", { ...ctx.address, filters: { ...filters, during }, item: { key, rec: recording } });
+        return h("a", { href }, `${full(t)} · ${kind === "message" ? "Message" : "Transcript"}: ${text}`);
+      });
+      const back = offset > 0 && button("Previous matches", () => find(during, Math.max(0, offset - limit), true));
+      const next = page.next !== null && button("Next matches", () => find(during, page.next));
+      hits.replaceChildren(h("p", {}, links.length ? `Conversations matching “${during}”` : "No conversations match."));
+      if (links.length) hits.append(h("ul", { class: "call-matches", role: "list" }, links.map((one) => h("li", {}, one))));
+      if (back || next) hits.append(h("div", { class: "acts" }, back, next));
+      if (document.activeElement === hits) {
+        const target = (backwards ? back || next : next || back) || links[0];
+        target?.focus();
+      }
     } catch (error) {
       if (!signal.aborted) hits.textContent = error.message;
     }
@@ -172,11 +180,10 @@ function render(view, ctx) {
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
-  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
   const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
-    problem.hidden = false;
     box.setAttribute("aria-invalid", "true");
   };
 
@@ -199,7 +206,7 @@ function render(view, ctx) {
     const q = one(next, "q");
     const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab, sort });
     const href = to(next, nextTab, nextSort);
-    problem.hidden = true;
+    problem.textContent = "";
     box.removeAttribute("aria-invalid");
     const ordered = nextTab === "calls" ? undefined : { path: "/calls/conversations", sort: nextSort };
     const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, ordered))();

@@ -854,9 +854,11 @@ def filters(page: Page, viewer: Viewer) -> None:
     page.reload()
     expect(radio).to_have_value("EX-101")
     expects(check_search.of("EX-101", "nxdn-radio"))
-    side.get_by_label("Radio, number or name").fill("EX-nobody")
-    side.get_by_label("Radio, number or name").press("Enter")
-    expect(side.get_by_role("alert")).to_contain_text("No call has a radio called EX-nobody")
+    radio.fill("EX-nobody")
+    radio.press("Enter")
+    problem = radio.locator("xpath=ancestor::form[1]").get_by_role("alert")
+    expect(problem).to_contain_text("No call has a radio called EX-nobody")
+    expect(problem).to_be_visible()
     # Two together, and a mistake that keeps the results.
     side.get_by_role("combobox", name="Slot", exact=True).select_option("1")
     side.get_by_role("combobox", name="Status", exact=True).select_option("audio")
@@ -864,6 +866,7 @@ def filters(page: Page, viewer: Viewer) -> None:
     viewer.expected.add("400 for /api/v1/search")
     page.get_by_role("searchbox", name="Search the calls").fill('"not closed')
     page.get_by_role("searchbox", name="Search the calls").press("Enter")
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(page.locator("#q-problem")).to_be_visible()
     expect(rows(page).first).to_be_visible()
 

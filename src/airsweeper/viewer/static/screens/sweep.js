@@ -8,8 +8,10 @@ import { count, hz, mhz, seconds } from "../core/format.js";
 import { anchor, badge, button, check, facts, field, fieldErrors, note, tabs } from "../core/parts.js";
 import { megahertz } from "../core/results.js";
 import { message } from "../core/states.js";
+import { tableExport } from "../core/table_export.js";
 import { dateOf, full, time } from "../core/time.js";
 import { referenceBands } from "./sweep/bands.js";
+import { detectorHistory, snapshotChanges, snapshotControls, sortHeading } from "./sweep/history.js";
 import { quiet } from "./sweep/quiet.js";
 import { possibleMatches } from "../core/possible_matches.js";
 import { sourceLink, sources } from "./sweep/sources.js";
@@ -104,13 +106,17 @@ function detectors(signal) {
   }).catch((error) => list.replaceChildren(note(error.message)));
 }
 
-function register(freq, signal) {
+function register(freq, signal, type) {
   const list = h("div", { role: "status", tabindex: "-1" });
   const ask = button("Check Ofcom register", async () => {
     if (ask.hasAttribute("aria-disabled")) return;
     ask.setAttribute("aria-disabled", "true");
     try {
-      const { dated, possible_users: users, attribution } = await get("/register", { hz: freq }, signal);
+      // The survey stores a display name, but the register expects a known taxonomy ID.
+      const known = type ? await get("/detectors", {}, signal).catch(() => null) : null;
+      const matches = known?.types.filter((r) => r.id === type || r.label === type);
+      const id = matches?.length === 1 ? matches[0].id : undefined;
+      const { dated, possible_users: users, attribution } = await get("/register", { hz: freq, type: id }, signal);
       if (signal.aborted) return;
       list.replaceChildren(note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
         users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"],
@@ -127,7 +133,7 @@ function register(freq, signal) {
   return h("div", {}, ask, list);
 }
 
-function events(freq, signal) {
+function events(freq, signal, type) {
   const results = h("div", { role: "status" }, "Reading events…");
   get("/sweep/events", { hz: freq }, signal).then(({ events, more }) => {
     results.replaceChildren(events.length ?
@@ -139,7 +145,7 @@ function events(freq, signal) {
   return h("section", { class: "sweep-events" },
     h("h3", {}, `Events at ${mhz(freq)}`),
     h("p", { class: "quiet" }, "These are individual events in the search copy. A shared frequency does not prove a shared source. ",
-      h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal));
+      h("a", { href: search(freq) }, "Open in Search")), results, register(freq, signal, type));
 }
 
 function identificationWarnings(r, detail = false) {
@@ -158,6 +164,7 @@ function observation({ at, radio, detail: d }) {
     d.doubt && note(d.doubt),
     d.possible_overload && note("Capture clipped. This observation may be an overload product."),
     d.capped && note("The detector is experimental. Confidence is limited to likely."),
+    d.hint && note(`Possible type only: ${d.hint}`),
     !d.examined && note("This observation was not examined."),
     facts([["Frequency", mhz(d.hz)], ["SNR", db(d.snr_db)], ["On air", percent(d.duty)],
       ["Bursts", count(d.bursts)], ...m ? [
@@ -235,7 +242,7 @@ function detail(key, root, signal) {
         data.neighbours.length ? h("div", { class: "acts" }, data.neighbours.map((n) =>
           button(`${mhz(n.hz)} · ${n.type} (${n.scan})`, () => load(n.key), { cls: "small" }))) : "No neighbours recorded.",
         observations(`${root}/signals/${id}/observations`, active),
-        events(r.hz, active));
+        events(r.hz, active, r.type));
       box.scrollTop = 0;
       if (document.activeElement === body) {
         const target = pagerName ? pager.querySelector(`[data-name="${pagerName}"]`) || pager.firstElementChild || visits : heading;
@@ -250,6 +257,30 @@ function detail(key, root, signal) {
     }
   }
   load(key);
+}
+
+const density = (n) => n === 0 ? 0 : n === 1 ? 27 : n < 5 ? 55 : 90;
+
+function heatmap(bands, start, step, selected, choose) {
+  const strips = [];
+  for (let i = 0; i < bands.length; i += 32) {
+    const cells = bands.slice(i, i + 32);
+    const buttons = cells.map(([index, name, n]) => h("button", {
+      type: "button", "aria-label": name, "aria-pressed": String(index === selected),
+      title: name, tabindex: "-1", style: { "--shade": `${density(n)}%` },
+      on: { click: () => choose(index === selected ? undefined : index) },
+    }));
+    const middle = Math.floor(cells.length / 2);
+    const tick = (at, props) => h("span", props, mhz(start + (i + at) * step));
+    strips.push(h("div", {}, h("div", { class: "sweep-band-ticks num small" }, tick(0),
+      middle > 0 && tick(middle, { class: "sweep-band-middle", style: { "--at": `${100 * middle / cells.length}%` } }),
+      tick(cells.length)), h("div", { class: "sweep-bands", style: { "--cells": cells.length } }, buttons)));
+  }
+  return h("div", { role: "group", "aria-label": "Band heatmap" },
+    h("div", { class: "sweep-heatmap" }, strips),
+    h("div", { class: "acts small sweep-legend" }, "Signals per band cell:",
+      [[0, "0 signals"], [1, "1"], [2, "2 to 4"], [5, "5 or more"]].map(([n, text]) =>
+        h("span", {}, h("i", { "aria-hidden": "true", style: { "--shade": `${density(n)}%` } }), text))));
 }
 
 // Keep the gaps between recorded bins. The full sweep uses one peak per
@@ -324,12 +355,9 @@ function spectrum({ low_hz: start, cell_hz: step }, cells, selected, choose, sig
       h("span", { class: "small" }, visible.length ? `${low} to ${high} dB above the floor` : "No trace was saved for this band."),
       zoomed && button("Whole sweep", () => choose(undefined), { cls: "small" })),
     h("div", { class: "sweep-trace" }, bin, plot), h("div", { class: "acts num small" }, mhz(left), h("span", { class: "grow center" }, bottom), mhz(left + size * step)),
-    h("div", { class: "sweep-bands" }, bands.map(([i, name, n]) =>
-      h("button", { type: "button", "aria-label": name, "aria-pressed": String(i === selected),
-        title: name, tabindex: "-1", style: { "--shade": `${Math.min(95, 10 + 12*Math.log2(n+1))}%` },
-        on: { click: () => choose(i === selected ? undefined : i) } }))),
+    heatmap(bands, start, step, selected, choose),
     h("div", { class: "controls" }, select, h("p", { class: "small quiet grow" },
-      "Ticks along the bottom mark signals. Gaps mean no trace was saved. Deeper shading in the band strip means more finds. See Zoom to band for counts. Both views include hidden results.")),
+      "Ticks along the bottom of the trace mark signals. Gaps mean no trace was saved. See Zoom to band for exact counts. Both views include hidden results.")),
     referenceBands(left, left + size * step, signal, table));
 }
 
@@ -365,12 +393,7 @@ function filters(params, radios, url) {
 
 function signals(rows, root, ctx, p, url, radios, compact) {
   if (!rows.length) return note("No signals match. Try a wider band or clear the filters.");
-  const sort = (name, text) => {
-    const state = p.order === name ? "ascending" : p.order === `-${name}` ? "descending" : undefined;
-    return h("th", { scope: "col", "aria-sort": state }, h("a", {
-      href: url({ order: p.order === name ? `-${name}` : name }), "data-name": `sort ${compact || "signals"} ${name}`,
-    }, text, state && h("span", { "aria-hidden": "true" }, state === "ascending" ? " ↑" : " ↓")));
-  };
+  const sort = (name, text) => sortHeading(name, text, p.order, url, compact || "signals", "order");
   const pair = [p.a, p.b].filter(Boolean);
   const headings = [sort("frequency", "MHz"), sort("type", "Type"), sort("confidence", "Confidence"),
     sort("check", "Check"), sort("share", "Visits"), sort("first", "First heard"), sort("last", "Last heard"),
@@ -390,7 +413,11 @@ function signals(rows, root, ctx, p, url, radios, compact) {
     headings.splice(4, 0, "Heard by");
     rows.forEach((r, i) => cells[i].splice(4, 0, Object.keys(r.levels).join(", ") || "Unknown"));
   }
-  return table(compact || "Signals found", headings, cells);
+  const exported = rows.map(({ hz, type, scan, additional, confidence, checked, heard, covered, first_t,
+    last_t, width_hz, levels, duty, band, method, disputed, capped }) => ({ hz, type, scan, additional,
+    confidence, checked, heard, covered, first_t, last_t, width_hz, levels, duty, band, method, disputed, capped }));
+  return [table(compact || "Signals found", headings, cells),
+    tableExport(`sweep-${compact ? compact.toLowerCase().replaceAll(" ", "-") : "signals"}`, exported)];
 }
 
 function curve(rows) {
@@ -405,7 +432,7 @@ function curve(rows) {
     h("p", { class: "quiet" }, "Cumulative first visits in both scans, including hidden results. Repeats from the sensitive scan are excluded."),
     plot, h("div", { class: "acts" }, full(rows[0].at), h("span", { class: "grow" }), full(rows.at(-1).at)),
     h("details", {}, h("summary", {}, "First hearings over time"), table("New finds", ["Up to", "Total finds"],
-      rows.map((r) => [full(r.at), count(r.finds)]))));
+      rows.map((r) => [full(r.at), count(r.finds)]))), tableExport("sweep-new-finds", rows));
 }
 
 function compare(rows, radios, p, url) {
@@ -414,14 +441,16 @@ function compare(rows, radios, p, url) {
   const pick = (name, other, title) => field(title, { options, value: p[name], name,
     on: { change: ({ target }) => { location.hash = url({ [name]: target.value, [other]: target.value === p[other] ? p[name] : p[other] }); } } });
   const scale = Math.max(1, ...rows.map((r) => Math.abs(r.difference_db)));
+  const sort = (name, text) => sortHeading(name, text, p.table_order, url, "comparison");
   return h("section", { class: "card" },
     h("div", { class: "controls" }, pick("a", "b", "First radio"), pick("b", "a", "Second radio")),
     h("p", { class: "quiet" }, "Median difference in mean level above the floor, first minus second. The visits may be at different times. At least two shared bins need a level over 10 dB on either radio."),
-    rows.length ? table("Receiver differences", ["Centre", "Bins", "Difference", "Stronger radio"],
+    rows.length ? table("Receiver differences", [sort("centre", "Centre"), sort("bins", "Bins"), sort("difference", "Difference"), "Stronger radio"],
       rows.map((r) => [mhz(r.centre_hz), r.bins, db(r.difference_db), r.difference_db == null ? "Too few bins" :
         h("div", { class: "acts" }, h("i", { class: "sweep-bar", style: { width: `${40*Math.abs(r.difference_db)/scale}%`,
           background: r.difference_db > 0 ? "var(--s1)" : "var(--s2)" } }), r.difference_db === 0 ? "Equal" : r.difference_db > 0 ? p.a : p.b)])) :
-      note("No shared trace for these radios."));
+      note("No shared trace for these radios."),
+    tableExport("sweep-radio-comparison", rows.map((r) => ({ ...r, first_radio: p.a, second_radio: p.b }))));
 }
 
 function outcomes(data, url) {
@@ -442,7 +471,8 @@ function outcomes(data, url) {
         badge(`${count(rows.filter((r) => r.state === state).length)} ${state}`))),
       h("p", { class: "quiet" }, "Count shows faults for failed detectors and findings for those that ran. A run with no findings is inferred from the saved analysis. Not examined means no evidence of a check."),
       table("Detector outcomes", ["Detector", "Stage", "State", "Count", "Fault"], rows.map((r) =>
-        [r.detector, r.stage, r.state, count(r.count), r.fault || "None"]))) :
+        [r.detector, r.stage, r.state, count(r.count), r.fault || "None"])),
+      tableExport("sweep-slice-outcomes", rows.map((r) => ({ position, ...r })))) :
       note("No detector outcomes were saved. Import the survey again to include them."));
 }
 
@@ -456,22 +486,27 @@ function slices(data, radios, p, url) {
       location.hash = url({ receiver });
     } } });
   const clipped = (v) => v == null ? "Unknown" : v > 0 && v < 0.00001 ? "<0.001%" : `${+(100 * v).toFixed(3)}%`;
+  const sort = (name, text) => sortHeading(name, text, p.table_order, url, "slices");
   return h("section", { class: "card" },
     h("div", { class: "controls" }, pick, h("h2", {}, `${count(data.total)} slices · ${count(data.visits)} visits`)),
     h("p", { class: "quiet" }, "Visits with the same receiver, centre and usable width share a row. Floor and gain are averages. Clipping is the highest share of clipped samples. Disabled lists detectors switched off on any visit."),
-    data.slices.length ? table("Survey slices", ["Centre", "Receiver", "Usable width", "Visits", "Seconds", "Floor", "Gain", "Clipped", "Not examined", "Disabled"],
+    data.slices.length ? table("Survey slices", [sort("centre", "Centre"), sort("radio", "Receiver"), sort("width", "Usable width"),
+      sort("visits", "Visits"), sort("seconds", "Seconds"), sort("floor", "Floor"), sort("gain", "Gain"), sort("clip", "Clipped"),
+      sort("not-examined", "Not examined"), "Disabled"],
       data.slices.map((r) => [mhz(r.centre_hz), r.radio, width(r.usable_hz), label(r.visits), label(r.seconds), db(r.floor_db), db(r.gain),
         clipped(r.clip), label(r.not_examined), r.turned_off == null ? "Unknown" : r.turned_off.join(", ") || "None"])) :
-      note("No slices on this page."));
+      note("No slices on this page."), tableExport("sweep-slices", data.slices));
 }
 
-function plan(rows) {
+function plan(rows, p, url) {
   if (!rows.length) return note("No plan rows were saved.");
+  const sort = (name, text) => sortHeading(name, text, p.table_order, url, "plan");
   return h("section", { class: "card" }, h("h2", {}, "Visits done"),
     h("p", { class: "quiet" }, "Analysed visits against the plan saved with this sweep. Lost time is unknown where it was never measured."),
-    table("Sweep plan", ["Centre", "Radio", "Stage", "Started", "Length", "Lost time", "Done / planned"],
+    table("Sweep plan", [sort("centre", "Centre"), sort("radio", "Radio"), sort("stage", "Stage"), sort("start", "Started"),
+      sort("seconds", "Length"), sort("lost", "Lost time"), sort("done", "Done / planned")],
       rows.map((r) => [mhz(r.centre_hz), r.radio, r.stage, when(r.start_t), seconds(r.seconds),
-        r.lost == null ? "Unknown" : seconds(r.lost), `${label(r.done)} / ${label(r.planned)}`])));
+        r.lost == null ? "Unknown" : seconds(r.lost), `${label(r.done)} / ${label(r.planned)}`])), tableExport("sweep-plan", rows));
 }
 
 function lookup(p, ctx) {
@@ -499,12 +534,15 @@ async function render(view, ctx) {
   const url = (changes = {}, show = tab) => link("sweep", { tab: show, filters: { ...p, offset: undefined, ...changes } });
   const next = (offset) => { ctx.go(url({ offset })); };
   try {
-    const { snapshot: s, cells } = await get("/sweep", { snapshot: p.snapshot }, ctx.signal);
+    const [{ snapshot: s, cells }, saved] = await Promise.all([
+      get("/sweep", { snapshot: p.snapshot }, ctx.signal),
+      get("/sweep/snapshots", { offset: p.snapshot_offset }, ctx.signal),
+    ]);
     if (ctx.signal.aborted) return;
     body.replaceChildren();
     if (!s) {
       body.append(note("No sweep has been imported. Look up a frequency above or open ", h("a", { href: link("search") }, "Search"), " for individual events."));
-      if (p.hz) body.append(events(Number(p.hz), ctx.signal));
+      if (p.hz) body.append(events(Number(p.hz), ctx.signal, p.type));
       return;
     }
     const root = `/sweep/${s.id}`;
@@ -514,40 +552,35 @@ async function render(view, ctx) {
     p.order ||= "-last";
     const list = h("div", {}, message("loading"));
     const panels = [["signals", "Signals"], ["growth", "New finds"], ["compare", "Radio comparison"], ["plan", "Plan"], ["slices", "Slices"], ["outcomes", "Detector outcomes"], ["quiet", "Quiet channels"], ["sources", "Source recordings"]];
-    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({ recording: undefined, peak: undefined }, name), tab === name])),
+    const switcher = snapshotControls(s, saved, p, url, ctx);
+    if (switcher || tab === "diff") panels.push(["diff", "Snapshot changes"]);
+    const sensitive = [s.sensitive != null && `${count(s.sensitive)} sensitive`,
+      s.additional != null && `${count(s.additional)} new`].filter(Boolean).join(" · ");
+    if (switcher) body.append(switcher);
+    body.append(tabs("Sweep views", panels.map(([name, title]) => [title, url({ recording: undefined, peak: undefined,
+      table_order: name === tab ? p.table_order : undefined }, name), tab === name])),
       h("div", { class: "acts sweep-info" },
-        badge(`${label(s.main)} main`), badge(`${label(s.sensitive)} sensitive · ${label(s.additional)} new`),
-        h("span", { class: "small quiet grow" }, `${label(s.main_visits)} main and ${label(s.sensitive_visits)} sensitive visits`),
+        badge(`${label(s.main)} main`), sensitive && badge(sensitive),
+        h("span", { class: "small quiet grow" }, `${label(s.main_visits)} main visits`,
+          s.sensitive_visits != null && ` · ${count(s.sensitive_visits)} sensitive visits`),
         h("span", { class: "small quiet" }, `Imported ${full(s.imported)}`)));
-    if (tab === "outcomes") {
-      body.append(list);
-      const data = await get(`${root}/outcomes`, { slice: p.slice }, ctx.signal);
-      list.replaceChildren(outcomes(data, url));
-      return;
-    }
     const offset = Number(p.offset || 0);
     const paging = { offset, a: p.a, b: p.b };
-    if (tab === "slices") {
+    keepSortFocus(list, ctx.go);
+    if (panels.some(([name]) => name === tab && name !== "signals")) {
       body.append(list);
-      const data = await get(`${root}/slices`, { offset, receiver: p.receiver }, ctx.signal);
-      list.replaceChildren(slices(data, s.radios, p, url), pages(offset, data.next, next));
-      return;
-    }
-    if (tab === "quiet") {
-      body.append(list);
-      const data = await get(`${root}/quiet`, { offset }, ctx.signal);
-      list.replaceChildren(quiet(data.quiet), pages(offset, data.next, next));
-      return;
-    }
-    if (tab === "sources") {
-      body.append(await sources(s.id, p, ctx, table, pages, (key) => detail(key, root, ctx.signal)));
-      return;
-    }
-    if (["growth", "compare", "plan"].includes(tab)) {
-      body.append(list);
-      const data = await get(`${root}/${tab}`, paging, ctx.signal);
-      list.replaceChildren(tab === "growth" ? curve(data.growth) :
-        tab === "compare" ? compare(data.comparison, s.radios, p, url) : plan(data.plan), pages(offset, data.next, next));
+      let panel, pager;
+      const sort = p.table_order;
+      if (tab === "outcomes") panel = await detectorHistory(root, p, url, ctx, table, pages, outcomes);
+      else if (tab === "diff") panel = await snapshotChanges(s, saved, p, url, ctx, table, pages);
+      else if (tab === "sources") panel = await sources(s.id, p, ctx, table, pages, (key) => detail(key, root, ctx.signal), url);
+      else {
+        const data = await get(`${root}/${tab}`, { ...paging, sort, receiver: tab === "slices" ? p.receiver : undefined }, ctx.signal);
+        panel = tab === "growth" ? curve(data.growth) : tab === "compare" ? compare(data.comparison, s.radios, p, url) :
+          tab === "plan" ? plan(data.plan, p, url) : tab === "slices" ? slices(data, s.radios, p, url) : quiet(data.quiet, p, url);
+        pager = pages(offset, data.next, next);
+      }
+      if (!ctx.signal.aborted) redraw(() => list.replaceChildren(...[panel, pager].flat().filter(Boolean)));
       return;
     }
     // The chart offers every band up to the last saved cell, even where the trace is missing.
@@ -563,11 +596,10 @@ async function render(view, ctx) {
         p.type && anchor(`Clear type · ${p.type}`, url({ type: undefined }), { cls: "btn small" }),
         p.hz && anchor(`Clear ${mhz(Number(p.hz))}`, url({ hz: undefined }), { cls: "btn small" })),
       h("p", { class: "small quiet sweep-info" }, "Choose a frequency for visits and neighbours. Confidence describes the name. A decoder lock alone gives no check result. Levels are peaks in dB above the floor."), list);
-    if (p.hz) body.append(events(Number(p.hz), ctx.signal));
+    if (p.hz) body.append(events(Number(p.hz), ctx.signal, p.type));
     const { q, kind, confidence, checked, radio, hidden, type } = p;
     const load = (scan) => get(`${root}/signals`, { q, kind, confidence, checked, radio, hidden, type, hz: p.hz,
       ...range, ...paging, scan, sort: p.order }, ctx.signal);
-    keepSortFocus(list, ctx.go);
     if (p.scan === "compare") {
       const [main, sensitive] = await Promise.all([load("main"), load("sensitive")]);
       redraw(() => list.replaceChildren(note("Each scan has its own list. Only sensitive rows marked new add to the combined list."),
@@ -577,7 +609,7 @@ async function render(view, ctx) {
         })), pages(offset, main.next ?? sensitive.next, next)));
     } else {
       const data = await load(p.scan);
-      redraw(() => list.replaceChildren(signals(data.signals, root, ctx, p, url, s.radios), pages(offset, data.next, next)));
+      redraw(() => list.replaceChildren(...[signals(data.signals, root, ctx, p, url, s.radios)].flat(), pages(offset, data.next, next)));
     }
   } catch (error) {
     if (!ctx.signal.aborted) body.replaceChildren(message("error", { text: error.message, actions: [anchor("Clear filters", link("sweep"))] }));

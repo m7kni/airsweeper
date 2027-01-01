@@ -2,10 +2,15 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
+import pytest
+
 from airsweeper.viewer import embedding, meaning
+from airsweeper.viewer.api import coverage as coverage_api
 from airsweeper.viewer.refresh import coverage, search_items
 from tests.viewer import data
 from tests.viewer.data.embeddings import MODEL
@@ -28,6 +33,104 @@ def test_no_types_no_history():
     connection: Any = Unread()
     preview, parts = asyncio.run(meaning.plan(connection, options, scans={}))
     assert not parts and not preview["rows"] and preview["words"] == preview["count"] == 0
+
+
+def test_embedding_health_after_transcript_replacement(world, browser):
+    client, received = browser
+    pg = world.pg
+    reply = lambda: client.get(BASE + "coverage").json()["replica"]
+    reading = pg.execute(
+        "SELECT event_key,text FROM radio.transcript WHERE model='sample'"
+    ).fetchone()
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented',2) RETURNING id"
+    ).fetchone()[0]
+    # Two live message rows share one vector. A call has a vector for its old joined text.
+    original = data.Recording("repeated-message", "EX-Receiver-2", NOON, data.PAGER)
+    original.heard("pocsag", 1, decoded={"text": MESSAGE})
+    load(world, original)
+    try:
+        pg.execute(
+            """INSERT INTO radio.embedding(text_hash,model,vec)
+            SELECT DISTINCT text_hash,%s,'[0,1]'::halfvec FROM radio.document
+            WHERE part='transcript' OR text=%s""",
+            (model, MESSAGE),
+        )
+        before = reply()
+        assert before["models"][0]["texts"] == 2
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
+            ("The example reading has changed", reading[0]),
+        )
+        after = reply()
+        assert after["models"][0]["texts"] == 2  # older clients still get the stored count
+        assert (after.get("matched"), after.get("orphaned")) == (1, 1), (
+            "coverage counts stale vectors as indexed"
+        )
+        assert (before["matched"], before["orphaned"]) == (2, 0)
+        assert after["documents"]["transcript"] == {"possible": 1, "matched": 0, "percent": 0}
+        assert after["documents"]["message"]["matched"] == 2
+        assert not received
+    finally:
+        pg.execute(
+            "UPDATE radio.transcript SET text=%s WHERE event_key=%s AND model='sample'",
+            (reading[1], reading[0]),
+        )
+        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))
+        pg.execute("DELETE FROM radio.embedding_model WHERE id=%s", (model,))
+        remove(world, original.name)
+        catch_up(world)
+
+
+def test_embedding_health_labels_bounded_counts(world, browser, monkeypatch):
+    client, _ = browser
+    pg = world.pg
+    monkeypatch.setattr(coverage_api, "_HEALTH_LIMIT", 2)
+    model = pg.execute(
+        "INSERT INTO radio.embedding_model(name,dimensions) VALUES('invented',2) RETURNING id"
+    ).fetchone()[0]
+    try:
+        pg.execute(
+            "INSERT INTO radio.embedding SELECT md5(n::text)::uuid,%s,'[0,1]'::halfvec FROM generate_series(1,3) n",
+            (model,),
+        )
+        replica = client.get(BASE + "coverage").json()["replica"]
+        assert replica["models"][0]["texts"] == 3
+        assert replica["vectors_sampled"] and replica["documents_sampled"]
+        assert (replica["matched"], replica["orphaned"]) == (0, 2)
+        assert sum(one["possible"] for one in replica["documents"].values()) == 2
+    finally:
+        pg.execute("DELETE FROM radio.embedding WHERE model=%s", (model,))
+        pg.execute("DELETE FROM radio.embedding_model WHERE id=%s", (model,))
+
+
+def test_hourly_coverage_for_small_copy(world, browser):
+    client, _ = browser
+    later = data.Recording("next-hour", "EX-Receiver-2", NOON + timedelta(hours=1), data.PAGER)
+    later.heard("pocsag", 0, decoded={"text": MESSAGE})
+    load(world, later)
+    try:
+        catch_up(world)
+        reply = client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"})
+        assert reply.json() == {
+            "rows": [
+                {
+                    "start": "2025-10-27T12:00:00Z",
+                    "end": "2025-10-27T13:00:00Z",
+                    "ready": 5,
+                    "unready": 1,
+                },
+                {
+                    "start": "2025-10-27T13:00:00Z",
+                    "end": "2025-10-27T14:00:00Z",
+                    "ready": 1,
+                    "unready": 0,
+                },
+            ]
+        }
+    finally:
+        remove(world, later.name)
+        catch_up(world)
 
 
 def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
@@ -67,6 +170,22 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
             params={"from": "2025-10-27T12:01:40Z", "to": "2025-10-27T12:01:42Z"},
         )
         assert edge.json() == {"possible": 1, "ready": 1}
+        hour = client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"}).json()
+        assert work[-1] < 4000, f"hourly coverage revisited the history: {work[-1]}"
+        assert hour == {
+            "rows": [
+                {
+                    "start": "2025-10-27T12:00:00Z",
+                    "end": "2025-10-27T13:00:00Z",
+                    "ready": 1005,
+                    "unready": 1,
+                }
+            ]
+        }
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-10-26"}).json() == {
+            "rows": []
+        }
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-02-30"}).status_code == 400
         quote = {"quote": report["preview"]["quote"]}
         world.pg.execute("UPDATE radio.event SET encrypted=true WHERE t>='2025-10-27T12:01:40Z'")
         assert client.post(BASE + "meaning/index", json=quote).status_code == 409
@@ -74,6 +193,9 @@ def test_coverage_reads_less_than_one_pass(world, browser, monkeypatch):
         load(world, busy, version="2")
         assert client.get(BASE + "coverage").json()["loading"]
         assert client.get(BASE + "coverage/gaps").json() == {"loading": True}
+        assert client.get(BASE + "coverage/gaps", params={"day": "2025-10-27"}).json() == {
+            "loading": True
+        }
         assert client.post(BASE + "meaning/index", json=quote).status_code == 409
         catch_up(world)
         assert client.post(BASE + "meaning/index", json=quote).json() == {"indexed": 2}
@@ -260,6 +382,33 @@ def test_large_quote_and_listener_totals(world, browser):
         catch_up(world)
 
 
+def _assert_unique_ranking_uids(pg, receiver):
+    duplicates = pg.execute(
+        """SELECT 1 FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+        WHERE r.radio=%s GROUP BY e.recording_id,e.uid HAVING count(*)>1 LIMIT 1""",
+        (receiver,),
+    )
+    assert duplicates.fetchone() is None, "duplicate event UID in ranking fixture"
+
+
+def test_duplicate_ranking_frame_uid_is_rejected(world):
+    pg = world.pg
+    receiver = "EX-Receiver-3"  # the invented recording already loaded by world
+    with pg.transaction(force_rollback=True):
+        frame = pg.execute(
+            """INSERT INTO radio.frame(id,t,freq_hz,uid,event_key_bytes,recording_id,
+                protocol_id,decoder_id,kind,checked,frame_type)
+            SELECT -e.id,e.t,e.freq_hz,e.uid,e.event_key_bytes,e.recording_id,
+                e.protocol_id,e.decoder_id,'frame',e.checked,'busy'
+            FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            WHERE r.radio=%s LIMIT 1""",
+            (receiver,),
+        )
+        assert frame.rowcount == 1
+        with pytest.raises(AssertionError, match="duplicate event UID in ranking fixture"):
+            _assert_unique_ranking_uids(pg, receiver)
+
+
 def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
     """The join used to compare every passage with every vector."""
     client, _ = browser
@@ -292,12 +441,19 @@ def test_ranking_thousands_of_vectors(world, browser, monkeypatch):
             model,
         )
         # On a real copy nearly every event is a frame, so the planner expects few passages.
-        pg.execute("""INSERT INTO radio.event(t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
+        # Load through the partitioned parent and check UIDs together instead of routing
+        # each row through the event view's duplicate lookups and insert.
+        started = perf_counter()
+        frames = pg.execute("""INSERT INTO radio.frame(id,t,freq_hz,uid,event_key_bytes,recording_id,protocol_id,
                 decoder_id,kind,checked,frame_type)
-            SELECT t,freq_hz,left(k,32)::uuid,decode(k,'hex'),recording_id,protocol_id,decoder_id,'frame',checked,'busy'
+            SELECT nextval('radio.event_id_seq'),t,freq_hz,left(k,32)::uuid,decode(k,'hex'),
+                recording_id,protocol_id,decoder_id,'frame',checked,'busy'
             FROM (SELECT e.* FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
                     WHERE r.radio='EX-Receiver-2' LIMIT 1) original,
                 (SELECT encode(sha256(int8send(n)),'hex') k FROM generate_series(1,600000) n) keys""")
+        print(f"Ranking fixture: {frames.rowcount} frames in {perf_counter() - started:.2f}s")
+        assert frames.rowcount == 600_000
+        _assert_unique_ranking_uids(pg, "EX-Receiver-2")
         pg.execute(
             "ANALYZE radio.hot_event,radio.frame,radio.archived_fact,radio.embedding,viewer_derived.coverage_passage"
         )

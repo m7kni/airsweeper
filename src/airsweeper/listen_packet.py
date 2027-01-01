@@ -7,7 +7,7 @@ from airsweeper.detectors import hdlc
 from airsweeper.listen_aprs import report
 
 NAME = "ax25"
-VERSION = 3
+VERSION = 4
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 
@@ -40,6 +40,9 @@ def fields(raw: bytes, speed: int) -> dict | None:
     parsed = report(packet.info, destination) if packet.aprs else None
     if parsed:
         result["report"] = parsed
+        for key in ("altitude_m", "speed_kmh", "course_deg", "measurements"):
+            if key in parsed:
+                result[key] = parsed[key]
         # The AX.25 destination can encode a Mic-E position or a software ID.
         # Only an addressed APRS message supplies a recipient.
         parties = [("sender", source)]

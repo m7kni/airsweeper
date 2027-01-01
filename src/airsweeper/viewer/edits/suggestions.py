@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from airsweeper.listen_search import private
 from airsweeper.viewer import ids
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
+from airsweeper.viewer.paging import stamp
 
 
 def _text(value: Any, limit: int = 500) -> str:
@@ -120,6 +122,7 @@ def read(path: Path) -> tuple[list[tuple], list[tuple]]:
         raise ValueError("expected version 1 and a non-empty suggestions list")
     targets, choices = [], []
     seen = set()
+    imported_at = stamp(datetime.now(UTC))
     for index, row in enumerate(data["suggestions"], 1):
         try:
             keys = {"identity", "channel", "uses", "frames", "tunings", "candidates"}
@@ -146,7 +149,12 @@ def read(path: Path) -> tuple[list[tuple], list[tuple]]:
             for priority, raw in enumerate(candidates):
                 proposal = _candidate(raw)
                 choices.append(
-                    (subject, priority, _fingerprint(subject, proposal), Jsonb(proposal))
+                    (
+                        subject,
+                        priority,
+                        _fingerprint(subject, proposal),
+                        Jsonb(proposal | {"imported_at": imported_at}),
+                    )
                 )
         except (ValueError, TypeError) as error:
             raise ValueError(f"suggestion {index}: {error}") from error

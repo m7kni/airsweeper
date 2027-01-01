@@ -17,17 +17,19 @@ RATE = 10_000_000
 CENTRE = 1_800_000_000
 
 
-def capture(tmp_path, mode, start, *, damaged=False, shift=-2_000_000):
+def capture(tmp_path, mode, start, *, damaged=False, shift=-2_000_000, later=()):
+    raster = 0
     if mode == "lte":
         block = resample_poly(tuning(2, bad_crc=damaged), 125, 24)
     else:
         block = resample_poly(nr_broadcast(613, bad_crc=damaged), 125, 96)
-        shift += 150_000 - 400_000  # 1.2 MHz raster plus 150 kHz
+        raster = 150_000 - 400_000  # 1.2 MHz raster plus 150 kHz
     samples = np.zeros(round(1.2 * RATE), np.complex64)
-    first = round(start * RATE)
-    samples[first : first + block.size] = block * np.exp(
-        2j * np.pi * shift * np.arange(block.size) / RATE
-    )
+    for at, offset in ((start, shift), *later):
+        first = round(at * RATE)
+        samples[first : first + block.size] = block * np.exp(
+            2j * np.pi * (offset + raster) * np.arange(block.size) / RATE
+        )
     write_scene(tmp_path, "wide", samples, CENTRE, RATE, usable_hz=RATE)
     return tmp_path / "wide.sigmf-meta"
 
@@ -70,16 +72,41 @@ def test_mobile_stops_after_first_checked_window(tmp_path, monkeypatch):
     from airsweeper import station_search
 
     sizes = []
+    first_cell = {
+        "pci": 1,
+        "frequency_hz": CENTRE - 1_800_000,
+        "plmn": "00101",
+        "cell_id": 7,
+        "tac": 3,
+    }
 
     def checked(iq, rate, centre):
         sizes.append((iq.size, rate, centre))
-        return [{"pci": 1, "frequency_hz": centre, "plmn": "00101", "cell_id": 7, "tac": 3}]
+        return [first_cell]
 
     monkeypatch.setattr(station_search, "lte_cells", checked)
     path = capture(tmp_path, "lte", 0)
     row = run(path, "lte")
-    assert sizes == [(2_400_000, 6_000_000, CENTRE - 2_000_000)]
-    assert row["facts"]["transmitters"][0]["plmn"] == "00101"
+    assert sizes == [(4_000_000, RATE, CENTRE)]
+    assert row["facts"]["search_start_s"] == 0
+    assert row["facts"]["transmitters"] == [first_cell]
+
+
+@pytest.mark.parametrize(
+    ("hint", "start", "carrier"),
+    [(2_000_000, 0, 2_200_000), (-2_000_000, 0.4, -1_800_000)],
+    ids=["first-cell-in-hint", "skip-out-of-hint-cell"],
+)
+def test_mobile_stops_at_first_matching_cell(tmp_path, hint, start, carrier):
+    # With the positive hint, window zero proves the first signal is checked.
+    # With the negative hint, the same signal must not end the search.
+    path = capture(tmp_path, "lte", 0, shift=2_000_000, later=((0.4, -2_000_000),))
+    row = run(path, "lte", offset=hint)
+    assert row["classification"] == "broadcast"
+    assert row["facts"]["search_start_s"] == start
+    [cell] = row["facts"]["transmitters"]
+    assert cell["pci"] == 37
+    assert cell["frequency_hz"] == CENTRE + carrier
 
 
 @pytest.mark.parametrize(("seconds", "count"), [(0.08, 1), (0.55, 3), (4, 3)])

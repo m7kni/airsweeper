@@ -26,6 +26,7 @@ function marked({ text, at }) {
 }
 
 const words = (label, text) => h("span", { class: "words" }, h("small", {}, label), text);
+const members = (row) => row.members.map(({ key, recording }) => ({ key, rec: recording }));
 
 /** filtered: something was searched for, so a card also says how many of its calls fit. */
 export const conversations = (filtered) => ({
@@ -34,7 +35,7 @@ export const conversations = (filtered) => ({
   fresh: ["conversation with new calls", "conversations with new calls"],
   freeze: "/calls/conversations/freeze",
   title,
-  picks: (row) => row.members.map((one) => ({ key: one.key, rec: one.recording })),
+  picks: members,
   picked: (n) => `, ${calls(n)}`,
   row(row, extra) {
     const item = { key: row.key, rec: row.recording };
@@ -42,7 +43,7 @@ export const conversations = (filtered) => ({
     return itemRow({
       item,
       cls: "conv",
-      keys: [...new Set([row.key, ...row.members.map((one) => one.key)])],
+      members: members(row),
       icon: row.encrypted ? "lock" : "call",
       title: title(row),
       sub: [

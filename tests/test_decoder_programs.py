@@ -56,6 +56,40 @@ def test_inventory_includes_bundled_helpers(tmp_path):
         assert rows[name]["readers"] == []
 
 
+def test_meshcore_fallback_inventory_and_remote_versions(tmp_path):
+    from airsweeper.harvest import readers
+    from airsweeper.harvest.move import differences
+
+    packet = "packet-meshcore"
+    program = "meshcore-phy"
+    row = _inventory(_command(tmp_path, "--json"))[program]
+    assert packet in row["readers"], "MeshCore fallback missing from tool inventory"
+    assert row["optional_readers"] == [packet]
+    assert row["availability"] == "missing"
+    assert readers.programs(packet) == (), "MeshCore must run without the fallback"
+
+    _tool(tmp_path, program, "exit 1")
+    (tmp_path / f"{program}.version").write_text("1.2.3\n")
+    row = _inventory(_command(tmp_path, "--json"))[program]
+    assert row["availability"] == "present" and row["version"] == "1.2.3"
+
+    def remote(versions):
+        return {"files": {}, "tools": {"runtime": {"python": "invented"}, "readers": versions}}
+
+    native = remote({packet: {}})
+    assisted = remote({packet: {program: row["version"]}})
+    upgraded = remote({packet: {program: "1.2.4"}})
+    assert differences(native, native, packet) == []
+    assert differences(assisted, assisted, packet) == []
+    assert differences(native, assisted, packet) == [f"tool:{program}"]
+    assert differences(assisted, native, packet) == [f"tool:{program}"]
+    assert differences(assisted, upgraded, packet) == [f"tool:{program}"]
+    assert differences(remote({}), assisted, packet) == [
+        f"tool:{program}",
+        "unknown runtime or reader tools",
+    ]
+
+
 def test_inventory_attributes_only_selected_image_payload(tmp_path, monkeypatch):
     from airsweeper import decoder_programs
 

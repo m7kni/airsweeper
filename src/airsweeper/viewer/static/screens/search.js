@@ -140,7 +140,7 @@ export function band(filters, open, quick = false) {
   const exact = /^(\d+)(?:~0)?$/.exec(value)?.[1];
   const [, low = exact, high = exact] = /^(\d*)\.\.(\d*)$/.exec(value) || [];
   const shown = (hertz) => (hertz ? hertz / 1e6 : "");
-  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem", role: "alert" });
   const errors = fieldErrors(problem);
   const edge = (name, label, value) =>
     h("input", { name, id: `f-${name}`, inputmode: "decimal", placeholder: label, "aria-label": `${label}, in MHz`, autocomplete: "off", value: shown(value) });
@@ -255,14 +255,13 @@ function render(view, ctx) {
   let next = filters; // that search, or this one. A second quick change adds to it
   let state = "here"; // "asking" for a search that was not opened yet; "gone" when it was opened
 
-  const problem = h("p", { class: "problem", id: "q-problem", role: "alert", hidden: true });
+  const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
   const box = h("input", {
     id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem",
     placeholder: "Words, names, IDs, 153.025 MHz, snr>=30, tag:weather",
   });
   const wrong = (error, sent) => {
     problem.textContent = error.message;
-    problem.hidden = false;
     box.setAttribute("aria-invalid", "true");
     if (!error.at || box.value.trim() !== sent) return;
     // The server counts whole characters, and the box counts halves of the rare ones.
@@ -272,7 +271,7 @@ function render(view, ctx) {
     box.setSelectionRange(start, end);
   };
   const right = () => {
-    problem.hidden = true;
+    problem.textContent = "";
     box.removeAttribute("aria-invalid");
   };
 
@@ -368,12 +367,11 @@ function render(view, ctx) {
   };
   const keep = (name) => filters[name] || [];
   const number = Object.entries(filters).filter(([name]) => !["q", "mode", "hybrid"].includes(name)).flatMap(([, list_]) => list_).length;
-  const nightStatus = h("span", { class: "quiet small", role: "status", hidden: true });
+  const nightStatus = h("span", { class: "quiet small live-empty", role: "status" });
   const nightButton = button("Last recorded night", async () => {
     if (night) return;
     night = new AbortController();
     const signal = AbortSignal.any([ctx.signal, night.signal]);
-    nightStatus.hidden = false;
     nightStatus.textContent = "Looking for a recorded night…";
     nightButton.setAttribute("aria-disabled", "true");
     let range;
@@ -393,7 +391,7 @@ function render(view, ctx) {
   function stopNight() {
     night?.abort();
     night = undefined;
-    nightStatus.hidden = true;
+    nightStatus.textContent = "";
     nightButton.removeAttribute("aria-disabled");
   }
   const extras = [
