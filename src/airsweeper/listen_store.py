@@ -626,6 +626,9 @@ def _item(
     flag = row.get("encrypted")
     if flag is None and isinstance(decoded, dict):
         flag = decoded.get("encrypted")
+        # A decoded flag is boolean (or 1); arbitrary text is a field value.
+        if not (flag is True or (type(flag) is int and flag)):
+            flag = None
     encrypted = int(str(flag if flag is not None else "").lower() not in ("", "none", "0", "false"))
     if kind == "calls" and encrypted and "event_index" not in row:
         row = {**row, "event_index": call_index(row.get("source"), row.get("destination"))}
