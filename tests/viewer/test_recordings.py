@@ -433,6 +433,123 @@ def test_one_recording(night: Night) -> None:
     assert night.get("/xyz", 400)["error"]["code"] == "bad_recording"
 
 
+def test_recording_statistics(night: Night) -> None:
+    first = night.record("first", 0, minutes=3)
+    second = night.record("second", 10, minutes=3)
+    night.searched("first", "example-metrics", {0: "found", 1: "empty", 2: "skipped"}, channels=2)
+    night.searched("second", "example-metrics", {0: "empty", 2: "skipped"})
+    night.pg.execute(
+        """UPDATE radio.reading_minute m SET
+        passed=CASE WHEN r.uid=%s AND minute=0 THEN 2 END,
+        failed=CASE WHEN minute=0 THEN 1 END,
+        checked_words=CASE WHEN minute=0 THEN 8 END,
+        frames=CASE WHEN r.uid=%s AND minute=0 THEN 3 END,
+        peak_db=CASE WHEN r.uid=%s THEN -20 ELSE -40+freq_hz-100 END
+        FROM radio.recording r WHERE r.id=m.recording_id AND state<>'skipped'""",
+        (first, first, second),
+    )
+    one = night.get("/" + first)
+    [read] = [d for d in one["decoders"] if d["name"] == "example-metrics"]
+    assert read.get("passed") == 4, "Recording detail is missing measured decoder yield"
+    assert (read["failed"], read["checked_words"], read["frames"], read["peak_db"]) == (
+        2,
+        16,
+        6,
+        -39,
+    )
+    assert (read["skipped_minutes"], read["found"]) == (1, [[0, 60]])
+    [summary] = night.get("/decoders")["decoders"]
+    assert (summary["name"], summary["version"], summary["recordings"]) == (
+        "example-metrics",
+        "7",
+        2,
+    )
+    assert (summary["passed"], summary["failed"], summary["error_rate"], summary["peak_db"]) == (
+        4,
+        3,
+        3 / 7,
+        -20,
+    )
+    assert (summary["checked_words"], summary["frames"], summary["skipped_minutes"]) == (24, 6, 2)
+    assert (summary["recording"], summary["found"]) == (first, [[0, 60]])
+
+    # A non-published copy of the same recording must not double the counts.
+    night.pg.execute(
+        """WITH selected AS (
+        INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,clips,state)
+        VALUES (%s,'invented',1,true,1,1,'available'),(%s,'invented',2,false,1,0,'available')
+        RETURNING id,ordinal
+    ), cuts AS (
+        INSERT INTO viewer_derived.clip
+        (set_id,key,first,samples,centre_hz,width_hz,rate_hz,stored,scale,start,bytes,sha256,meta_sha256,state,seen)
+        SELECT id,'cut',0,12000,100000000,24000,48000,12000,1,now(),48000,'hash','meta','available',1
+        FROM selected WHERE ordinal=1
+    ), picture AS (
+        INSERT INTO viewer_derived.spectrum
+        (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,99000000,101000000,180,'[]',2000,100,'hash','index','available',1 FROM selected
+    ) INSERT INTO viewer_derived.clip_skip (set_id,kind,protocol,freq_hz,detail,short,items)
+      SELECT id,'call','example',100000000,'/invented/hidden.iq',reason,n
+      FROM selected, (VALUES ('weak',2),('weak',3),('encrypted',4),('unknown',1)) AS counts(reason,n)
+      WHERE ordinal=1""",
+        (first, first),
+    )
+    wanted = {
+        "clips": {
+            "state": "available",
+            "published": True,
+            "bytes": 48000,
+            "count": 1,
+            "available": 1,
+            "skipped": {"weak": 5, "encrypted": 4, "other": 1},
+        },
+        "spectrum": {"state": "available", "published": True, "bytes": 2100},
+    }
+    assert night.get("/" + first)["coverage"] == wanted
+    [other, listed] = night.get("", coverage="1")["recordings"]
+    assert listed["coverage"] == wanted
+    assert other["coverage"] == {"clips": None, "spectrum": None}
+    assert "coverage" not in night.get("")["recordings"][0]
+    assert night.client.get("/api/v1/health").json()["clips"]["clips"] == 1
+
+
+def test_recording_measurements(night: Night) -> None:
+    uid = night.record("measurements", 0)
+    a, b, width = data.PAGER, data.PAGER + 25_000, 12_500
+    pg = night.pg
+    pg.execute(
+        """INSERT INTO radio.metadata_range (recording_id,freq_hz,width_hz,first,stop)
+        SELECT id,%s,%s,rate::bigint*2,rate::bigint*4 FROM radio.recording WHERE uid=%s""",
+        (a, width, uid),
+    )
+    pg.execute(
+        """INSERT INTO radio.channel_level
+        SELECT id,freq,%s,ARRAY[0,2,6],ARRAY[1,4,8],ARRAY[0.01,0.001,NULL],
+            ARRAY[3,5,NULL],ARRAY[6,10,NULL]
+        FROM radio.recording,(VALUES (%s),(%s)) AS v(freq) WHERE uid=%s""",
+        (width, a, b, uid),
+    )
+    params = {"first": 3, "stop": 5, "low": a - 2000, "high": a + 2000}
+    assert night.get(f"/{uid}/metadata-ranges", **params) == {
+        "ranges": [
+            {"freq_hz": a, "width_hz": width, "first": 2 * data.RATE, "stop": 4 * data.RATE}
+        ],
+        "more": False,
+    }
+    [channel] = night.get(f"/{uid}/channel-levels", **params)["channels"]
+    assert (channel["freq_hz"], channel["width_hz"], channel["total"]) == (a, width, 1)
+    [point] = channel["points"]
+    assert (point["first_s"], point["last_s"], point["mean"], point["peak"]) == (2, 4, 5, 10)
+    assert point["noise"] == pytest.approx(0.001)
+    assert (
+        night.get(f"/{uid}/channel-levels", **(params | {"first": 4, "stop": 6}))["channels"] == []
+    )
+    for endpoint, key in (("metadata-ranges", "ranges"), ("channel-levels", "channels")):
+        assert night.get(f"/{uid}/{endpoint}", 400, first=3)["error"]["code"] == "bad_window"
+        assert night.get(f"/{uid}/{endpoint}")[key]
+        assert night.get(f"/{'0' * 32}/{endpoint}", 404)["error"]["code"] == "no_recording"
+
+
 def test_jobs(night: Night) -> None:
     seen, past = EVENING + 5 * MINUTE, datetime.now(UTC) - MINUTE
     night.record("done", 0)
@@ -613,6 +730,10 @@ def test_a_plain_copy(evening: str, tmp_path: Path) -> None:
         one = get("/" + reply["recordings"][0]["recording"])
         assert one["decoders"] and all(d["searched"] is None for d in one["decoders"])
         assert (one["job"], one["runs"]) == (None, [])
+        assert one["coverage"] is None and all(d["passed"] is None for d in one["decoders"])
+        assert get("/decoders")["decoders"] == []
+        assert get(f"/{one['recording']}/metadata-ranges") == {"ranges": [], "more": False}
+        assert get(f"/{one['recording']}/channel-levels") == {"channels": [], "more": False}
         assert get("/first-heard", **{"from": "2025-10-25T22:00Z", "to": "2025-10-26T04:00Z"})[
             "identities"
         ]
