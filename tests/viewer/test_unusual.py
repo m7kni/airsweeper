@@ -110,8 +110,8 @@ def test_custom_overnight_window_includes_quiet_named_identity(world: World) -> 
 
 
 def test_spring_clock_gap_is_not_recorded_time(world: World) -> None:
-    # In London the second window has no elapsed time, even though a
-    # recording and a message straddle the instant where its bounds coincide.
+    # A recording crosses the collapsed window's UTC instant and a message
+    # lands exactly on it. Neither counts towards recorded time or activity.
     for channel, dates in enumerate(((5, 29, 22, 15), (5, 29, 22))):
         for day in dates:
             start = (
@@ -137,7 +137,10 @@ def test_spring_clock_gap_is_not_recorded_time(world: World) -> None:
                 "dmr",
                 900 if day == 29 else 1,
                 channel=1 if day == 5 else 0,
-                decoded={"text": "example clock", "source": f"EX-{channel}"},
+                decoded={
+                    "text": "example clock",
+                    "source": "EX-PRESENT" if day == 5 else f"EX-{channel}",
+                },
             )
             load(world, rec)
     catch_up(world)
