@@ -61,15 +61,27 @@ _COUNTS = f"""INSERT INTO viewer_derived.day_count
 
 
 def _extra_devices(scope: LiteralString) -> LiteralString:
-    # The identity rollup loses the protocol. Check the stored protocol and role
-    # together here, and never count another role of the same device report twice.
-    return f"""SELECT e.t,p.scheme,p.value FROM event e JOIN protocol k ON k.id=e.protocol_id
-    CROSS JOIN LATERAL (SELECT party_id,array_agg(role) AS roles FROM event_party
-        WHERE event_id=e.id GROUP BY party_id) x JOIN party p ON p.id=x.party_id
-    WHERE {scope} AND k.name IN ({devices.PROTOCOLS}) AND ({devices.FRAME} OR {devices.OBSERVATION})
-        AND (('device'=ANY(x.roles) AND {devices.FRAME}) OR {devices.EXTRA_DEVICE})
+    # Start with the few telemetry protocols so the event lookup can use the
+    # protocol/time index. Fetch the links by the resulting keys as a set; a
+    # join alone can hash the entire party history on an overestimate. Group
+    # by public identity, since a different network party can carry its legacy role.
+    legacy = f"(a.role='device' AND {devices.FRAME})"
+    return f"""WITH candidates AS MATERIALIZED (
+        SELECT e.id,e.t,e.kind,k.name AS protocol
+        FROM (SELECT id,name FROM protocol WHERE name IN ({devices.PROTOCOLS}) OFFSET 0) k
+        CROSS JOIN LATERAL (
+            SELECT e.id,e.t,e.kind FROM event e WHERE e.protocol_id=k.id AND {scope}
+            AND ({devices.FRAME} OR {devices.OBSERVATION}) OFFSET 0
+        ) e
+    )
+    SELECT e.t,p.scheme,p.value FROM candidates e
+    JOIN event_party a ON a.event_id=e.id AND a.event_id=ANY(ARRAY(SELECT id FROM candidates))
+    JOIN party p ON p.id=a.party_id
+    LEFT JOIN {devices.DEVICE_ROLES}
+        ON (roles.protocol,roles.scheme,roles.role)=(e.protocol,p.scheme,a.role)
+    WHERE {legacy} OR roles.protocol IS NOT NULL
     GROUP BY e.id,e.t,p.scheme,p.value
-    HAVING NOT bool_or('device'=ANY(x.roles) AND {devices.FRAME})"""
+    HAVING NOT bool_or({legacy})"""
 
 
 # A family is the worker's measured group. Keep its representative signal, so that
@@ -496,12 +508,16 @@ async def publish(db: Database) -> bool:
                     await conn.execute("DELETE FROM viewer_derived.day_page WHERE day=%s", (day,))
             return True
         except Error as error:
-            # Let the other days through after a timeout. Report the failure only
-            # once the new due time has committed, so the worker can log its type.
+            # Keep the old page and defer only this date. Count from the end of
+            # the failed build, not the start of its transaction. Dirty writes
+            # keep any existing due time; a good build clears it.
             await conn.execute(
-                "UPDATE viewer_derived.day_page SET due=now()+interval '1 minute' WHERE day=%s",
+                """UPDATE viewer_derived.day_page
+                SET due=clock_timestamp()+interval '5 minutes'+random()*interval '30 seconds'
+                WHERE day=%s""",
                 (day,),
             )
+            # Let the worker report the failure only once the delay has committed.
             failure = error
     raise failure
 

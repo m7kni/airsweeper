@@ -2,8 +2,10 @@
 
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
+from uuid import UUID
 
 import pytest
+from psycopg import AsyncCursor
 from psycopg.errors import InsufficientPrivilege
 from starlette.testclient import TestClient
 
@@ -169,17 +171,184 @@ def test_first_sight_moves_between_distant_days_and_back(world: World) -> None:
 
 
 def test_one_failed_day_does_not_hold_up_the_next(world: World) -> None:
-    for rec in weeks()[:2]:
-        load(world, rec)
+    rec, previous = weeks()[:2]
+    load(world, rec)
+    publish(world)
+    pg = world.pg
+    chosen = "2026-04-11"
+
+    def stored() -> tuple:
+        return pg.execute(
+            "SELECT built,body,due FROM viewer_derived.day_page WHERE day=%s", (chosen,)
+        ).fetchone()
+
+    built, body, _ = stored()
+    rec.heard("example", 700, decoded={"text": "arrived later"})
+    load(world, rec, "2")
     catch_up(world)
-    world.pg.execute("REVOKE SELECT ON radio.call FROM example_edit")
+    load(world, previous)
+    catch_up(world)
+    # Choose the old page first regardless of the precision of the fixture's clock.
+    pg.execute(
+        "UPDATE viewer_derived.day_page SET due=now()-interval '1 hour' WHERE day=%s", (chosen,)
+    )
+    pg.execute("REVOKE SELECT ON radio.call FROM example_edit")
     with pytest.raises(InsufficientPrivilege):
         on(world, daily.publish)
-    world.pg.execute("GRANT SELECT ON radio.call TO example_edit")
+    pg.execute("GRANT SELECT ON radio.call TO example_edit")
+    assert stored()[:2] == (built, body), "A failed build changed the last good page"
+    (delay,) = pg.execute(
+        "SELECT due-now() FROM viewer_derived.day_page WHERE day=%s", (chosen,)
+    ).fetchone()
+    assert timedelta(minutes=4) < delay < timedelta(minutes=6), (
+        "Failed days still retry every minute"
+    )
+    first_due = stored()[2]
+    # Another load marks the day dirty without making it eligible ahead of its retry.
+    rec.heard("example", 701, decoded={"text": "also arrived later"})
+    load(world, rec, "3")
+    catch_up(world)
+    assert stored() == (built, body, first_due)
     assert on(world, daily.publish)
+    assert not on(world, daily.publish)
     client = world.browser()
-    states = {read(client, date)["state"] for date in ("2026-04-11", "2026-04-04")}
-    assert states == {"pending", "ready"}
+    assert read(client, chosen)["state"] == "pending"
+    assert read(client, "2026-04-04")["state"] == "ready"
+    pg.execute("UPDATE viewer_derived.day_page SET due=now() WHERE day=%s", (chosen,))
+    assert on(world, daily.publish)
+    assert stored()[2] is None
+    fresh = read(client, chosen)
+    assert fresh["state"] == "ready"
+    assert fresh["page"]["counts"]["message"] == body["counts"]["message"] + 2
+    rec.heard("example", 702, decoded={"text": "new work"})
+    load(world, rec, "4")
+    catch_up(world)
+    assert on(world, daily.publish), "A good build did not clear the retry delay"
+
+
+def _device_day() -> Recording:
+    rec = Recording("busy-day", "EX-A", START, HZ)
+    sensor = {"scheme": "ramses2", "value": "EX-A"}
+    rec.heard("ramses2", 10, parties=[
+        {**sensor, "role": "address-0"}, {**sensor, "role": "address-1"},
+        {**sensor, "role": "address-1", "network": "second"},
+    ])  # fmt: skip
+    # The legacy role can be on a different network party with the same public identity.
+    rec.heard("ramses2", 20, decoded={"text": "invented"}, parties=[
+        {**sensor, "role": "address-0"}, {**sensor, "role": "device", "network": "second"},
+    ])  # fmt: skip
+    rec.heard("example", 30, parties=[{**sensor, "role": "address-0"}])
+    rec.add("observations", "dme", 40, parties=[
+        {"scheme": "nav-ident", "value": "EX-A", "role": "sender"},
+        {"scheme": "ramses2", "value": "EX-A", "role": "sender"},
+    ])  # fmt: skip
+    rec.heard("example", 50, parties=[{"scheme": "sensor", "value": "EX-C", "role": "device"}])
+    return rec
+
+
+def test_busy_day_device_work(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = _device_day()
+    load(world, rec)
+    publish(world)
+    client = world.browser()
+    chosen = "2026-04-11"
+    small = read(client, chosen)["page"]
+    assert small["devices"] == [
+        {"id": "ramses2::EX-A", "scheme": "ramses2", "value": "EX-A", "reports": 2, "total": 3},
+        {"id": "nav-ident::EX-A", "scheme": "nav-ident", "value": "EX-A", "reports": 1, "total": 3},
+        {"id": "sensor::EX-C", "scheme": "sensor", "value": "EX-C", "reports": 1, "total": 3},
+    ]
+    assert [(it["id"], it["t"]) for it in small["first"]["device"]["items"]] == [
+        ("ramses2::EX-A", "2026-04-11T18:00:10.000000Z"),
+        ("nav-ident::EX-A", "2026-04-11T18:00:40.000000Z"),
+        ("sensor::EX-C", "2026-04-11T18:00:50.000000Z"),
+    ]
+    pg = world.pg
+    pg.execute(
+        """INSERT INTO radio.protocol(name,family)
+        SELECT 'example-noise-'||n,'example' FROM generate_series(0,23) n;
+        INSERT INTO radio.event(t,sample_start,freq_hz,uid,event_key_bytes,recording_id,
+            protocol_id,decoder_id,kind,checked)
+        SELECT t,1000000000+i,freq_hz,left(digest,32)::uuid,decode(digest,'hex'),recording_id,
+            k.id,decoder_id,'frame','passed'
+        FROM radio.event CROSS JOIN (
+            SELECT i,encode(sha256(int8send(i)),'hex') digest FROM generate_series(1,24000) i
+        ) noise JOIN radio.protocol k ON k.name='example-noise-'||(i%24)
+        WHERE t='2026-04-11T18:00:30Z';
+        INSERT INTO radio.event_party(event_id,party_id,role,t)
+        SELECT e.id,a.party_id,'address-0',e.t FROM radio.event e
+        JOIN radio.event sample ON sample.t=e.t AND sample.sample_start<1000000000
+        JOIN radio.event_party a ON a.event_id=sample.id WHERE e.sample_start>1000000000;
+        ANALYZE radio.frame; ANALYZE radio.frame_202604; ANALYZE radio.protocol;
+        ANALYZE radio.event_party; ANALYZE radio.hot_event;""",
+        prepare=False,
+    )
+
+    execute = AsyncCursor.execute
+    plans = {}
+
+    async def measure(cursor, query, *args, **kwargs):
+        key = None
+        sql = query.encode() if isinstance(query, str) else query
+        if isinstance(sql, bytes):
+            if sql.startswith(b"INSERT INTO viewer_derived.day_seen\n"):
+                key = "recording"
+            elif b"sum(events)::bigint AS reports" in sql and b"viewer_derived.party_hour" in sql:
+                key = "day"
+        if key:
+            async with cursor.connection.cursor() as probe:
+                # EXPLAIN ANALYZE executes the write too. Undo only the probe.
+                await execute(probe, "SAVEPOINT plan_probe")
+                await execute(
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + sql, *args, **kwargs
+                )
+                plans[key] = (await probe.fetchone())[0][0]
+                await execute(probe, "ROLLBACK TO SAVEPOINT plan_probe")
+                await execute(probe, "RELEASE SAVEPOINT plan_probe")
+        return await execute(cursor, query, *args, **kwargs)
+
+    async def replace(conn):
+        await daily.replace(conn, UUID(rec.source["uid"][:32]))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncCursor, "execute", measure)
+        world.run(replace)
+        assert on(world, daily.publish)
+    for page in (read(client, chosen), read(client, chosen, zone="Asia/Kolkata")):
+        # 18:00 UTC on this day still falls before the half-hour midnight.
+        assert page["page"]["devices"] == small["devices"]
+        assert page["page"]["first"]["device"] == small["first"]["device"]
+    assert set(plans) == {"recording", "day"}
+
+    def nodes(plan):
+        yield plan
+        for child in plan.get("Plans", []):
+            yield from nodes(child)
+
+    visits = {}
+    for key, result in plans.items():
+        visits[key] = sum(
+            (1 + node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"]
+            for node in nodes(result["Plan"])
+            if node.get("Relation Name") == "event_party"
+        )
+        print(key, "event_party work", visits[key], "EXPLAIN ms", result["Execution Time"])
+    assert all(0 < count < 100 for count in visits.values()), (
+        "Day device lookup expanded unrelated event parties"
+    )
+    assert not any(
+        node["Node Type"] == "Aggregate"
+        and node["Actual Loops"] > 1
+        and any(child.get("Relation Name") == "event_party" for child in nodes(node))
+        for result in plans.values()
+        for node in nodes(result["Plan"])
+    ), "Day device lookup aggregated parties separately for each event"
+    assert any(
+        node.get("Index Cond")
+        and "protocol_id" in node["Index Cond"]
+        and "t >=" in node["Index Cond"]
+        for node in nodes(plans["day"]["Plan"])
+    ), "Day device lookup did not use a protocol/time index"
 
 
 def test_short_lists_keep_totals_and_hide_message_text(world: World) -> None:
