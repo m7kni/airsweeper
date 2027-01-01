@@ -1,21 +1,58 @@
-// Catch-up never marks a follow as seen. These choices belong only to this tab.
+// Catch-up never marks a follow as seen. Scanner choices belong to this tab; played calls to this browser.
 import { h } from "./dom.js";
 import { mhz } from "./format.js";
 import { badge, button } from "./parts.js";
 import { toast } from "./toast.js";
 
 const KEY = "airsweeper-viewer-scanner";
-const state = { hold: null, avoid: new Map(), heard: new Set() };
+const PLAYED = "airsweeper-viewer-played";
+const LIMIT = 1000;
+const state = { hold: null, avoid: new Map() };
+const history = (list) => new Set(Array.isArray(list) ? list.filter((key) => typeof key === "string").slice(-LIMIT) : []);
+function readPlayed() {
+  try {
+    const saved = localStorage.getItem(PLAYED);
+    return saved === null ? new Set() : history(JSON.parse(saved));
+  } catch {
+    return null;
+  }
+}
+let played = readPlayed() || new Set();
+let dirty = false;
 try {
   const saved = JSON.parse(sessionStorage.getItem(KEY));
-  if (saved) Object.assign(state, { hold: saved.hold, avoid: new Map(saved.avoid), heard: new Set(saved.heard) });
+  if (saved) {
+    Object.assign(state, { hold: saved.hold, avoid: new Map(saved.avoid) });
+    if (Array.isArray(saved.heard)) {
+      played = history([...saved.heard.filter((key) => !played.has(key)), ...played]);
+      savePlayed();
+      save();
+    }
+  }
 } catch {
   // Nothing saved, or storage unavailable.
 }
 
+globalThis.addEventListener?.("storage", ({ storageArea, key }) => {
+  if (storageArea !== localStorage || (key !== PLAYED && key !== null)) return;
+  if (!dirty) played = readPlayed() || played;
+  announce();
+});
+
+function savePlayed() {
+  try {
+    localStorage.setItem(PLAYED, JSON.stringify([...played]));
+    dirty = false;
+  } catch {
+    dirty = true; // Keep the in-memory list.
+  }
+}
+
+const announce = () => document.dispatchEvent(new CustomEvent("viewer:heard"));
+
 function save() {
   try {
-    sessionStorage.setItem(KEY, JSON.stringify({ hold: state.hold, avoid: [...state.avoid], heard: [...state.heard] }));
+    sessionStorage.setItem(KEY, JSON.stringify({ hold: state.hold, avoid: [...state.avoid] }));
   } catch {
     // Keep using memory when the tab cannot save.
   }
@@ -27,30 +64,23 @@ const channel = (call) => call.to?.id || `${call.freq_hz}:${call.slot ?? ""}`;
 /** Called only on actual playback, never for a queued item or a failed request. */
 export function markPlayed(item) {
   const key = name(item);
-  state.heard.delete(key);
-  state.heard.add(key);
-  if (state.heard.size > 1000) state.heard.delete(state.heard.values().next().value);
-  save();
-  document.dispatchEvent(new CustomEvent("viewer:heard", { detail: key }));
+  // Merge with a tab that might have played something since our last storage event.
+  if (!dirty) played = readPlayed() || played;
+  played.delete(key);
+  played.add(key);
+  if (played.size > LIMIT) played.delete(played.values().next().value);
+  savePlayed();
+  announce();
 }
+
+export const hasPlayed = (item) => played.has(name(item));
 
 /** A marker for a call, or any member of a conversation. */
 export function playedMarker(items, signal) {
-  const names = new Set(items.map(name));
-  const node = h("span", { hidden: true });
-  const show = () => {
-    node.replaceChildren(badge("Played", { tone: "good", icon: "check" }));
-    node.hidden = false;
-  };
-  if ([...names].some((key) => state.heard.has(key))) show();
-  else {
-    const heard = ({ detail }) => {
-      if (!names.has(detail)) return;
-      show();
-      document.removeEventListener("viewer:heard", heard);
-    };
-    document.addEventListener("viewer:heard", heard, { signal });
-  }
+  const node = h("span", { hidden: true }, badge("Played", { tone: "good", icon: "check" }));
+  const show = () => { node.hidden = !items.some(hasPlayed); };
+  show();
+  document.addEventListener("viewer:heard", show, { signal });
   return node;
 }
 

@@ -5,7 +5,8 @@ import { anchor, button, field } from "../core/parts.js";
 import { go } from "../core/router.js";
 
 export default {
-  applies: ({ items }) => items?.length === 1,
+  // The detail panel waits for its stored-media reply before offering measurement.
+  applies: ({ items, clipAvailable }) => items?.length === 1 && clipAvailable !== false,
   label: () => "Measure and bookmark",
   run({ items: [{ key, rec }] }) {
     go(link("measure", { filters: { recording: rec, key } }));
