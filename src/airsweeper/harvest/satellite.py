@@ -13,7 +13,7 @@ from scipy.signal import resample_poly
 
 from airsweeper import listen_space
 from airsweeper.channel import Channel
-from airsweeper.model import Span
+from airsweeper.model import Candidate, Span
 from airsweeper.picture_rules import SATELLITE_VARIANTS
 
 RATES = {
@@ -123,7 +123,7 @@ class Whole:
         self.rate = 0
         self.first = 0
         self.last = 0
-        self.candidate = None
+        self.candidate: Candidate | None = None
         self.noise = 0.0
         self.noise_density = None
 
@@ -148,6 +148,8 @@ class Whole:
     def finish(self):
         if self.file is None:
             return
+        candidate = self.candidate
+        assert candidate is not None
         handle, self.file = self.file, None
         with handle:
             handle.flush()
@@ -155,7 +157,7 @@ class Whole:
             samples = np.memmap(handle, dtype="c8", mode="r")
             span = Span(self.first / rate, self.last / rate)
             channel = Channel(
-                self.candidate,
+                candidate,
                 rate,
                 samples,
                 (span,),
@@ -163,8 +165,8 @@ class Whole:
                 noise_density=self.noise_density,
             )
             context = {
-                "centre": self.candidate.centre_hz,
-                "band_width": self.candidate.width_hz,
+                "centre": candidate.centre_hz,
+                "band_width": candidate.width_hz,
             }
             rows = read(channel, self.mode, self.folder, **context)
             yield channel, list(rows)

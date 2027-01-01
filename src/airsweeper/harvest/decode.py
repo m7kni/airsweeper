@@ -1636,7 +1636,7 @@ def _scan(
                                 tracked_hit |= any(first <= a < stop for a in starts)
                         elif name.startswith("packet-") and name[7:] in SATELLITE_VARIANTS:
                             satellite_mode = name[7:]
-                            context = (
+                            band_context = (
                                 {
                                     "centre": channel.candidate.centre_hz,
                                     "band_width": channel.candidate.width_hz,
@@ -1644,7 +1644,7 @@ def _scan(
                                 if satellite_mode == "iridium"
                                 else {}
                             )
-                            raw = satellite.read(channel, satellite_mode, staging, **context)
+                            raw = satellite.read(channel, satellite_mode, staging, **band_context)
                             out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
                             if name in signalling.BROADCAST:
