@@ -56,8 +56,7 @@ jobs:
       matrix:
         include:
           - {tag: speech, target: runtime}
-          # Keep the worker on the test tag until the signed image passes on a card.
-          - {tag: speech-nvidia-test, target: nvidia}
+          - {tag: speech-nvidia, target: nvidia}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
