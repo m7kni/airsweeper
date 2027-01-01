@@ -25,7 +25,6 @@ let serial = 0;
 const loaded = new Map(); // the screens that are here already, by name
 
 export const address = () => current.address;
-export const isOpen = (key) => current.address.item?.key === key;
 
 /** Record controls already applied by this screen without rebuilding it or losing focus. */
 export function rememberFilters(ctx, filters) {

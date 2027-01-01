@@ -19,7 +19,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 14
+VERSION = 15
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -155,10 +155,13 @@ def _embedded(dibits):
 
     ETSI TS 102 361-1 V2.6.1 clauses 9.3.2 and 6: PI set with LCSS 0
     in F signals the Reverse Channel, not privacy on the preceding link.
+    An exact PI fragment is only an indication until another superframe
+    corroborates it. A complete checked LC takes precedence over that bit.
     """
     parts: list[radio.Ints] = []
     colour = None
     corrected = False
+    indication = None
     for step, lcss in enumerate((1, 3, 3, 2, 0), 1):
         middle = dibits(288 * step, 24)
         if len(middle) != 24:
@@ -168,8 +171,7 @@ def _embedded(dibits):
         if not distance and word & 4 and word & 3 == lcss:
             if step == 5:  # Single-fragment Reverse Channel. Keep the B to E link.
                 continue
-            # Keep the legacy veto for an exact indication on an LC fragment.
-            return word >> 3, None, step
+            indication = word >> 3, None, step
         # QR(16,7,6) uniquely corrects two bits. A zero PI bit alone says
         # nothing about voice privacy. Require the full checked service options.
         if step == 5 or distance > 2 or word & 7 != lcss or colour not in (None, word >> 3):
@@ -178,14 +180,51 @@ def _embedded(dibits):
         colour = word >> 3
         corrected |= distance > 0
         parts.append(bits[8:40])
-    if len(parts) != 4:
-        return None
-    lc = radio._embedded_control(parts)
-    if lc is None or lc[0] & 192 or (lc[1] and tuple(lc[:2]) not in _VENDOR_LINKS):
-        return None
-    if corrected and radio._is_private(lc) is None:
-        return None
-    return colour, bytes(lc.astype(np.uint8)), 0
+    if len(parts) == 4:
+        lc = radio._embedded_control(parts)
+        if (
+            lc is not None
+            and not lc[0] & 192
+            and (not lc[1] or tuple(lc[:2]) in _VENDOR_LINKS)
+            and (not corrected or radio._is_private(lc) is not None)
+        ):
+            return colour, bytes(lc.astype(np.uint8)), 0
+    return indication
+
+
+def _corroborated_embedded(rows):
+    """Keep one indication per run of matching superframes on one slot and colour.
+
+    Corroboration uses the owning A-sync time, which repeats every 0.36 s
+    superframe, while the returned row keeps the EMB fragment time for call
+    assignment. The row also carries every fragment time in its run so calls
+    sharing that run keep their own local evidence.
+    """
+    groups = defaultdict(list)
+    for row in rows:
+        at, fields = row[0], row[1]
+        owner = row[2] if len(row) > 2 else at
+        if fields.get("slot") in (1, 2) and fields.get("colour") is not None:
+            groups[fields["slot"], fields["colour"]].append((owner, at, fields))
+    output = []
+    for group in groups.values():
+        group.sort(key=lambda item: (item[0], item[1]))
+        start = None
+        for i in range(1, len(group) + 1):
+            linked = i < len(group) and 0.30 <= group[i][0] - group[i - 1][0] <= 0.75
+            if linked:
+                if start is None:
+                    start = i - 1
+            elif start is not None:
+                # A time gap ends one run. Keep every fragment time in the run
+                # so call assignment can still scope evidence to each call.
+                members = group[start:i]
+                _, at, fields = members[0]
+                if len(members) > 1:
+                    fields = {**fields, "_run": tuple(item[1] for item in members)}
+                output.append((at, fields))
+                start = None
+    return sorted(output, key=lambda row: row[0])
 
 
 def _alias(frames):
@@ -257,13 +296,14 @@ def _link(t, key, raw, calls, aliases):
         calls[key] = (t, details)
         return {"type": "voice link header", **details}
     last, details = calls.get(key, (-10, {}))
-    if t - last > 0.37 or details.get("protected"):
+    if t - last > 0.37:
         return None
     calls[key] = (t, details)
     if op == 8 and raw[2] < 16:
         lon = int.from_bytes(raw[2:6]) & 0x1FFFFFF
         return {
             **details,
+            "protected": False,
             "type": "embedded GPS",
             "position_format": "dmr-gps",
             "error_code": raw[2] >> 1,
@@ -283,6 +323,7 @@ def _link(t, key, raw, calls, aliases):
         return None
     return {
         **details,
+        "protected": False,
         "type": "talker alias",
         "text": text,
         "alias_format": frames[0][2] >> 6,
@@ -294,8 +335,6 @@ def _link(t, key, raw, calls, aliases):
 def _other_link(raw):
     """A checked full link control that no published layout here explains."""
     known = {"type": "link control", "opcode": raw[0] & 63, "feature_set": raw[1]}
-    if raw[0] & 128:
-        return {**known, "protected": True}
     return {**known, "undecoded": "link control format"}
 
 
@@ -825,7 +864,8 @@ def _fields(raw, kind):
         "opcode": op,
         "feature_set": raw[1],
         "last": bool(raw[0] & 128),
-        "protected": bool(raw[0] & 64),
+        # LB and PF do not provide evidence of an unknown secret key.
+        "protected": False,
     }
     if kind == 3 and raw[1] == 104 and op in (10, 11):
         # XPT uses a sequence number in place of LB and PF. Slot addresses
@@ -1343,6 +1383,7 @@ def read(
     calls, aliases, activity = {}, {}, {}
     idle = {}
     announcement_bursts: list[PublicBurst] = []
+    indications = []
     chunks = _timed_bursts(iq, rate, data_before, data_after, rows.voice_sync)
     bound = {}
     if entries := [entry for entry in dmr_keyring.load().entries if entry.covers(hz)]:
@@ -1376,7 +1417,7 @@ def read(
                 if privacy is not None:
                     # The A sync owns this chunk, but EMB is on B through F.
                     at = t + attrs["privacy_step"] * 288 * SPS / RATE
-                    privacy.append(
+                    indications.append(
                         (
                             at,
                             {
@@ -1386,6 +1427,7 @@ def read(
                                 "slot": key[0],
                                 "colour": key[1],
                             },
+                            t,
                         )
                     )
                 continue
@@ -1644,6 +1686,8 @@ def read(
         for candidate in partials(announcement_bursts, words=words, owned=owned_sample):
             delay = max(data_owned, candidate.pop("sample_offset") / RATE)
             rows.append((delay, None, candidate))
+    if privacy is not None:
+        privacy.extend(_corroborated_embedded(indications))
     return rows, (good, bad)
 
 
@@ -1916,7 +1960,8 @@ def _payload(header, pdu, extended=None):
             if int.from_bytes(data[6:8]) & 0x3FFF:
                 result["undecoded"] = "IP fragment"
             if data[9] == 50:
-                return {"protected": True, "ip_protocol": 50}
+                # ESP hides its payload, not the clear outer IPv4 header.
+                result["protected"] = True
             result.update(
                 ip_protocol=data[9],
                 ip_header_bytes=ihl,
@@ -2438,6 +2483,43 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
                 timeline[sample] = len(separate), key
             separate.append(_voice_metadata(event, [link]))
 
+    def assign_embedded(delay, link, candidates):
+        members = link.get("_run")
+        if not members:
+            assign(delay, link, candidates)
+            return
+        clean = {key: value for key, value in link.items() if key != "_run"}
+        first = None
+        owners = set()
+        for at in members:
+            sample = round(at * RATE)
+            if not tx.first <= sample < tx.stop:
+                continue
+            if first is None:
+                first = sample
+            timeline[sample] = None
+            found = [
+                i
+                for i, call in enumerate(candidates)
+                if call.basis != "range"
+                and (
+                    resolved[i] is not None
+                    or clean["type"] == "privacy header"
+                    or clean["protected"]
+                )
+                and _can_take_link(call, sample, clean)
+            ]
+            if len(found) == 1:
+                owners.add(found[0])
+        if first is None:
+            return
+        if owners:
+            for i in sorted(owners):
+                assigned[i].append(clean)
+            return
+        # No call owns a fragment; keep one separate burst event for the run.
+        assign(first / RATE, clean, [])
+
     # A checked clear link can supply a missing colour or destination.
     # Use it before testing any encrypted indication, in either arrival order.
     protected = []
@@ -2458,7 +2540,7 @@ def voice_calls(decoded, rows, tx, privacy=(), *, defer_until_store=None):
             _voice_metadata(call, links)[0] for call, links in zip(decoded, assigned, strict=True)
         ]
         for delay, link in protected:
-            assign(delay, link, candidates)
+            assign_embedded(delay, link, candidates)
     return [
         _voice_metadata(call, links) for call, links in zip(decoded, assigned, strict=True)
     ] + _combine_headers(separate, timeline, defer_until_store)

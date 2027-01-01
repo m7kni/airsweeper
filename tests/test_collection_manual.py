@@ -39,20 +39,27 @@ def test_manual_sightings_survive_merge_rebuild_and_restore(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "hz,time,kind",
+    "hz,time",
     [
-        ("0", "2026-01-01T12:00Z", "Tone"),
-        ("10", "2026-01-01T12:00", "Tone"),
-        ("10", "2026-01-01T12:00Z", "AIS"),
+        ("0", "2026-01-01T12:00Z"),
+        ("10", "2026-01-01T12:00"),
     ],
 )
-def test_invalid_or_excluded_sighting(tmp_path: Path, hz: str, time: str, kind: str):
+def test_invalid_sighting(tmp_path: Path, hz: str, time: str):
     args = _config(tmp_path, "original")
     with pytest.raises(SystemExit) as error:
-        main([*args, "add", hz, time, kind, "note"])
+        main([*args, "add", hz, time, "Tone", "note"])
     assert error.value.code == 2
     main([*args, "build"])
     assert not json.loads((tmp_path / "original/site/index.json").read_text())["entries"]
+
+
+def test_manual_ais_sighting_is_kept(tmp_path: Path):
+    args = _config(tmp_path, "original")
+    main([*args, "add", "12345678", "2026-01-01T12:00Z", "AIS", "invented note"])
+    main([*args, "build"])
+    (entry,) = json.loads((tmp_path / "original/site/index.json").read_text())["entries"]
+    assert entry["name"] == "AIS" and entry["count"] == 1
 
 
 def test_age_recovery_in_fresh_directory(tmp_path: Path):

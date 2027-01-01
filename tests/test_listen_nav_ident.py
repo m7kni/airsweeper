@@ -66,3 +66,18 @@ def test_busy_bank_context(make):
     assert not window(11.5, 16)
     assert not window(17, 20)
     assert len(history.iq) == 3 * rate
+
+
+@pytest.mark.parametrize("tone", [400, 1020])
+def test_ndb_ident_without_centre(tone):
+    rate = aviation.NAV_RATE
+    count = rate * 20
+    rng = np.random.default_rng(8)
+    keyed = aviation._ident(rng, count, tone_hz=tone, identifier="ET")
+    iq = ((1 + 0.2 * keyed) * np.exp(2j * np.pi * 31 * np.arange(count) / rate)).astype(
+        np.complex64
+    )
+    noise = (rng.normal(size=count) + 1j * rng.normal(size=count)).astype(np.complex64)
+    ((_, check, row),) = list(listen_nav_ident.read(iq + 0.05 * noise, rate, "nav-ident"))
+    assert check is None and row["certainty"] == "measured"
+    assert row["variant"] == "NDB" and row["text"] == "ET"

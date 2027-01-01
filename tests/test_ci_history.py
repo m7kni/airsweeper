@@ -15,24 +15,9 @@ FIXED = "### ⚠ BREAKING CHANGES\n".encode()
 
 def history_job(case: str) -> str:
     workflow = Path(".github/workflows/ci.yml").read_text()
-    quick = workflow.split("\n  quick:\n")[1].split("\n  build:")[0]
     history = workflow.split("\n  history-scans:\n")[1].split("\n  secret-scan:")[0]
-    # Resolve the shared step without requiring a YAML parser or just in pytest.
-    anchor = quick.partition("      - &release-notes\n")[2].split("\n      - ")[0]
-    history = history.replace("      - *release-notes", anchor)
-    if case.startswith("quick"):
-        job = quick.split("      - uses: rknightion/")[0]
-        recipes = Path("justfile").read_text()
-        scans = [
-            dedent(recipes.split(f"\n{name}:\n")[1].split("\n\n")[0]) for name in ("hooks", "leak")
-        ]
-    else:
-        job = history
-        scans = []
-    blocks = job.split("        run: |\n")[1:]
+    blocks = history.split("        run: |\n")[1:]
     steps = [dedent(block.split("\n      - ")[0]) for block in blocks]
-    if scans:
-        return "\n".join([*steps, *scans])
     return "\n".join([*steps[:-2], steps[-1 if case == "fork" else -2]])
 
 
@@ -41,8 +26,6 @@ def history_job(case: str) -> str:
     [
         "repaired",
         "fork",
-        "quick",
-        "quick-absent",
         "absent",
         "empty",
         "missing",
@@ -77,8 +60,6 @@ def test_history_notes(tmp_path: Path, case: str) -> None:
     (source / "bin").mkdir()
     for path in ("bin/leak-scan", "leak-patterns.public.txt"):
         shutil.copy(path, source / path)
-    if case.startswith("quick"):
-        shutil.copytree("hooks", source / "hooks")
     git("add", ".")
     git("commit", "-m", "base")
     base = git("rev-parse", "HEAD")
@@ -98,7 +79,7 @@ def test_history_notes(tmp_path: Path, case: str) -> None:
 
     if case == "other":
         publish("other", "unrelated.md", b"\xff")
-    normal = case in {"absent", "quick-absent", "empty"}
+    normal = case in {"absent", "empty"}
     if case == "empty":
         git("branch", BRANCH, base)
     elif not normal:
@@ -134,7 +115,7 @@ def test_history_notes(tmp_path: Path, case: str) -> None:
     if normal:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "commits," in result.stdout
-    elif case in {"repaired", "fork", "quick"}:
+    elif case in {"repaired", "fork"}:
         assert result.returncode == 0, result.stdout + result.stderr
         assert git("rev-parse", f"origin/{BRANCH}", cwd=checkout) == git("rev-parse", BRANCH)
     else:

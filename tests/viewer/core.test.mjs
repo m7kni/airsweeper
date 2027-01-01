@@ -45,10 +45,18 @@ class Element extends EventTarget {
   parent = null;
   open = false;
   style = { setProperty() {} };
-  classList = { add: (...tokens) => {
-    const existing = this.getAttribute("class")?.match(/\S+/g) || [];
-    this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
-  } };
+  classList = {
+    add: (...tokens) => {
+      const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+      this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
+    },
+    toggle: (token, force) => {
+      const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+      const tokens = (force ?? !existing.includes(token))
+        ? [...existing, token] : existing.filter((one) => one !== token);
+      this.setAttribute("class", [...new Set(tokens)].join(" "));
+    },
+  };
   constructor(tag) {
     super();
     this.tag = tag;
@@ -67,6 +75,11 @@ class Element extends EventTarget {
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
+  before(node) {
+    if (!this.parent) return;
+    node.parent = this.parent;
+    this.parent.children.splice(this.parent.children.indexOf(this), 0, node);
+  }
   contains(node) {
     return this === node || this.all().includes(node);
   }
@@ -83,6 +96,9 @@ class Element extends EventTarget {
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+  getBoundingClientRect() {
+    return { top: 0, bottom: 10, left: 0, right: 10 };
   }
   get id() {
     return this.getAttribute("id") ?? "";
@@ -189,6 +205,54 @@ const { button, field } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
+
+test("search autocomplete splits transcript_state comma lists and keeps quoted values whole", async (t) => {
+  const { completeQuery } = await load("core/search-complete.js");
+  const states = ["done", "no_speech", "failed", "waiting", "not_allowed"];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    assert.equal(path, "/api/v1/search/fields");
+    return Response.json({ names: [], types: {}, exact: [], enums: { transcript_state: states } });
+  });
+  const view = h("div");
+  const box = h("input", { type: "search" });
+  view.append(box);
+  document.body.append(view);
+  const stop = new AbortController();
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerHeight: 800 };
+  completeQuery(box, stop.signal);
+  const list = view.querySelectorAll("span").find((el) => el.getAttribute("role") === "listbox");
+  const ask = async (text, caret = text.length) => {
+    box.value = text;
+    box.selectionStart = box.selectionEnd = caret;
+    box.focus();
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    return { hidden: list.hidden, options: list.children.map((row) => row.textContent) };
+  };
+  try {
+    assert.deepEqual(await ask("transcript_state:done,f"), {
+      hidden: false, options: ["transcript_state:done,failed"],
+    });
+    assert.deepEqual(await ask("-transcript_state:done,f"), {
+      hidden: false, options: ["-transcript_state:done,failed"],
+    });
+    assert.deepEqual(await ask('transcript_state:"done,f"'), { hidden: true, options: [] });
+    assert.deepEqual(await ask("transcript_state:fa"), {
+      hidden: false, options: ["transcript_state:failed"],
+    });
+    assert.deepEqual(await ask("has:audio,au"), { hidden: true, options: [] });
+    assert.deepEqual(await ask("has:au"), { hidden: false, options: ["has:audio"] });
+    assert.deepEqual(await ask("transcript_state:done,"), {
+      hidden: false, options: states.map((state) => `transcript_state:done,${state}`),
+    });
+  } finally {
+    stop.abort();
+    view.remove();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
 
 test("a small complete waterfall level needs one paint per adjustment, including ragged edges", async (t) => {
   const { tileReader } = await load("core/waterfall.js");
@@ -716,6 +780,16 @@ test("a click above quiet speech does not turn the speech into silence", async (
   assert.deepEqual(gaps, [[1.15, 1.85]]);
   assert.deepEqual(measure(samples.subarray(0, 8000), 8000).gaps, []);
   assert.deepEqual(measure(new Float32Array(16000), 8000).gaps, []);
+});
+
+test("short pauses and empty buffers leave no gaps to skip", async () => {
+  const { measure } = await import(new URL("core/player-wave.js", STATIC));
+  const made = new Float32Array(80000).fill(0.5);
+  made.fill(0, 16000, 40000);
+  made.fill(0, 60000, 62000);
+  assert.deepEqual(measure(made, 8000).gaps, [[2.15, 4.85]], "only the long pause is skipped");
+  assert.deepEqual(measure(new Float32Array(80000), 8000).gaps, []);
+  assert.deepEqual(measure(new Float32Array(0), 8000).gaps, []);
 });
 
 test("every screen, section and action loads", async () => {

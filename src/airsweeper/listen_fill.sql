@@ -68,25 +68,35 @@ INSERT INTO party(scheme,network,value,first_t,last_t)
 INSERT INTO event_party(event_id,party_id,role,t)
  SELECT eid,p.id,role,t FROM people JOIN party p USING(scheme,network,value);
 CREATE TEMP TABLE owners ON COMMIT DROP AS
- SELECT eid,min(p.id) party_id FROM people JOIN party p USING(scheme,network,value)
- WHERE role IN ('sender','source','device') GROUP BY eid HAVING count(DISTINCT p.id)=1;
--- An IP sender can carry a station's fix without being a second station.
--- Only relax ownership for positions, never for other measurements.
-WITH stations AS (
- SELECT people.eid,min(p.id) FILTER (WHERE scheme IN
-   ('dmr-radio','tetra-ssi','callsign','icao24','mmsi','sonde','meshtastic','ysf-radio')) station_id
- FROM people JOIN party p USING(scheme,network,value) JOIN ready USING(eid) LEFT JOIN owners USING(eid)
- WHERE owners.eid IS NULL AND v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0'
-   AND role IN ('sender','source','device')
- GROUP BY people.eid HAVING count(DISTINCT p.id) FILTER (WHERE scheme<>'ip')=1
+WITH choices AS (
+ SELECT people.eid,p.scheme,min(p.id) party_id,count(DISTINCT p.id) scheme_parties,
+   CASE p.scheme
+     WHEN 'icao24' THEN 1 WHEN 'dmr-radio' THEN 2 WHEN 'tetra-ssi' THEN 3
+     WHEN 'p25-radio' THEN 4 WHEN 'nxdn-radio' THEN 5 WHEN 'dpmr-radio' THEN 6
+     WHEN 'callsign' THEN 7 WHEN 'registration' THEN 8 WHEN 'ysf-radio' THEN 9
+     WHEN 'mmsi' THEN 10 WHEN 'sonde' THEN 11 WHEN 'meshtastic' THEN 12
+     WHEN 'meshcore' THEN 13 WHEN 'beacon-406' THEN 14 WHEN 'inmarsat-mes' THEN 15
+     ELSE 100
+   END priority
+ FROM people JOIN party p USING(scheme,network,value)
+ WHERE role IN ('sender','source','device')
+ GROUP BY people.eid,p.scheme
+), ranked AS (
+ SELECT choices.*,row_number() OVER (
+   PARTITION BY eid ORDER BY CASE WHEN scheme='ip' THEN 1 ELSE 0 END,priority,scheme
+ ) choice
+ FROM choices
 )
+-- Prefer one unambiguous station over a transport address. Two distinct
+-- parties in the highest-ranked scheme remain ambiguous, not an arbitrary min().
+SELECT eid,party_id FROM ranked WHERE choice=1 AND scheme_parties=1;
 INSERT INTO position(event_id,party_id,t,geog,altitude_m,speed_kmh,course_deg,format)
- SELECT eid,coalesce(party_id,station_id),t,
+ SELECT eid,party_id,t,
  ST_SetSRID(ST_MakePoint((v->>'longitude')::float8,(v->>'latitude')::float8),4326)::geography,
  coalesce(v->>'altitude',f->>'altitude_m')::real,
  coalesce(v->>'speed',f->>'speed_kmh')::real,
  coalesce(v->>'course',f->>'course_deg')::real,v->>'format'
- FROM ready LEFT JOIN owners USING(eid) LEFT JOIN stations USING(eid)
+ FROM ready LEFT JOIN owners USING(eid)
  WHERE v->>'latitude' IS NOT NULL AND v->>'passed'='1' AND v->>'encrypted'='0';
 -- The home reader gives checked RAMSES II readings to the first address, not the peer.
 -- Keep this fallback out of positions and count competing roles before testing the address.

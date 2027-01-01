@@ -2,7 +2,7 @@ import { get } from "./api.js";
 import { h, styles } from "./dom.js";
 
 const NUMBERS = new Set(["freq", "snr", "level", "width", "length"]);
-const LISTS = new Set(["type", "kind", "check", "receiver", "recording", "decoder", "frame", "modulation", "signal_group", "role"]);
+const LISTS = new Set(["type", "kind", "check", "receiver", "recording", "decoder", "frame", "modulation", "signal_group", "role", "transcript_state"]);
 const SIGNS = [":", ">=", "<=", ">", "<", "="];
 const MOST = 30;
 // Older viewers publish the filter names and fields but not the enum values.

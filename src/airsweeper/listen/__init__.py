@@ -930,12 +930,8 @@ def decode_channel(
                     decoded, fixes = decode(decoder, folder, tx, iq, dmr_rows)
                 else:
                     decoded, fixes = decode(decoder, folder, tx, iq)
-                if (
-                    tx.mode == "dmr"
-                    and not database
-                    and not tx.encrypted
-                    and not any(call.encrypted for call in decoded)
-                ):
+                if tx.mode == "dmr" and not database:
+                    # Embedded GPS has its own FEC and stays clear even when voice is protected.
                     for at in range(tx.first, tx.stop, 4 * RATE):
                         data = iq[at : min(tx.stop, at + 5 * RATE)]
                         if data.size >= RATE // 4:
