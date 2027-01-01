@@ -100,6 +100,25 @@ def test_ppm_train_crossing_a_second_is_counted_once():
     assert len(bytes.fromhex(row["decoded"]["frame_hex"])) == 5
 
 
+def test_ppm_corroborated_word_survives_a_later_row():
+    rng = np.random.default_rng(1)
+    word = 0x123456789
+    train, rate = pulses.ppm(rng, 36, 3, word=word)
+    different, _ = pulses.ppm(rng, 36, 1, word=0x987654321)
+    constant, _ = pulses.ppm(rng, 36, 1, word=(1 << 36) - 1)
+    expected = (
+        np.packbits(np.array([int(bit) for bit in f"{word:036b}"], dtype=np.uint8)).tobytes().hex()
+    )
+    # A different valid row and a constant row that is skipped must neither
+    # replace the repeated word at the train end nor at the cut end.
+    for suffix in (different, constant):
+        [(_, check, row)] = listen_pulses.read(
+            np.concatenate([train, suffix]), rate, "repeated-ppm"
+        )
+        assert check is None and row["partial_decode"]["reason"] == "repeat_only"
+        assert row["decoded"]["frame_hex"] == expected
+
+
 @pytest.mark.parametrize("carrier", [0.0, 0.5])
 def test_quiet_gap_keeps_both_ppm_trains(carrier):
     separate, rate = pulses.ppm(np.random.default_rng(4), 36, 4)

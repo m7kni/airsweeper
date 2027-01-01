@@ -158,14 +158,14 @@ def _rows(
             copies += 1
         else:
             if copies >= fmt.repeats:
-                yield int(starts[first]), int(ends[end_index]), bits.copy()
+                yield int(starts[first]), int(ends[end_index]), previous.copy()
             first = i
             copies = 1
         previous = bits
         end_index = j
         last = j if is_sep else None
     if copies >= fmt.repeats:
-        yield int(starts[first]), int(ends[end_index]), bits.copy()
+        yield int(starts[first]), int(ends[end_index]), previous.copy()
 
 
 def _ppm_taps(fs: int) -> NDArray[np.float32]:
