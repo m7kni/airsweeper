@@ -31,12 +31,20 @@ def compare(page: Page, viewer: Viewer, *, keyboard: bool) -> None:
         page.keyboard.press("Enter")
     else:
         opener.click()
-    panel = page.locator("#panel")
-    expect(panel.get_by_text("CTCSS tone", exact=True)).to_be_visible()
-    expect(panel.get_by_text("88.5 Hz", exact=True)).to_be_visible()
-    expect(panel.get_by_text("023", exact=True)).to_be_visible()
-    expect(panel.get_by_text("-24 dBFS", exact=True)).to_be_visible()
-    expect(panel.get_by_text("Audio unavailable when observed", exact=True)).to_be_visible()
+    summary = page.locator(
+        "#panel section", has=page.get_by_role("heading", name="This call", exact=True)
+    )
+    # The technical fields can repeat a value. Check which summary label it describes.
+    for label, value in (
+        ("CTCSS tone", "88.5 Hz"),
+        ("DCS code", "023"),
+        ("Audio peak", "-24 dBFS"),
+        ("Audio observation", "Audio unavailable when observed"),
+    ):
+        term = page.locator("dt").and_(page.get_by_text(label, exact=True))
+        definition = summary.locator("dl > div", has=term).locator("dd")
+        expect(definition, label).to_be_visible()
+        expect(definition, label).to_have_text(value)
 
 
 def check(page: Page, viewer: Viewer) -> None:
