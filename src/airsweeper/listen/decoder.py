@@ -413,6 +413,10 @@ class Dsd:
                     codes[pair] = label
                 if ENCRYPTED_EVENT.search(line):
                     encrypted.add((pair, event_slot, label if tx.mode == "dmr" else ""))
+        channel_slots = (
+            {number for turns in slots.values() for number in turns} if tx.mode == "dmr" else set()
+        )
+        pair_slots = {pair: set(turns) for pair, turns in slots.items()}
         # Free-form diagnostics can mention a damaged frame or a different
         # slot. Only a per-call decoder event can identify the affected WAV.
         indication = None if tx.mode == "dmr" else tx.encrypted
@@ -459,21 +463,23 @@ class Dsd:
             # DSD events have no recording time. A repeated pair
             # cannot tell us which WAV the event belongs to.
             indices = wave_indices[pair]
+            number = event_slot
             if tx.mode == "dmr":
-                indices = [
-                    i
-                    for i in indices
-                    if (not event_slot or calls[i].slot == event_slot)
-                    and (not label or calls[i].code == label)
-                ]
-            # An unnumbered indication can cover both slots. Repeated turns
-            # on one slot still have no unique match and stay a range event.
-            distinct_slots = (
-                tx.mode == "dmr"
-                and len(indices) == 2
-                and {calls[i].slot for i in indices} == {1, 2}
-            )
-            if (len(indices) == 1 or distinct_slots) and all(v not in ("", "0") for v in pair):
+                possible = pair_slots.get(pair, set())
+                if not number and len(possible) == 1:
+                    number = next(iter(possible))
+                if not number and len(channel_slots) > 1:
+                    # An unnumbered event cannot name either slot when its pair is ambiguous.
+                    indices = []
+                else:
+                    indices = [
+                        i
+                        for i in indices
+                        if (not number or calls[i].slot == number)
+                        and (not label or calls[i].code == label)
+                    ]
+            # Repeated turns without a unique slot and WAV stay a range event.
+            if len(indices) == 1 and all(v not in ("", "0") for v in pair):
                 for i in indices:
                     if calls[i].wav is not None:
                         calls[i].wav.unlink()
@@ -484,7 +490,12 @@ class Dsd:
                     None,
                     tx.onset,
                     (tx.stop - tx.onset) / RATE,
-                    event_slot or (slots[pair][0] if slots[pair] else None),
+                    number
+                    or (
+                        slots[pair][0]
+                        if slots[pair] and not (tx.mode == "dmr" and len(channel_slots) > 1)
+                        else None
+                    ),
                     *pair,
                     label or codes.get(pair, ""),
                     True,
@@ -501,9 +512,19 @@ class Dsd:
             else c
             for c in calls
         ]
-        fixes = (
-            []
-            if tx.encrypted or (tx.mode == "dmr" and encrypted)
-            else list(dict.fromkeys(checked(tx.mode, log)))
-        )
+        if tx.mode == "dmr":
+            encrypted_slots = set()
+            for pair, slot, _ in encrypted:
+                possible = pair_slots.get(pair, set())
+                if slot:
+                    encrypted_slots.add(slot)
+                elif len(possible) == 1:
+                    encrypted_slots.add(next(iter(possible)))
+            fixes = list(
+                dict.fromkeys(
+                    fix for fix in checked(tx.mode, log) if fix.slot not in encrypted_slots
+                )
+            )
+        else:
+            fixes = [] if tx.encrypted else list(dict.fromkeys(checked(tx.mode, log)))
         return calls, fixes
