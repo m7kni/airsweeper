@@ -3,7 +3,9 @@
 import hashlib
 import json
 import random
+import sqlite3
 import wave
+from contextlib import closing
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -90,13 +92,16 @@ def harvest(folder, monkeypatch, calls, length=8, minute=0):
         result = decode.scan(job, None)
         assert not result[1]
         store.finish(db, ident, job, *result)
+    # Read the committed result after the writer's normal conversation rebuild.
+    with closing(sqlite3.connect(out / "harvest.db")) as db:
         rows = db.execute(
             """SELECT frequency_hz,coalesce(slot,0),source,encrypted,status,mp3,fields,event_key
             FROM calls ORDER BY utc,frequency_hz,slot,source"""
         ).fetchall()
     assert len(list((out / "audio").glob("*.mp3"))) == sum(row[5] is not None for row in rows)
     for row in rows:
-        assert (row[5] is None) == bool(row[3]) == (row[4] == "encrypted-skip")
+        assert (row[4] == "encrypted-skip") == bool(row[3])
+        assert row[5] is not None or row[3]
     return rows
 
 
@@ -453,6 +458,117 @@ def test_encrypted_copy_overrules_clear_evidence(tmp_path, monkeypatch):
         "encrypted copy",
         "PI header",
     ]
+
+
+def test_derived_copy_restriction_matches_second_receiver(tmp_path):
+    start = "2026-01-01T00:00:00Z"
+
+    def recording(name):
+        return {
+            "path": str(tmp_path / f"{name}.sigmf-data"),
+            "radio": name,
+            "start": start,
+            "hz": HZ,
+            "fs": RATE,
+            "samples": 2 * RATE,
+        }
+
+    def call_row(hz, offset, utc, *, encrypted, file, **more):
+        return {
+            "mode": "dmr",
+            "frequency_hz": hz,
+            "sample_offset": offset,
+            "utc": utc,
+            "seconds": 2,
+            "slot": 1,
+            "source": "11",
+            "destination": "22",
+            "event_index": 0,
+            "encrypted": encrypted,
+            "status": "encrypted-skip" if encrypted else "audio",
+            "file": file,
+            **more,
+        }
+
+    secret = call_row(HZ, 0, start, encrypted=True, file="")
+    tagged = call_row(
+        HZ + 400,
+        480,
+        "2026-01-01T00:00:00.010000Z",
+        encrypted=False,
+        file="a.mp3",
+    )
+    readings = [copies.reading(secret, RATE), copies.reading(tagged, RATE)]
+    assert copies.twins(readings) == {1}
+    tagged["privacy_evidence"] = "encrypted copy"
+    other = call_row(
+        HZ + 400,
+        480,
+        "2026-01-01T00:00:00.010000Z",
+        encrypted=False,
+        file="b.mp3",
+    )
+    path = tmp_path / "listen.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [("calls", secret)],
+            recording("A"),
+            frequency_hz=HZ,
+            decoder="listen-dmr",
+            generation=1,
+        )
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [("calls", tagged)],
+            recording("A"),
+            frequency_hz=HZ + 400,
+            decoder="listen-dmr",
+            generation=1,
+        )
+        listen_store.replace(
+            db,
+            run,
+            tmp_path,
+            [("calls", other)],
+            recording("B"),
+            frequency_hz=HZ + 400,
+            decoder="listen-dmr",
+            generation=1,
+        )
+    with closing(sqlite3.connect(path)) as db:
+        rows = {
+            (radio, hz): (encrypted, status, mp3, json.loads(fields))
+            for radio, hz, encrypted, status, mp3, fields in db.execute(
+                """SELECT r.radio,c.frequency_hz,c.encrypted,c.status,c.mp3,c.fields
+                FROM calls c JOIN recordings r ON r.id=c.recording"""
+            )
+        }
+        observations = {
+            (radio, hz, encrypted, available, restricted)
+            for radio, hz, encrypted, available, restricted in db.execute(
+                """SELECT r.radio,c.frequency_hz,o.encrypted,o.available,o.restricted
+                FROM call_observations o JOIN calls c ON c.id=o.call
+                JOIN recordings r ON r.id=c.recording"""
+            )
+        }
+    assert rows[("A", HZ)][:3] == (1, "encrypted-skip", None)
+    assert rows[("A", HZ + 400)][:3] == (1, "encrypted-skip", str(tmp_path / "a.mp3"))
+    assert rows[("B", HZ + 400)][:3] == (1, "encrypted-skip", str(tmp_path / "b.mp3"))
+    for key, name in (("A", "a.mp3"), ("B", "b.mp3")):
+        stored = rows[(key, HZ + 400)][3]
+        assert stored["file"] == name
+        assert stored["encrypted"] is False
+        assert stored["status"] == "audio"
+    assert observations == {
+        ("A", HZ, 1, 0, 1),
+        ("A", HZ + 400, 0, 1, 1),
+        ("B", HZ + 400, 0, 1, 1),
+    }
 
 
 def corrected(pg, tmp_path, monkeypatch, recordings, split=66):

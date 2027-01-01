@@ -196,8 +196,11 @@ def _stored(tmp_path, iq, rate, centre, width, names):
     assert cli.main([*args, str(source)]) == 0
     with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
         rows = db.execute("SELECT protocol, fields FROM observations").fetchall()
-        for table in ("messages", "calls", "intervals"):
+        for table in ("messages", "calls"):
             assert not db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+        # A metadata-only broadcast keeps no cut of its own; the independently
+        # requested observer keeps its own interval.
+        assert db.execute("SELECT count(*) FROM intervals").fetchone() == (1,)
     assert not list(tmp_path.rglob("*.mp3"))
     return [(mode, json.loads(fields)) for mode, fields in rows]
 
@@ -224,7 +227,10 @@ def test_harvest_cli_public_broadcast(tmp_path, monkeypatch, protocol, quality):
     if quality == "noise":
         iq = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype(np.complex64)
     rows = _stored(tmp_path, iq, rate, centre, width, names)
-    assert all(row["metadata_only"] for _, row in rows)
+    # The metadata readers' rows are metadata-only; the independently requested
+    # observer keeps its own observation alongside them.
+    broadcast = [row for _, row in rows if row.get("decoder", "").startswith("metadata-")]
+    assert broadcast and all(row["metadata_only"] for row in broadcast)
     checked = [(mode, row) for mode, row in rows if row.get("passed") is True]
     if quality != "checked":
         assert not checked

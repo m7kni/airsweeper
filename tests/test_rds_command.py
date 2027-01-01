@@ -92,7 +92,11 @@ def test_rds_harvest_checked_metadata(tmp_path, monkeypatch, extra):
         _checked(fields)
         assert fields["metadata_only"] and fields["check"]
         assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
-        assert db.execute("SELECT count(*) FROM intervals").fetchone() == (0,)
+        # A metadata-only broadcast keeps no cut of its own; an independently
+        # requested observer keeps its own interval.
+        assert db.execute("SELECT count(*) FROM intervals").fetchone() == (
+            (1,) if "observe" in extra else (0,)
+        )
         if "metadata-rds" in extra:
             assert fields["decoder"] == "metadata-rds"
             assert fields["station"] == STATION

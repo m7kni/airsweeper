@@ -20,7 +20,7 @@ from pathlib import Path
 from airsweeper import diagnostics, listen_store, telemetry
 from airsweeper.harvest.copies import CARRIER, SHARE
 
-VERSION = 4
+VERSION = 5
 # Keep the call and its original reading. A fragment up to 60 ms is
 # too short to identify speech reliably, even with a high model score.
 SHORT_SECONDS = 0.060
@@ -179,7 +179,7 @@ def _part(row, grants=None):
             *(system, reference, f.get("group")),
         ),
         grant_system=grant_system,
-        restricted=bool(encrypted),
+        restricted=bool(encrypted) or f.get("privacy_evidence") == "encrypted copy",
         conflicting_address=bool(conflict),
     )
 
@@ -271,7 +271,9 @@ def _receivers(parts):
         if len(readings) == 1:
             yield readings[0]
             continue
-        if any(one.clues[0] for one in readings):
+        if any(one.clues[0] or one.restricted for one in readings):
+            # An original encrypted reading or a derived encrypted-copy mark
+            # restricts every matching receiver without changing their verdict.
             best = max(group, key=lambda one: one.quality)
             for one in readings:
                 one.restricted = True
@@ -593,15 +595,17 @@ def _rebuild(db, replica, overrides, grants):
             counts[first.reason] += 1
             counts["copies"] += sum(p.copy_of is not None for p in group)
             counts["calls"] += len(group)
+        # Finish the input cursor before changing either of its tables. Keep
+        # source audio and fields intact; only the derived publication state changes.
         if withheld:
-            # Finish the input cursor before changing either of its tables.
             cur.executemany("UPDATE call_observations SET restricted=1 WHERE call=?", withheld)
-            db.execute(
-                listen_store.WITHHOLD
-                + """ WHERE id IN (
-                SELECT call FROM call_observations WHERE restricted AND NOT encrypted)
-                AND (NOT encrypted OR mp3 IS NOT NULL)"""
-            )
+        db.execute(
+            listen_store.WITHHOLD
+            + """ WHERE id IN (
+            SELECT call FROM call_observations WHERE restricted AND NOT encrypted)
+            AND (NOT encrypted OR status='encrypted-skip')"""
+        )
+        db.execute(listen_store.RESTORE)
         cur.executemany(
             "INSERT INTO conversation_gaps VALUES (?,?,?,?)",
             [(*key, n) for key, n in gaps.items()],

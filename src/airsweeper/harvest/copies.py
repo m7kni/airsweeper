@@ -196,7 +196,10 @@ def clear_copies(readings: Sequence[Reading], blocked: set[int]) -> set[int]:
 
 
 def twins(readings: Iterable[Reading]) -> set[int]:
-    """The places of the readings that are stored as clear, and are of an encrypted call."""
+    """Clear observations whose publication is restricted by an encrypted copy.
+
+    This derived decision must not overwrite the observation's own verdict or audio.
+    """
     found: set[int] = set()
     for group in _identified(readings):
         if any(one.encrypted for _, one in group) and not all(one.encrypted for _, one in group):

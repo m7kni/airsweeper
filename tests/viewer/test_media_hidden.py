@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from airsweeper.viewer.media.hidden import CARRIER, END, Heard, hidden, reach
+from airsweeper.viewer.media.hidden import CARRIER, Heard, hidden, reach
 
 HZ = 150_000_000
 A, B = ("one", "group"), ("two", "group")  # who talks to whom
@@ -40,13 +40,13 @@ CASES = {
     "nested in a clear one": ([secret(20, 30, slot="1"), call(10, 40, slot="2")], []),
     "nested, slot not known": ([secret(20, 30), call(10, 40, slot="2")], [(20, 30)]),
     "nested, same slot": ([secret(20, 30, slot="2"), call(10, 40, slot="2")], [(20, 30)]),
-    "both ways, same time": (
+    "opposite slots are not the same call": (
         [secret(10, 20, slot="1", who=A), call(10, 20, slot="2", who=A)],
-        [(10, 20)],
+        [],
     ),
-    "both ways, the clear one is longer": (
+    "opposite slots with a longer clear one": (
         [secret(10, 20, slot="1", who=A), call(5, 30, slot="2", who=A)],
-        [(5, 30)],
+        [],
     ),
     "both ways, in two steps": (
         [
@@ -73,7 +73,7 @@ CASES = {
         [secret(10, 30, slot="1"), secret(20, 40, slot="2"), call(10, 40, slot="2", who=B)],
         [(20, 40)],
     ),
-    "no end": ([secret(10, END), call(5, 8)], [(10, END)]),
+    "bounded unknown length": ([secret(10, 3010), call(5, 8)], [(10, 3010)]),
     "another tuning": ([secret(10, 20, hz=HZ + CARRIER)], [(10, 20)]),
     "another carrier": ([secret(10, 20, hz=HZ + CARRIER + 1)], []),
 }
@@ -91,8 +91,8 @@ def test_how_long_an_item_can_be() -> None:
     assert reach(100, 0.0001, 1000, True, "dmr", "") == (100, 101)
     assert reach(100, 0.0011, 1000, True, "dmr", "") == (100, 102)  # a part of a sample counts
     for length in (None, 0.0):
-        assert reach(100, length, 1000, True, "dmr", "") == (100, END)
-        assert reach(100, length, 1000, False, "example", "") == (100, END)
+        assert reach(100, length, 1000, True, "dmr", "") == (100, 3100)
+        assert reach(100, length, 1000, False, "example", "") == (100, 3100)
         assert reach(100, length, 1000, False, "dmr", "CSBK") == (85, 160)
         assert reach(100, length, 1000, False, "dmr", "a frame of next year") == (85, 7780)
 
@@ -115,6 +115,7 @@ def model(items: list[Heard], length: int) -> tuple[list[bool], set[int]]:
                     and one.source != one.target
                     and (one.source, one.target) == (other.source, other.target)
                     and abs(one.freq_hz - other.freq_hz) <= 12_500
+                    and (one.slot is None or other.slot is None or one.slot == other.slot)
                 ):
                     known.add(other.id)
     found = []

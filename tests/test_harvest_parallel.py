@@ -45,7 +45,7 @@ def test_sensor_workers_share_a_bank_and_resume_serially(monkeypatch, bank):
     assert decode.scan(work, None) == baseline
 
 
-def test_protected_channel_never_reaches_a_sensor_worker(monkeypatch, bank):
+def test_metadata_range_does_not_block_a_sensor_worker(monkeypatch, bank):
     first, second = bank.requests
     submitted = []
 
@@ -58,8 +58,8 @@ def test_protected_channel_never_reaches_a_sensor_worker(monkeypatch, bank):
     protected = ((first.tuning.centre, first.tuning.width, 0, 1000),)
     rows, errors, _, _ = decode.scan(replace(bank, protected=protected), None)
     assert not errors
-    assert len(submitted) == 1
-    assert not rows[first, 0].output
+    assert len(submitted) == 2
+    assert rows[first, 0].output[0][1]["decoded"] == {"value": 123}
     assert rows[second, 0].output[0][1]["decoded"] == {"value": 123}
 
 
@@ -91,7 +91,7 @@ def test_failed_sensor_can_resume_without_rereading_its_neighbour(monkeypatch, b
         assert recovered[key] == row
 
 
-def test_new_broadcast_restriction_applies_to_following_tunings(tmp_path, monkeypatch):
+def test_new_broadcast_metadata_does_not_block_following_tunings(tmp_path, monkeypatch):
     from airsweeper.synth import generators
     from airsweeper.synth.scene import Placement
     from tests.helpers import record
@@ -125,7 +125,7 @@ def test_new_broadcast_restriction_applies_to_following_tunings(tmp_path, monkey
     rows, errors, _, _ = decode.scan(work, None)
     assert not errors
     assert rows[plan[0], 0].output[0][1]["metadata_only"]
-    assert not submitted
+    assert len(submitted) == 2
 
 
 @pytest.mark.parametrize("width", [1, 2])

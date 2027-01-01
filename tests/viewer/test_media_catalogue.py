@@ -792,9 +792,16 @@ def test_no_clip_with_an_encrypted_sample_is_given_out(shelf: Shelf) -> None:
         here = [row[1:] for row in heard if row[0] == hz]
         bad = {row[-1] for row in here if row[2]}
         for _ in here:  # what was read both ways, in as many steps as there are calls
-            for a, long, _, _, who, key in here:
-                for b, other, _, _, name, twin in here:
-                    if key in bad and who and who == name and a < b + other and b < a + long:
+            for a, long, _, slot, who, key in here:
+                for b, other, _, other_slot, name, twin in here:
+                    if (
+                        key in bad
+                        and who
+                        and who == name
+                        and a < b + other
+                        and b < a + long
+                        and (slot is None or other_slot is None or slot == other_slot)
+                    ):
                         bad.add(twin)
         halves = [half / 2 for half in range(120)]
         dark = set()
