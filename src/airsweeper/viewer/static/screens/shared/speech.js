@@ -1,12 +1,12 @@
 // The model worklist is not a transcript word search or a saved Search scope.
-import { link } from "../core/address.js";
-import { ApiError, get } from "../core/api.js";
-import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
-import { count } from "../core/format.js";
-import { anchor, button, field, fieldErrors } from "../core/parts.js";
-import { callWorkRows, question } from "../core/results.js";
-import { QUALITY_NOTE, transcriptScore } from "../panel/shared/transcript-quality.js";
+import { link } from "../../core/address.js";
+import { ApiError, get } from "../../core/api.js";
+import { h } from "../../core/dom.js";
+import { redraw } from "../../core/focus.js";
+import { count } from "../../core/format.js";
+import { anchor, button, field, fieldErrors } from "../../core/parts.js";
+import { callWorkRows, question } from "../../core/results.js";
+import { QUALITY_NOTE, transcriptScore } from "../../panel/shared/transcript-quality.js";
 
 export const SPEECH_PATH = "/calls/conversations";
 const STATES = Object.freeze({ __proto__: null, done: "Done", waiting: "Waiting", no_speech: "No speech", failed: "Failed", not_allowed: "Not allowed" });

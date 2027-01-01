@@ -5,7 +5,7 @@ import { h } from "../../core/dom.js";
 import { extraDecoders } from "../../core/extra-decoders.js";
 import { anchor, facts } from "../../core/parts.js";
 import { loadJobs, showJobs } from "../jobs.js";
-import { loadSpeech, speechProgress } from "../speech.js";
+import { loadSpeech, speechProgress } from "../shared/speech.js";
 import { operationRegion } from "./operation-region.js";
 
 const path = "/operations/radios";

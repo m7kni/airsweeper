@@ -13,7 +13,7 @@ import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
-import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, speechLabel, speechScope } from "./speech.js";
+import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, speechLabel, speechScope } from "./shared/speech.js";
 
 const callFilters = (filters) => hasSpeech(filters) ? {} : { kind: "call", call_visibility: filters.call_visibility || "visible" };
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];

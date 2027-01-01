@@ -5,7 +5,7 @@ import { count } from "../core/format.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
 import { full, zone } from "../core/time.js";
 import { orderedTable } from "./recordings/ordered_table.js";
-import { speechProgress } from "./speech.js";
+import { speechProgress } from "./shared/speech.js";
 
 const usd = (maximumFractionDigits) => new Intl.NumberFormat("en-GB", {
   style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits,
