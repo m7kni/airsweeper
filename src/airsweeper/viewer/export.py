@@ -939,85 +939,359 @@ def _csv_clear(name: str) -> bool:
     )
 
 
+_CHUNK = 1 << 16
+_SPACES = b" " * _CHUNK
+
+
+def _spaces(target, count: int) -> None:
+    """Write whitespace in bounded pieces so padding never becomes one large value."""
+    while count >= _CHUNK:
+        target.write(_SPACES)
+        count -= _CHUNK
+    if count:
+        target.write(_SPACES[:count])
+
+
+def _write_json_row(target, line: bytes) -> None:
+    row = _redacted(json.loads(line.rstrip(bytes((13, 10, 44)))))
+    ending = b"," if line.rstrip(bytes((13, 10))).endswith(b",") else b""
+    ending += b"\n" if line.endswith(b"\n") else b""
+    target.write(_json(row).encode() + ending)
+
+
 def _rewrite_json(source, target, changed: set[int]) -> set[int]:
     seen = set()
-    for line in source:
-        if not line.startswith(b'{"key":'):
-            target.write(line)
-            continue
-        place = len(seen) + 1
-        seen.add(place)
-        if place not in changed:
-            target.write(line)
-            continue
-        row = _redacted(json.loads(line.rstrip(bytes((13, 10, 44)))))
-        ending = b"," if line.rstrip(bytes((13, 10))).endswith(b",") else b""
-        ending += b"\n" if line.endswith(b"\n") else b""
-        target.write(_json(row).encode() + ending)
+    marker = b'{"key":'
+    mode = "prefix"
+    prefix = bytearray()
+    row = bytearray()
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if mode == "prefix":
+                need = len(marker) - len(prefix)
+                take = min(need, len(chunk) - pos)
+                piece = chunk[pos : pos + take]
+                newline = piece.find(b"\n")
+                if newline != -1:
+                    prefix.extend(piece[: newline + 1])
+                    target.write(prefix)
+                    prefix.clear()
+                    pos += newline + 1
+                    continue
+                prefix.extend(piece)
+                pos += take
+                if len(prefix) < len(marker):
+                    continue
+                if bytes(prefix) == marker:
+                    place = len(seen) + 1
+                    seen.add(place)
+                    if place in changed:
+                        row = bytearray(prefix)
+                        mode = "buffer"
+                    else:
+                        target.write(prefix)
+                        mode = "stream"
+                else:
+                    target.write(prefix)
+                    mode = "stream"
+                prefix.clear()
+            elif mode == "stream":
+                newline = chunk.find(b"\n", pos)
+                if newline == -1:
+                    target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    target.write(chunk[pos : newline + 1])
+                    pos = newline + 1
+                    mode = "prefix"
+            else:
+                newline = chunk.find(b"\n", pos)
+                if newline == -1:
+                    row.extend(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    row.extend(chunk[pos : newline + 1])
+                    pos = newline + 1
+                    _write_json_row(target, bytes(row))
+                    row.clear()
+                    mode = "prefix"
+    if mode == "prefix" and prefix:
+        target.write(prefix)
+    elif mode == "buffer" and row:
+        _write_json_row(target, bytes(row))
     return seen
 
 
-def _csv_records(source):
-    """Read raw CSV rows without losing their original quoting or embedded newlines."""
+def _csv_cells(raw: bytes) -> list[str | None]:
+    """Read a CSV header without the default field limit of csv.reader."""
+    cells: list[str | None] = []
+    field = bytearray()
+    quoted = False
+    was_quoted = False
+    at_start = True
+    end = len(raw)
+    while end and raw[end - 1] in (10, 13):
+        end -= 1
+    pos = 0
+    while pos < end:
+        byte = raw[pos]
+        if quoted:
+            if byte == 34:
+                if pos + 1 < end and raw[pos + 1] == 34:
+                    field.append(34)
+                    pos += 2
+                    continue
+                quoted = False
+                pos += 1
+                continue
+            field.append(byte)
+            pos += 1
+        elif at_start and byte == 34:
+            quoted = True
+            was_quoted = True
+            at_start = False
+            pos += 1
+        elif byte == 44:
+            cells.append(field.decode() if was_quoted or field else None)
+            field.clear()
+            was_quoted = False
+            at_start = True
+            pos += 1
+        else:
+            field.append(byte)
+            at_start = False
+            pos += 1
+    cells.append(field.decode() if was_quoted or field else None)
+    return cells
+
+
+def _csv_header(source) -> tuple[bytes, list[str | None]]:
     raw = bytearray()
     quoted = False
-    for line in source:
+    while True:
+        line = source.readline()
+        if not line:
+            break
         raw.extend(line)
-        # Escaped quotes come in pairs, so only the parity can change at a row edge.
         if line.count(b'"') % 2:
             quoted = not quoted
         if not quoted:
-            text = raw.decode()
-            cells = next(csv.reader([text], quoting=csv.QUOTE_STRINGS))
-            yield bytes(raw), cells
-            raw.clear()
-    if raw:
+            break
+    if not raw or quoted:
         raise Problem("file_changed", "The file of this export was changed.")
+    return bytes(raw), _csv_cells(bytes(raw))
 
 
-def _csv_row(cells: list[str | None]) -> bytes:
-    text = io.StringIO(newline="")
-    csv.writer(text, quoting=csv.QUOTE_STRINGS, lineterminator="\r\n").writerow(cells)
-    return text.getvalue().encode()
+def _csv_field_action(header: list[str | None], field: int) -> str:
+    if field >= len(header):
+        raise Problem("file_changed", "The file of this export was changed.")
+    name = header[field]
+    if name == "encrypted":
+        return "true"
+    return "copy" if name is not None and _csv_clear(name) else "skip"
 
 
 def _rewrite_csv(source, target, changed: set[int]) -> set[int]:
-    records = _csv_records(source)
-    raw, header = next(records)
-    target.write(raw)
+    header_raw, header = _csv_header(source)
+    target.write(header_raw)
     seen = set()
-    for place, (raw, cells) in enumerate(records, 1):
-        seen.add(place)
-        if place not in changed:
-            target.write(raw)
-            continue
-        cells = [
-            cell if _csv_clear(name) else None for name, cell in zip(header, cells, strict=True)
-        ]
-        cells[header.index("encrypted")] = "true"
-        target.write(_csv_row(cells))
+    place = 0
+    at_start = True
+    row_changed = False
+    in_quotes = False
+    field = 0
+    action = "skip"
+    pending_cr = False
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if at_start:
+                place += 1
+                seen.add(place)
+                row_changed = place in changed
+                in_quotes = False
+                field = 0
+                action = _csv_field_action(header, 0) if row_changed else "skip"
+                pending_cr = False
+                if row_changed and action == "true":
+                    target.write(b'"true"')
+                at_start = False
+            if not row_changed:
+                if in_quotes:
+                    quote = chunk.find(b'"', pos)
+                    if quote == -1:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                    else:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = False
+                        pos = quote + 1
+                else:
+                    quote = chunk.find(b'"', pos)
+                    newline = chunk.find(b"\n", pos)
+                    if newline != -1 and (quote == -1 or newline < quote):
+                        target.write(chunk[pos : newline + 1])
+                        pos = newline + 1
+                        at_start = True
+                    elif quote != -1:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = True
+                        pos = quote + 1
+                    else:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                continue
+            if in_quotes:
+                quote = chunk.find(b'"', pos)
+                if quote == -1:
+                    if action == "copy":
+                        target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    if action == "copy":
+                        target.write(chunk[pos : quote + 1])
+                    in_quotes = False
+                    pos = quote + 1
+                continue
+            if pending_cr:
+                if chunk[pos] == 10:
+                    target.write(b"\r\n")
+                    pos += 1
+                    at_start = True
+                    pending_cr = False
+                    continue
+                if action == "copy":
+                    target.write(b"\r")
+                pending_cr = False
+                continue
+            marks = (
+                chunk.find(b'"', pos),
+                chunk.find(b",", pos),
+                chunk.find(b"\n", pos),
+                chunk.find(b"\r", pos),
+            )
+            found = [one for one in marks if one != -1]
+            if not found:
+                if action == "copy":
+                    target.write(chunk[pos:])
+                pos = len(chunk)
+                continue
+            at = min(found)
+            if action == "copy":
+                target.write(chunk[pos:at])
+            byte = chunk[at]
+            pos = at + 1
+            if byte == 34:
+                if action == "copy":
+                    target.write(b'"')
+                in_quotes = True
+            elif byte == 44:
+                target.write(b",")
+                field += 1
+                action = _csv_field_action(header, field)
+                if action == "true":
+                    target.write(b'"true"')
+            elif byte == 13:
+                pending_cr = True
+            else:
+                target.write(b"\n")
+                at_start = True
+    if pending_cr and row_changed and action == "copy":
+        target.write(b"\r")
     return seen
 
 
-def _pad_csv(source, target, expected: int) -> None:
-    """Pad a JSON list cell, whose decoded value ignores trailing whitespace."""
-    records = _csv_records(source)
-    raw, header = next(records)
-    target.write(raw)
+def _pad_csv(source, target, padding: int, changed: set[int]) -> None:
+    """Add spaces inside the JSON list cell of each newly redacted row."""
+    header_raw, header = _csv_header(source)
+    target.write(header_raw)
     tags = header.index("tags")
-    previous = None
-    for record in records:
-        if previous is not None:
-            target.write(previous[0])
-        previous = record
-    if previous is None:
-        raise Problem("file_changed", "The file of this export was changed.")
-    _, cells = previous
-    padding = expected - target.tell() - len(_csv_row(cells))
-    if padding < 0:
-        raise Problem("file_changed", "The file of this export was changed.")
-    cells[tags] += " " * padding
-    target.write(_csv_row(cells))
+    places = sorted(changed)
+    base, extra = divmod(padding, len(places))
+    shares = dict.fromkeys(places, base)
+    for place in places[:extra]:
+        shares[place] += 1
+    place = 0
+    at_start = True
+    shared = False
+    pad = 0
+    injected = False
+    in_quotes = False
+    field = 0
+    for chunk in iter(lambda: source.read(_CHUNK), b""):
+        pos = 0
+        while pos < len(chunk):
+            if at_start:
+                place += 1
+                pad = shares.get(place, 0)
+                shared = pad > 0
+                injected = not shared
+                in_quotes = False
+                field = 0
+                at_start = False
+            if injected:
+                if in_quotes:
+                    quote = chunk.find(b'"', pos)
+                    if quote == -1:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                    else:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = False
+                        pos = quote + 1
+                else:
+                    quote = chunk.find(b'"', pos)
+                    newline = chunk.find(b"\n", pos)
+                    if newline != -1 and (quote == -1 or newline < quote):
+                        target.write(chunk[pos : newline + 1])
+                        pos = newline + 1
+                        at_start = True
+                    elif quote != -1:
+                        target.write(chunk[pos : quote + 1])
+                        in_quotes = True
+                        pos = quote + 1
+                    else:
+                        target.write(chunk[pos:])
+                        pos = len(chunk)
+                continue
+            if in_quotes:
+                quote = chunk.find(b'"', pos)
+                if quote == -1:
+                    target.write(chunk[pos:])
+                    pos = len(chunk)
+                else:
+                    target.write(chunk[pos : quote + 1])
+                    in_quotes = False
+                    pos = quote + 1
+                continue
+            if field == tags:
+                if pos == len(chunk):
+                    break
+                if chunk[pos] != 34:
+                    raise Problem("file_changed", "The file of this export was changed.")
+                target.write(b'"')
+                _spaces(target, pad)
+                in_quotes = True
+                injected = True
+                pos += 1
+                continue
+            marks = (chunk.find(b'"', pos), chunk.find(b",", pos), chunk.find(b"\n", pos))
+            found = [one for one in marks if one != -1]
+            if not found:
+                target.write(chunk[pos:])
+                pos = len(chunk)
+                continue
+            at = min(found)
+            target.write(chunk[pos : at + 1])
+            byte = chunk[at]
+            pos = at + 1
+            if byte == 34:
+                in_quotes = True
+            elif byte == 44:
+                field += 1
+            else:
+                raise Problem("file_changed", "The file of this export was changed.")
 
 
 def _redact(
@@ -1072,7 +1346,7 @@ def _redact(
                     if newline:
                         output.seek(-1, os.SEEK_END)
                         output.truncate()
-                    output.write(b" " * padding)
+                    _spaces(output, padding)
                     if newline:
                         output.write(b"\n")
                     output.flush()
@@ -1084,7 +1358,7 @@ def _redact(
                 fd, final_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
                 final = Path(final_name)
                 with raw.open("rb") as source, os.fdopen(fd, "wb") as output:
-                    _pad_csv(source, output, expected)
+                    _pad_csv(source, output, padding, changed)
                     output.flush()
                     os.fsync(output.fileno())
                 if final.stat().st_size != expected:
