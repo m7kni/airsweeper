@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from functools import partial
 
 import numpy as np
 import pytest
@@ -505,10 +506,10 @@ def test_packet_windows(mode):
         rng = np.random.default_rng(19)
         iq += 0.001 * (rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq)))
 
-    context = {"hz": 2_426_000_000} if mode == "ble-adv" else {}
+    probe = partial(packets, hz=2_426_000_000) if mode == "ble-adv" else packets
 
-    def checked(y, lead=0):
-        rows = list(packets(y, target, mode, **context))
+    def checked(y, lead=0, packets=probe):
+        rows = list(packets(y, target, mode))
         if mode == "mode-s":
             # Five separate onsets, with the middle AP reply crossing the original seam.
             assert [delay - lead / target for delay, *_ in rows] == pytest.approx(

@@ -222,13 +222,17 @@ _SCOPED_INPUTS = frozenset(
         "keying.py",
         "listen_acars.py",
         "listen_acars_apps.py",
+        "listen_802154.py",
         "listen_aero.py",
         "listen_amateur.py",
         "listen_announcement.py",
         "listen_aprs.py",
+        "listen_ble.py",
+        "listen_dect.py",
         "listen_dme.py",
         "listen_dsc.py",
         "listen_enocean.py",
+        "listen_ermes.py",
         "listen_ffsk_sync.py",
         "listen_fx919.py",
         "listen_lj1200.py",
@@ -1668,12 +1672,13 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
-                            or row.protocol in CLEAR_BROADCAST_RATES
                             or all(
                                 k == "observations" or "partial_decode" in item for k, item in out
                             )
                             else Certainty.DECODED
                         )
+                        if row.protocol in CLEAR_BROADCAST_RATES:
+                            row.certainty = Certainty.MEASURED
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz

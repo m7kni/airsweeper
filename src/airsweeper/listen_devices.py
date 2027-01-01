@@ -1,8 +1,9 @@
 """Rates for private packet readers. Keep optional DSP imports out of CLI help."""
 
 from collections import Counter
+from functools import partial
 from importlib import import_module
-from typing import Any
+from types import SimpleNamespace
 
 from airsweeper.listen_readers import OFFLINE_PICTURE_READERS, PACKET_READERS
 from airsweeper.packet_protocols import registration
@@ -138,6 +139,15 @@ def packets_with_checks(iq, rate, mode, **context):
 def packets(iq, rate, mode, **context):
     family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
+    if mode == "ble-adv":
+        # Whitening depends on the tuned RF channel, not the baseband samples.
+        bound = SimpleNamespace(
+            NAME=module.NAME,
+            VERSION=module.VERSION,
+            read=partial(module.read, centre_hz=context.get("hz")),
+        )
+        yield from _windows(iq, rate, mode, family, bound)
+        return
     # Mode S keeps address evidence and CPR halves across its own bounded windows.
     if family in ("amateur", "sondes", "space", "modes"):
         options = context if family == "amateur" else {}
@@ -148,14 +158,13 @@ def packets(iq, rate, mode, **context):
     elif family in _SIGNALLING:
         options = {}
     else:
-        centre_hz = context.get("hz") if mode == "ble-adv" else None
-        yield from _windows(iq, rate, mode, family, module, centre_hz=centre_hz)
+        yield from _windows(iq, rate, mode, family, module)
         return
     for delay, check, data in module.read(iq, rate, mode, **options):
         yield delay, check, data, module.NAME, module.VERSION
 
 
-def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, centre_hz=None):
+def _windows(iq, rate, mode, family, module, *, counts=None, soft=None):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -177,11 +186,7 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, centre_h
             rows, (passed, failed) = module.read_counted(part, rate, mode, owned=owned)
             counts.update(passed=passed, failed=failed)
         else:
-            options: dict[str, Any] = {}
-            if family == "mesh":
-                options["owned"] = (pos - start, pos + step - start)
-            if mode == "ble-adv":
-                options["centre_hz"] = centre_hz
+            options = {"owned": (pos - start, pos + step - start)} if family == "mesh" else {}
             if soft is not None:
                 options["soft"] = soft
             rows = module.read(part, rate, mode, **options)

@@ -453,7 +453,14 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if mode in listen_fields.MEASUREMENT_READERS:
+    if mode in CLEAR_BROADCAST_RATES:
+        raw = (
+            (delay, check, fields)
+            for delay, check, fields, _, _ in device_packets(
+                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
+            )
+        )
+    elif mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -478,13 +485,6 @@ def _packets(
         raw, counts = read_checks(channel, mode)
         if history is not None and mode in ("pocsag", "flex"):
             raw = history.join(channel, mode, raw, extra)
-    elif mode in CLEAR_BROADCAST_RATES:
-        raw = (
-            (delay, check, fields)
-            for delay, check, fields, _, _ in device_packets(
-                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
-            )
-        )
     elif mode in SHORT_PACKET_RATES:
         raw = short_packets(channel, mode, listen_fields.packets)
     elif decoder.startswith("packet-"):
