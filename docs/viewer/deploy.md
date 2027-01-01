@@ -406,6 +406,35 @@ curl -fsS "$api/recordings/timeline?$span"
 curl -fsS "$api/summary/counts?$span"
 ```
 
+## Fill missing shapes on existing Unknown rows
+
+Use this optional operator command after the viewer has applied `0108_unknown-shape`.
+It copies measured occupied width and line spacing onto existing Unknown rows without
+rebuilding the index. It leaves non-empty measurements, group membership and refresh
+stamps alone. Rows without matching clear measurements stay as they are.
+
+On a disposable search copy, use the normal viewer configuration with its non-superuser
+`edit_dsn_file`. Keep the loader and refresh worker stopped if you need a pass over an
+unchanging copy. Create a private checkpoint directory once:
+
+```sh
+shape_state=$(mktemp -d)
+airsweeper viewer backfill-unknown-shapes --config viewer.toml \
+    --checkpoint "$shape_state/continue.json" --batch-size 250 --batches 20 --apply
+```
+
+Run the same command until it reports `"done": true`. Each run defaults to one batch.
+Use `--batches` to allow up to 1000 batches in one run. Each batch examines up to 250
+existing Unknown rows by default (`--batch-size` accepts 1 to 1000), even when none can
+be updated. The command stops when it reaches the end, the batch limit or the first
+failure. On success it reports the total rows scanned and updated by that run.
+
+Each batch commits before advancing the checkpoint. If a later batch fails, earlier
+batches stay committed. Retry with the same checkpoint. If a batch committed before the
+checkpoint was saved, repeating it does not write the same values again. Use a fresh
+checkpoint for each database or to run another pass from the beginning. Keep the
+checkpoint private and share only the command output, which reports counts and completion.
+
 ## Roll back
 
 Check that the earlier worker can still write to the derived tables. After migration `0061_unknown`, do not restart a worker that copies faint bursts into the unknown signal table. The table now requires a family for every row. Keep the matching viewer and worker running, or move forward to a compatible release.
