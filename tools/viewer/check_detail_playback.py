@@ -51,7 +51,11 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     )
     result = rows(page).first.bounding_box()
     drawer = panel.bounding_box()
-    assert result and drawer and result["width"] > 500
+    assert result and drawer and result["width"] > 500, (
+        result,
+        drawer,
+        filters.evaluate("node => getComputedStyle(node.parentElement).gridTemplateColumns"),
+    )
     assert result["x"] + result["width"] <= drawer["x"] + 1
     press(filters.locator("summary"))
     expect(filters).to_have_attribute("open", "")
@@ -145,7 +149,11 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
         page.evaluate("window.open(location.href, '_blank', 'noopener')")
     other = opened.value
     try:
-        visit(other, viewer, "#/calls?tab=calls&call_visibility=all")
+        visit(
+            other,
+            viewer,
+            "#/calls?tab=calls&call_visibility=all&from=2025-07-10T23:00Z&to=2025-07-10T23:01Z",
+        )
         settled(other)
         row = other.locator(f"#view [data-key='{key['ex-night-early.mp3']}']")
         expect(row.get_by_text("Played", exact=True)).to_be_visible()
