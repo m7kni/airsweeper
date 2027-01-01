@@ -8,6 +8,7 @@ import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { ago, date, dateOf, full, moment, moments as times, time, zoneLabel } from "../core/time.js";
 import { possibleMatches } from "../core/possible_matches.js";
+import { groupingDiagnostics } from "./recordings/grouping-diagnostics.js";
 import { operations } from "./recordings/operations.js";
 
 const HOUR = 3600e3;
@@ -616,5 +617,6 @@ export default {
         ["Processing", link("recordings", { tab: "jobs" }), work],
         ["Operations", link("recordings", { tab: "operations" }), control]]));
     (control ? operations : work ? jobs : decoders ? decoderHealth : list)(view, ctx);
+    if (control) view.append(groupingDiagnostics(ctx));
   },
 };

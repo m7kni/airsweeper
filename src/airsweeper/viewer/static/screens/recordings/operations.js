@@ -5,7 +5,6 @@ import { extraDecoders } from "../../core/extra-decoders.js";
 import { button, facts } from "../../core/parts.js";
 import { region } from "../../core/states.js";
 import { toast } from "../../core/toast.js";
-import { groupingDiagnostics } from "./grouping-diagnostics.js";
 
 const path = "/operations/radios";
 const mhz = (hz) => `${hz / 1e6} MHz`;
@@ -121,7 +120,7 @@ export function operations(view, ctx) {
         writable && action);
     }) : h("p", {}, "No radio agents registered.")]);
   queues(view, ctx);
-  view.append(groupingDiagnostics(ctx), h("section", { class: "card", "aria-label": "Extra decoders" }, extraDecoders(ctx.signal)));
+  view.append(h("section", { class: "card", "aria-label": "Extra decoders" }, extraDecoders(ctx.signal)));
 }
 
 const labels = { viewer: "Viewer", harvest: "Harvest", harvest_control: "Harvest controls", transcription: "Transcription", embeddings: "Embeddings" };
