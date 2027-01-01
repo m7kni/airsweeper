@@ -70,10 +70,10 @@ def test_packet_cli(tmp_path, capsys, mode):
                 db.execute("select fields,raw from messages where passed=1 order by id").fetchall()
             )
     assert outputs[0] and outputs[0] == outputs[1]
+    version = {"ax25": 6, "il2p": 4, "fx25": 4, "pocsag-512-batch": 2}[mode]
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        # Version 4 promotes checked APRS fields in AX.25, IL2P and FX.25.
-        assert row["decoder_version"] == (2 if mode == "pocsag-512-batch" else 4)
+        assert row["decoder_version"] == version
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:

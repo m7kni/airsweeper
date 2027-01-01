@@ -144,7 +144,7 @@ def _cli_database(tmp_path, iq, mode):
     "mode,version",
     [
         ("tetra-bsch", "9"),
-        ("aprs", "5"),
+        ("aprs", "6"),
         ("dmr-data", "14"),
         ("il2p", "4"),
         ("fx25", "4"),
@@ -169,15 +169,18 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
 
         head, rest = _motorola(17, LRRP_FIX)
         iq = packet(np.random.default_rng(8), 7, service=(None, rest, False), extended=head)
-    # Keep a genuine completed window under the key used before reader revisions.
+    # APRS must replay a completed revision-5 window; the other cases still
+    # exercise windows written before reader revisions were added.
+    prior = 5 if mode == "aprs" else None
+    prior_version = "5" if mode == "aprs" else "old"
     with monkeypatch.context() as old:
-        old.setattr(listen, "_reader_revision", lambda _: None, raising=False)
+        old.setattr(listen, "_reader_revision", lambda _: prior, raising=False)
         path = _cli_database(tmp_path, iq, mode)
     with closing(sqlite3.connect(path)) as db, db:
         (previous,) = db.execute("SELECT key FROM progress").fetchone()
         assert db.execute("SELECT count(*) FROM positions").fetchone()[0]
         db.execute("DELETE FROM positions")
-        db.execute("UPDATE messages SET version='old'")
+        db.execute("UPDATE messages SET version=?", (prior_version,))
 
     def calls_only():
         args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--database", str(path)]
@@ -187,9 +190,9 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
         calls_only()  # A call-only run must neither refresh nor discard the old window.
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT key FROM progress").fetchall() == [(previous,)]
-            assert db.execute("SELECT count(*) FROM messages WHERE version='old'").fetchone() == (
-                1,
-            )
+            assert db.execute(
+                "SELECT count(*) FROM messages WHERE version=?", (prior_version,)
+            ).fetchone() == (1,)
     _cli_database(tmp_path, None, mode)
     with closing(sqlite3.connect(path)) as db:
         (current,) = db.execute("SELECT key FROM progress").fetchone()
