@@ -482,15 +482,17 @@ The edit role runs `viewer migrate` for `viewer` and `viewer_derived` in one tra
 Neither writer needs permission to migrate the other writer's tables.
 
 The [optional viewer startup upgrade](../viewer/deploy.md#apply-the-last-load-change-at-viewer-start)
-takes the loader and viewer migration locks in that order. A short-lived owner connection
-executes only explicitly approved, schema-qualified SQL with a matching digest. A pending
-file outside that list stops the whole transaction. Admit only additive changes that older
-writers can tolerate. Keep reloads, large index builds and irreversible changes offline.
-Readiness still checks the committed result with the ordinary service roles.
+takes the loader and viewer migration locks in that order. The short-lived upgrade
+connection commits radio and control first. The edit connection then takes the same
+locks, checks the ledgers again and applies any approved viewer and derived changes.
+Both execute only explicitly approved, schema-qualified SQL with a matching digest.
+Keep reloads, large index builds and irreversible changes offline. Readiness checks the
+committed result with the ordinary service roles. An older viewer or worker refuses a
+newer ledger, so update the pair together.
 
 For each migration, state in the pull request whether it runs automatically online or
-requires a manual upgrade. Explain how it stays compatible with the previous commit on
-`main` when services restart in either order. Describe how to recover after a failed
+requires a manual upgrade. Explain how it starts on the previous commit's database
+and which services must restart together. Describe how to recover after a failed
 upgrade. Include the commands and results that prove compatibility and recovery on a
 throwaway database with invented data.
 

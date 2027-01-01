@@ -157,7 +157,24 @@ _MEASURED = {
     "modulation": nullable(S),
     **{name: nullable(schema) for name, schema in _MEASURES.items()},
 }
-_DIFFERENCE = obj(optional={**_MEASURES, "modulation": B})
+_SHAPE = {"occupied_hz": nullable(N), "line_hz": nullable(N)}
+_DIFFERENCE = obj(optional={**_MEASURES, "occupied_hz": N, "line_hz": N, "modulation": B})
+_FAINT_DETAIL = obj(
+    optional={
+        "periodicity": obj(optional={"transition_hz": N, "power_hz": N, "interval_ms": N}),
+        "fragment": obj(
+            optional={
+                "symbols": N,
+                "symbol_rate": N,
+                "offset_hz": N,
+                "slot_type": N,
+                "levels": N,
+                "protocol": enum("dmr", "flex"),
+                "certainty": enum("likely"),
+            }
+        ),
+    }
+)
 _MEMBER = ref("UnknownMember")
 _FULL = KEY | {"minLength": 64}
 _OVERLAP = obj(
@@ -204,7 +221,7 @@ _UNKNOWN = obj(
         },
     },
     names={"type": "object", "additionalProperties": S},
-    reference=nullable(obj(**_MEASURED, key=_FULL, optional={"overlap": _OVERLAP})),
+    reference=nullable(obj(**_MEASURED, key=_FULL, optional=_SHAPE | {"overlap": _OVERLAP})),
     items=arr(
         either(
             _MEMBER,
@@ -227,9 +244,18 @@ _UNKNOWN = obj(
                 },
                 structured=B,
                 repeating=B,
-                optional={"overlap": _OVERLAP},
+                optional=_SHAPE | {"overlap": _OVERLAP},
             ),
-            obj(**_MEASURED, uid=REC, optional={"noise": obj(above_window_db=N)}),
+            obj(
+                **_MEASURED,
+                uid=REC,
+                optional=_SHAPE
+                | {
+                    "noise": obj(above_window_db=N),
+                    "levels": nullable(I),
+                    "detail": _FAINT_DETAIL,
+                },
+            ),
             obj(key=_FULL, recording=REC, t=T, group=UUID, joined=B),
         )
     ),
@@ -307,7 +333,7 @@ SCHEMAS = {
         **_MEASURED,
         key=_FULL,
         group=UUID,
-        optional={"difference": _DIFFERENCE, "overlap": _OVERLAP},
+        optional=_SHAPE | {"difference": _DIFFERENCE, "overlap": _OVERLAP},
     ),
     "DeviceReception": obj(
         **_HEARD,
@@ -475,9 +501,19 @@ OPERATIONS = {
             "noise": enum("1") | {"description": "Include likely noise in faint energy, marked."},
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},
+            "levels": S | {"description": "Faint only. Number or inclusive range such as 2..4."},
+            "has_periodicity": enum("1", "0")
+            | {"description": "Faint only. 1 requires a measurement, 0 requires none."},
             **{
                 name: S | {"description": "Number or inclusive range such as 10..30."}
                 for name in _MEASURES
+            },
+            **{
+                name: S
+                | {
+                    "description": "Frequency in Hz. Number, inclusive range or a single bound such as 10.. or ..30."
+                }
+                for name in _SHAPE
             },
         },
         description="Groups rank all matching members. Clear and faint apply measurement filters "
