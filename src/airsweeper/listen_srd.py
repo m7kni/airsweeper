@@ -11,7 +11,7 @@ from airsweeper.listen_bursts import spans as transmissions
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_srd"
-VERSION = 7
+VERSION = 8
 MODES = {
     "cc-50000": ("CRC-16/CMS", "unwhitened length, body, big-endian CRC", 1),
     "fhss-23000": ("CRC-16/ARC", "58 octets, little-endian CRC", 0),
@@ -169,23 +169,26 @@ def _fixed_frames(iq, rate, mode, *, ramses_counts=None, ramses_owned=None):
             yield burst.start_s, retry, float(srd.R2.baud)
 
 
-def _homematic_pair(wire):
-    """Undo AskSin++ Message::decode chaining only through the address pair.
-
-    A checked long frame with this header suggests Homematic IP. Older
-    related eQ-3 systems may share it. Leave the counter and AES body alone.
-    """
+def _homematic_header(wire):
+    """Undo AskSin++ Message::decode radio coding up to the address pair."""
     length = wire[0]
-    if length != 6 and length < 14:
-        return None
+    if length != 6 and length < 10:
+        return b""
     header = bytearray([(~wire[1] ^ 0x89) & 255])
     for i in range(2, min(length, 10)):
         header.append(((wire[i - 1] + 0xDC) & 255) ^ wire[i])
     if length == 6:
         header.append(wire[6] ^ header[1])
-        return bytes(header)
-    if header[:3] == b"\x10\x00\x8e":
-        return bytes(header[3:])
+    return bytes(header)
+
+
+def _bidcos_ack(wire, header):
+    # E9CA and CRC alone cannot name a BidCoS frame. A clear, ordinary ACK
+    # has this control and type, and exactly one payload octet: zero.
+    if wire[0] == 10 and header[1:3] == b"\x80\x02" and wire[10] == header[1]:
+        source, destination = header[3:6], header[6:9]
+        if any(source) and any(destination) and source != destination:
+            return source.hex(), destination.hex()
     return None
 
 
@@ -259,14 +262,24 @@ def read(iq, rate, mode):
                         )
                     ],
                 )
-        if mode == "e9ca" and (pair := _homematic_pair(b)) is not None:
-            # Replies follow within about 50 ms. Keep pairs local to this read.
-            recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
-            if b[0] != 6:
-                recent[pair] = delay
+        if mode == "e9ca":
+            header = _homematic_header(b)
+            if b[0] >= 14 and header[:3] == b"\x10\x00\x8e":
+                # Replies follow within about 50 ms. Keep pairs local to this read.
+                recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
+                recent[header[3:]] = delay
                 data.update(type="Homematic IP", body_encrypted=True)
-            elif pair in recent and recent[pair] < delay:
-                data["type"] = "Homematic IP"
+            elif b[0] == 6:
+                recent = {key: t for key, t in recent.items() if delay - t <= 0.1}
+                if header in recent and recent[header] < delay:
+                    data["type"] = "Homematic IP"
+            elif pair := _bidcos_ack(b, header):
+                data.update(
+                    type="BidCoS",
+                    source=pair[0],
+                    destination=pair[1],
+                    parties=[{"scheme": "bidcos", "value": v, "role": "device"} for v in pair],
+                )
         if start == 5:
             data.update(
                 header_hex=b[:4].hex(), layout="four header octets, length, body, big-endian CRC"
