@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -848,6 +848,65 @@ def test_abandoned_redaction_files_are_reclaimed(
     exports.tidy()
     assert not orphan_file.exists()
     assert not (exports.folder / f"{orphan}.redact").exists()
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_manifest_is_replaced_atomically(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    items = exports.items(
+        "e.kind='message' AND NOT e.encrypted AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    number = UUID(made["id"])
+    assert exports.claim() == number
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    notes_path = exports.folder / f"{number}.withheld"
+    old_notes = notes_path.read_bytes()
+    assert len(old_notes) == len(items) and old_notes[0] == 0
+
+    blocked, release = Event(), Event()
+    replaced: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        source, target = Path(src), Path(dst)
+        replaced.append((source, target))
+        if target == notes_path:
+            blocked.set()
+            assert release.wait(5)
+        real_replace(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(export.os, "replace", replace)
+        worker = Thread(
+            target=export._redact,
+            args=(exports.world.settings, number, format_, {1}, found["bytes"]),
+        )
+        worker.start()
+        assert blocked.wait(5), "manifest was not replaced atomically"
+        for _ in range(10):
+            assert export._kept(exports.world.settings, number, format_) == (
+                old_notes,
+                found["bytes"],
+            )
+        release.set()
+        worker.join(10)
+        assert not worker.is_alive()
+    new_notes = (exports.folder / f"{number}.withheld").read_bytes()
+    assert len(new_notes) == len(old_notes) and new_notes != old_notes
+    assert export._kept(exports.world.settings, number, format_) == (
+        new_notes,
+        found["bytes"],
+    )
+    assert any(
+        target == notes_path and source.name.endswith(export.REWRITE_SUFFIX)
+        for source, target in replaced
+    )
+    assert not list(exports.folder.glob(f"{number}.*{export.REWRITE_SUFFIX}"))
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:

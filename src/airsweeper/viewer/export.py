@@ -1328,6 +1328,7 @@ def _redact(
         fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here)
         raw = Path(raw_name)
         final = None
+        manifest = None
         try:
             source_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
             if format_ == "json":
@@ -1384,11 +1385,22 @@ def _redact(
                 os.replace(raw, target)
             for place in changed:
                 notes[place - 1] = 1
-            _put(notes_path, 0, bytes(notes))
+            _reserve(here, len(notes))
+            fd, manifest_name = tempfile.mkstemp(
+                prefix=f"{number}.", suffix=REWRITE_SUFFIX, dir=here
+            )
+            manifest = Path(manifest_name)
+            with os.fdopen(fd, "wb") as output:
+                output.write(bytes(notes))
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(manifest, notes_path)
         finally:
             raw.unlink(missing_ok=True)
             if final is not None:
                 final.unlink(missing_ok=True)
+            if manifest is not None:
+                manifest.unlink(missing_ok=True)
 
 
 async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict[str, Any]:
