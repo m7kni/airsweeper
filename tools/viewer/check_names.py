@@ -131,6 +131,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         "el => el.scrollIntoView({block:'center'})"
     )
     shot(page, viewer, "technical", keys)
+    press(panel.locator("summary", has_text="More actions"))
     press(panel.get_by_role("button", name="Export 1 item"))
     dialog = page.get_by_role("dialog", name="Export 1 item")
     press(dialog.get_by_text("Technical detail", exact=True))
