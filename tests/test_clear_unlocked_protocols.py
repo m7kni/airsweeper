@@ -802,6 +802,30 @@ def test_knx_group_value_dpts_and_x3d_fields():
     persisted(row, "x3d")
 
 
+def test_knx_dpt14_subtype_selects_measurement_name_and_unit():
+    for dpt, name, unit in (
+        ("14.056", "power_W", "W"),
+        ("14.039", "length_m", "m"),
+        ("14.019", "current_A", "A"),
+        ("14.007", "angle_deg", "°"),
+        ("14.006", "angle_rad", "rad"),
+        ("14.031", "energy_J", "J"),
+        ("14.032", "force_N", "N"),
+        ("14.033", "frequency_Hz", "Hz"),
+        ("14.051", "mass_kg", "kg"),
+    ):
+        row = listen_knx.link(_knx_link(bytes.fromhex("41480000")), dpt=dpt)
+        assert row["dpt"] == dpt and row["value"] == 12.5 and row["float_value"] == 12.5
+        assert row[name] == 12.5
+        assert row["measurements"] == [{"name": name, "unit": unit, "value": 12.5}]
+        persisted(row, "knx-rf")
+    for dpt in ("14", "14.xxx", "14.999"):
+        row = listen_knx.link(_knx_link(bytes.fromhex("41480000")), dpt=dpt)
+        assert row["dpt"] == dpt and row["value"] == 12.5
+        assert row["measurements"] == [{"name": "value", "unit": "1", "value": 12.5}]
+        persisted(row, "knx-rf")
+
+
 def test_knx_dpt11_date_century_rollover_and_range():
     for payload, expected in (
         ("01015a", "1990-01-01"),
