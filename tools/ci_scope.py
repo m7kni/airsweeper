@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -389,6 +390,27 @@ def only_new_recipes(base: str) -> bool:
     return bool(old and new) and old.items() <= new.items()
 
 
+def only_wider_lists(base: str) -> bool:
+    """Whether this file only gained names in lists that can add suites, never drop them."""
+
+    def split(ref: str) -> tuple[str, dict[str, set[str]]]:
+        tree = ast.parse(git("show", f"{ref}:tools/ci_scope.py"))
+        lists = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                name = node.targets[0].id
+                if name in {"BENCH", "SHARED", "STORES"}:
+                    lists[name] = set(ast.literal_eval(node.value))
+                    node.value = ast.Constant(None)
+        return ast.dump(tree), lists
+
+    # The CI step uses the runner's own Python, so keep to syntax it can read.
+    with suppress(SyntaxError, ValueError, TypeError):
+        (old_code, old), (new_code, new) = split(base), split("HEAD")
+        return old_code == new_code and all(old[name] <= new[name] for name in old)
+    return False
+
+
 def browser_tool(path: str) -> bool:
     """Whether a path is part of the browser test harness or CI selection."""
     return path.startswith("tools/viewer/") or path in {
@@ -460,6 +482,9 @@ def scope() -> set[str]:
         path = os.fsdecode(name)
         if path == "justfile" and kind == b"M" and only_new_recipes(base):
             selected.add("ordinary")
+            continue
+        if path == "tools/ci_scope.py" and kind == b"M" and only_wider_lists(base):
+            selected |= {"ordinary", "bench"}
             continue
         if not path.isprintable() or browser_tool(path):
             keep_browser = True
