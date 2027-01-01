@@ -152,11 +152,14 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
         visit(
             other,
             viewer,
-            "#/calls?tab=calls&call_visibility=all&from=2025-07-10T23:00Z&to=2025-07-10T23:01Z",
+            "#/calls?tab=calls&call_visibility=all&from=2025-07-10T22:59Z&to=2025-07-10T23:01Z",
         )
         settled(other)
         row = other.locator(f"#view [data-key='{key['ex-night-early.mp3']}']")
         expect(row.get_by_text("Played", exact=True)).to_be_visible()
+        unheard = other.locator(f"#view [data-key='{key['ex-night-late.mp3']}']")
+        expect(unheard).to_be_visible()
+        expect(unheard.get_by_text("Played", exact=True)).to_have_count(0)
     finally:
         other.close()
 
