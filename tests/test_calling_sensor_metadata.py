@@ -12,7 +12,6 @@ from airsweeper.listen import calling, tones
 from airsweeper.synth import calling as call_wave
 from airsweeper.synth import srd
 from airsweeper.synth import tones as tone_wave
-from airsweeper.synth.base import bits_of, crc
 
 
 @pytest.fixture
@@ -38,25 +37,12 @@ def test_checked_calling_parties(cut, encode, mode, parties):
     assert cut.first + 9600 <= row["sample_offset"] < cut.first + 18000
 
 
-def _mdc_block(payload, *, bad=False):
-    bits = np.unpackbits(np.frombuffer(payload, "u1"), bitorder="little")
-    check = crc(bits, 0x1021, 16) ^ 0xFFFF ^ int(bad)
-    word = np.r_[bits, bits_of(check, 16), np.zeros(8, "u1")]
-    parity = np.convolve(word, [1, 0, 1, 0, 0, 1, 1])[:56] % 2
-    return np.r_[word, parity].reshape(16, 7).T.ravel()
-
-
 @pytest.mark.parametrize("opcode", [0x35, 0x55])
 def test_double_mdc_requires_both_blocks(cut, opcode):
-    first = _mdc_block(bytes([opcode, 0x80, 0, 31]))
     extra = bytes.fromhex("8015002a")
 
-    def burst(tail):
-        bits = np.r_[bits_of(0x07092A446F, 40), first, tail]
-        return call_wave.burst(np.r_[1, bits[1:] == bits[:-1]])
-
     # Cross the four-second chunk ownership boundary on the second block.
-    iq = np.pad(burst(_mdc_block(extra)), (185000, 12000))
+    iq = np.pad(call_wave.burst(call_wave.mdc_double(opcode, 31, extra)), (185000, 12000))
     rows = list(calling.messages(iq, cut, 440000000))
     assert len(rows) == 1, "checked double MDC frame is missing"
     [row] = rows
@@ -64,8 +50,11 @@ def test_double_mdc_requires_both_blocks(cut, opcode):
     assert row["decoded"]["opcode"] == opcode and row["decoded"]["unit"] == 31
     assert row["decoded"]["frame_bits"] == 112
     assert bytes.fromhex(row["decoded"]["frame_hex"])[7:11] == extra
-    for tail in ([], _mdc_block(extra, bad=True)):
-        assert not list(calling.messages(burst(tail), cut, 440000000))
+    for invalid in (
+        call_wave.mdc_double(opcode, 31, None),
+        call_wave.mdc_double(opcode, 31, extra, damage_second=True),
+    ):
+        assert not list(calling.messages(call_wave.burst(invalid), cut, 440000000))
 
 
 @pytest.mark.parametrize("mode", ["dtmf", "zvei", "ccir", "eea"])
