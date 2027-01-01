@@ -484,6 +484,9 @@ def packets(
         return history.packets(meta, channel, decoder, retain, extra)
 
     def run():
+        if decoder in _PACKET_SEAMS:
+            raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
+            return packet_events(meta, channel, decoder, retain, raw), None
         return _packets(meta, channel, decoder, retain, history=history, extra=extra)
 
     if history is not None:
@@ -502,9 +505,7 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if decoder in _PACKET_SEAMS:
-        raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
-    elif mode in listen_fields.MEASUREMENT_READERS:
+    if mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
