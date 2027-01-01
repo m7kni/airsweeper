@@ -578,6 +578,63 @@ def test_recording_archive_picker(night: Night) -> None:
         assert night.get("", 400, **bad)["error"]["code"] == "bad_filter"
 
 
+def test_recording_archive_seeks_sparse_media(
+    night: Night, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = night.record("old-retained-spectrum", 0)
+    night.pg.execute(
+        """INSERT INTO radio.recording (uid,path,start,seconds)
+        SELECT md5('invented sparse archive '||i)::uuid,'/invented/sparse/'||i,
+            %s+i*interval '1 minute',60 FROM generate_series(1,16000) s(i)""",
+        (EVENING,),
+    )
+    night.pg.execute(
+        """WITH saved AS (
+            INSERT INTO viewer_derived.clip_set (recording,plan,ordinal,published,attempt,state)
+            VALUES(%s,'invented sparse archive',1,true,1,'available') RETURNING id
+        ) INSERT INTO viewer_derived.spectrum
+            (set_id,low_hz,high_hz,seconds,levels,bytes,index_bytes,sha256,index_sha256,state,seen)
+        SELECT id,80900000,81100000,180,'[]',2000,100,'hash','index','available',1 FROM saved""",
+        (old,),
+    )
+    night.pg.execute(
+        "ANALYZE radio.recording; ANALYZE viewer_derived.clip_set; ANALYZE viewer_derived.spectrum"
+    )
+    execute = AsyncCursor.execute
+    scans = []
+
+    async def explain(cursor, query, *args, **kwargs):
+        if (
+            isinstance(query, bytes)
+            and b"FROM radio.recording" in query
+            and b"viewer_derived.spectrum" in query
+        ):
+            async with cursor.connection.cursor() as probe:
+                await execute(
+                    probe, b"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, *args, **kwargs
+                )
+                [[report]] = await probe.fetchall()
+                nodes = [report[0]["Plan"]]
+                for node in nodes:
+                    nodes.extend(node.get("Plans", ()))
+                    if node.get("Relation Name") == "recording":
+                        scans.append(
+                            (
+                                node["Node Type"],
+                                node["Actual Rows"] * node["Actual Loops"],
+                                bool(node.get("Index Cond")),
+                            )
+                        )
+        return await execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", explain)
+    [row] = night.get("", has_spectrum="1", coverage="1", limit=1)["recordings"]
+    assert row["recording"] == old and row["coverage"]["spectrum"]["state"] == "available"
+    assert scans and all("Index" in kind and rows == 1 and seek for kind, rows, seek in scans), (
+        scans
+    )
+
+
 def test_decoder_health_bounded_archive(night: Night, monkeypatch: pytest.MonkeyPatch) -> None:
     old = night.record("old-metrics", 0, minutes=250)
     recent = night.record("recent-metrics", 300, minutes=250)
@@ -883,6 +940,12 @@ def test_a_plain_copy(evening: str, tmp_path: Path) -> None:
         reply = get("")
         assert len(reply["recordings"]) == len(data.recordings()) and reply["loading"] is False
         assert {tuple(row["states"]) for row in reply["recordings"]} == {("heard",)}
+        assert get("", has_spectrum="1")["recordings"] == []
+        without = get("", has_spectrum="0", has_clips="0", coverage="1")["recordings"]
+        assert [row["recording"] for row in without] == [
+            row["recording"] for row in reply["recordings"]
+        ]
+        assert all(row["coverage"] is None for row in without)
         jobs = get("/jobs")
         assert (jobs["queue"], jobs["jobs"]) == ("none", [])
         hour = get("/timeline", **{"from": "2025-10-26T01:30Z", "to": "2025-10-26T03:00Z"})
