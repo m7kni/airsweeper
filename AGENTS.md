@@ -97,6 +97,17 @@ Run the narrowest relevant check locally. [CI](.github/workflows/ci.yml) runs th
 
 Follow [Add a detector](docs/adding-a-detector.md) for the usual layout and how to add a separate reader. Use declared or shared measurement fields for detector facts, never identities. Keep message text in `content`, which the sweep drops by default. A sync word alone is `measured` at best; `decoded` needs a check that noise passes less than once in a million recordings.
 
+## Decoding and retention policy
+
+These rules govern private `listen` and `harvest --retain`. Default `sweep` stays unchanged (types, counts and measurements only).
+
+- **Default to full clear decoding and retention.** Decode and store verified fields, `text`, sensor readings, parties, positions, audio and `frame_hex` (`radio.event.raw`) for clear traffic, including addressed and group text, paging, utility, traffic-control, industrial, broadcast, maritime and space beacons. Do not invent local "permitted clear", broadcast-only, `_summary_only` or `public_fields=False` gates inside `listen` or `harvest --retain`.
+- **Use a three-tier protection model, never a binary encrypted flag:**
+  1. **Clear:** Unencrypted traffic and clear outer signalling headers of encrypted traffic. Decode and store in full.
+  2. **Obfuscated, scrambled, access-marked, or published/default-key:** Whitening, XOR masks, fixed-header LFSRs, weak voice scramblers (such as DMR Basic Privacy, NXDN 15-bit, M17 scrambler and dPMR scrambler), DMR RAS, and strong ciphers (AES, DES, RC4) using a publicly known or factory-default key (such as Meshtastic `AQ==` or `0x02..0x0A`, MeshCore `#Public`, Zigbee `ZigBeeAlliance09`, wM-Bus factory defaults verified by `0x2F 0x2F`, and eQ-3 BidCoS default AES). These are open over the air because no unknown secret key is broken. Tag them as `obfuscated`, `scrambled`, `access_restricted` or `default_key` (`key_source="default"`), never `encrypted=True` once decoded, and store decoded payloads, readings, `frame_hex` and audio normally without encrypted-signal privacy guards.
+  3. **Properly encrypted (unknown non-default secret key):** Mark `encrypted=True`, withhold undecodable ciphertext and garbled audio, and do not attempt to break unknown secret keys. Always keep clear outer headers, radio/talkgroup IDs, algorithm/key IDs, clear embedded GPS, Talker Alias and channel grants, scoped strictly to that slot, frequency and finite time span so overlapping clear readers, opposite slots, clear copies and wideband IQ clips are never wiped.
+- **Refuse rather than silently degrade.** If you cannot or will not implement the full decoding or retention a task asks for, or if a policy boundary looks ambiguous, stop and refuse the task (or ask the owner) instead of silently downgrading it. Never silently weaken an existing decoder, drop decoded fields, cap verified output to `measured`, header-only or broadcast-only, or revert these retention rules to finish a task.
+
 ## Writing
 
 British English and plain words. No em dashes. State what was tested against a real recording, a synthetic one, or nothing.
