@@ -20,6 +20,7 @@ import numpy as np
 
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig
+from airsweeper.sources.stay import Stay
 
 WAIT_S = 4.0
 MAX_BLOCK = 4 * 1024 * 1024
@@ -29,6 +30,8 @@ _MAX_RECORDING_BLOCKS = 4096  # bound overhead even for very small callbacks
 
 class PushSource(ABC):
     """Start after configuring the receiver and stop while callbacks are still referenced."""
+
+    stays = True  # capture can write consecutive files from one reception
 
     @abstractmethod
     def describe(self) -> RadioInfo: ...
@@ -49,14 +52,23 @@ class PushSource(ABC):
         return Incoming(self, config)
 
     def capture(
-        self, centre_hz: int, rate_hz: int, seconds: float, gain: float, path: Path
+        self,
+        centre_hz: int,
+        rate_hz: int,
+        seconds: float,
+        gain: float,
+        path: Path,
+        *,
+        stay: Stay | None = None,
     ) -> Capture:
         wanted = round(rate_hz * seconds)
         if wanted < 1:
             raise SourceError("capture needs at least one sample")
         kept = 0
         pace = Pace(rate_hz)
-        with path.open("wb") as out, closing(Writer(out)) as writer:
+        if stay:
+            stay.pace, stay.facts = pace, {"gain": gain}
+        with stay or path.open("wb") as out, closing(Writer(out)) as writer:
             stream = self.start(SessionConfig(centre_hz, rate_hz, gain))
             try:
                 deadline = time.monotonic() + WAIT_S + 1.5 * seconds

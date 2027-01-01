@@ -360,6 +360,9 @@ Maintain the viewer (use COMMAND --help for arguments):
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--start", type=float, default=0.0, metavar="SECONDS")
     command.add_argument("--seconds", type=float)
+    command = add("join", "write recordings that follow each other without a break as one file")
+    command.add_argument("paths", nargs="+", type=Path, metavar="FILE_OR_FOLDER")
+    command.add_argument("--out", type=Path, required=True, metavar="FOLDER")
     command = add(
         "export",
         "write a SigMF pair, .sigmf tar, .sigmf-collection, .analysis.json companion or bitshuffled .iqz copy",
@@ -982,6 +985,17 @@ class App:
         if not count:
             diagnostics.log("skip", "NoCoverage")
             raise Failure(UNRECORDED)
+        return OK
+
+    def join(self) -> int:
+        from airsweeper.join import join
+        from airsweeper.sigmf import RecordingError
+
+        try:
+            for made, count in join(self.args.paths, self.args.out):
+                print(f"{made.name}: {count} recordings, {made.seconds:.1f} s")
+        except (RecordingError, OSError) as error:
+            raise Failure(str(error)) from error
         return OK
 
     def export(self) -> int:

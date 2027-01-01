@@ -6,9 +6,9 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Protocol, Self
+from typing import Any, Protocol, Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -88,10 +88,14 @@ class Source(Protocol):
     def close(self) -> None: ...
 
 
+class Sink(Protocol):
+    def write(self, data: bytes, /) -> object: ...
+
+
 class Writer:
     """Writes in a thread of its own, so that a slow disk does not hold up the radio."""
 
-    def __init__(self, out: BinaryIO, room: int = HELD_BYTES) -> None:
+    def __init__(self, out: Sink, room: int = HELD_BYTES) -> None:
         self.problem: OSError | None = None
         self._out = out
         self._room = room
@@ -132,15 +136,24 @@ class Pace:
     def __init__(self, rate_hz: int, driver_tells: bool = False) -> None:
         self.rate_hz = rate_hz
         self.driver_tells = driver_tells
+        self.started: float | None = None  # UTC of the first samples, in seconds
         self._kept = 0
+        self._base = 0  # place in the stream where the rows of _seen begin
+        self._lock = threading.Lock()
         self._gaps: list[tuple[int, int]] = []  # as the driver reports them
         self._lost = 0
         self._seen: list[
             tuple[float, int, int]
         ] = []  # time, place in the file, samples with lost ones
 
+    @property
+    def kept(self) -> int:
+        return self._kept
+
     def add(self, count: int, at: float | None = None) -> None:
         """Samples arrived that go into the file."""
+        if self.started is None:
+            self.started = datetime.now(UTC).timestamp()
         self._kept += count
         now = time.monotonic() if at is None else at
         self._seen.append((now, self._kept, self._kept + self._lost))
@@ -153,13 +166,40 @@ class Pace:
 
     def finish(self) -> tuple[int | None, Gaps]:
         """How many samples were lost, or None if that is not known, and where."""
-        at, kept, count = np.array(self._seen, np.float64).reshape(-1, 3).T
+        with self._lock:
+            return self._judge(self._base, None)
+
+    def between(self, begin: int, end: int) -> tuple[int | None, Gaps]:
+        """The same for one file of a longer stream, with places from its own start.
+
+        Ask in order, and only once the stream is well past the end. A loss between two files belongs to the first.
+        """
+        with self._lock:
+            result = self._judge(begin, end)
+            rows = next((i for i, row in enumerate(self._seen) if row[1] > end), len(self._seen))
+            del self._seen[:rows]
+            self._base = end
+            return result
+
+    def _judge(self, begin: int, end: int | None) -> tuple[int | None, Gaps]:
+        rows = [row for row in tuple(self._seen) if row[1] > begin]
+        told = [
+            (place - begin, missing)
+            for place, missing in tuple(self._gaps)
+            if (begin < place or place == begin == 0) and (end is None or place <= end)
+        ]
+        known = sum(missing for _, missing in told)
+        at, kept, count = np.array(rows, np.float64).reshape(-1, 3).T
+        if at.size and begin:
+            # Losses before this file are not its own.
+            count -= count[0] - (kept[0] - begin)
+            kept -= begin
         spent = at[-1] - at[0] if at.size else 0.0
         if at.size and count[-1] / self.rate_hz - spent > AHEAD_S:
             self._wrong_rate(count[-1] / spent if spent else float("inf"))
         checked = spent - TAIL_S
         if checked < 1:
-            return (self._lost if self.driver_tells else None), tuple(self._gaps)
+            return (known if self.driver_tells else None), tuple(told)
         at -= at[0]
         self._check_rate(at, count, int(checked))
         behind = at - count / self.rate_hz
@@ -172,8 +212,10 @@ class Pace:
         if rest <= 2 * LEAST_S + CRYSTAL * checked:
             rest = 0.0
         found = [(int(kept[i]), round(float(steps[i]) * self.rate_hz)) for i in places]
-        lost = self._lost + sum(n for _, n in found) + round(rest * self.rate_hz)
-        return lost, tuple(sorted(self._gaps + found))
+        if end is not None:
+            found = [(place, missing) for place, missing in found if place <= end - begin]
+        lost = known + sum(n for _, n in found) + round(rest * self.rate_hz)
+        return lost, tuple(sorted(told + found))
 
     def _check_rate(self, at: NDArray[np.float64], count: NDArray[np.float64], whole: int) -> None:
         if whole < 4:
