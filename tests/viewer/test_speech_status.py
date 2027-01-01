@@ -6,11 +6,15 @@ import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+from starlette.testclient import TestClient
 
 from airsweeper import listen_conversations
 from airsweeper.listen import transcript_queue
+from airsweeper.viewer import create_app
 from tests.viewer import data
+from tests.viewer.contract import _exact
 from tests.viewer.data import calls
+from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
 from tests.viewer.test_refresh import catch_up, load
 
@@ -185,3 +189,256 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert before == after, "speech revisited events after the call probe hit its limit"
 
     world.run(bounded)
+
+
+def test_calls_speech_filter(world: World, monkeypatch) -> None:
+    from airsweeper.viewer import speech_status
+
+    pg = world.pg
+    first = data.Recording("speech-review", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    for second, name in (
+        (10, "zero"), (15, "high"), (30, "low"), (45, "absent"), (60, "old"),
+        (75, "stale"), (90, "new"), (105, "quiet"), (120, "failed"), (135, "barred"),
+        (150, "file"),
+    ):  # fmt: skip
+        first.add("calls", "dmr", **calls.lamp(second, name, source=f"EX-{second}"))
+    first.add("calls", "airband-am", 160, seconds=4, status="audio", file="air.mp3")
+    copy = data.Recording("speech-review-copy", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    copy.add("calls", "dmr", **calls.lamp(10.05, "copy", source="EX-10"))
+    load(world, first)
+    load(world, copy)
+    listen_conversations.rebuild(pg, replica=True)
+    refs = {
+        Path(mp3).stem.removeprefix("ex-lamp-"): (key, recording)
+        for mp3, key, recording in pg.execute(
+            """SELECT c.mp3,e.event_key,replace(r.uid::text,'-','') FROM call c
+            JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id"""
+        )
+    }
+    client = world.browser()
+    path = "/api/v1/calls/conversations"
+
+    def ask(state=None, *, model=GENERAL, **query):
+        speech = {"model": model} | ({"state": state} if state else {})
+        return {"speech": json.dumps(speech), "view": "rows", **query}
+
+    def page(**query):
+        response = client.get(path, params=query)
+        assert response.status_code == 200, "Calls speech filter did not return a page"
+        return response.json()
+
+    def refs_of(rows):
+        return [(row["key"], row["recording"]) for row in rows]
+
+    unavailable = client.get(path, params=ask("waiting"))
+    assert unavailable.status_code == 503, "Calls speech filter did not report unavailable"
+    assert unavailable.json()["error"]["code"] == "speech_unavailable"
+    transcript_queue.register(pg, "invented")
+
+    def save(name, state, score=None, *, version="invented", text="Invented reading"):
+        pg.execute(
+            """INSERT INTO radio.transcript (event_key,model,version,state,text,score,failure,
+                attempts,priority,settings,run_started,source,digest)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,1,1,'{}',now(),'openvino',%s)""",
+            (
+                refs[name][0],
+                GENERAL,
+                version,
+                state,
+                text if state == "done" else None,
+                score,
+                "invalid_audio" if state == "failed" else None,
+                name,
+            ),
+        )
+
+    for name, score in (("zero", 0), ("high", 0.5), ("low", 0.25), ("absent", None)):
+        save(name, "done", score)
+    save("copy", "done", 0)
+    pg.execute(
+        """UPDATE transcript SET settings=jsonb_build_object('copy_of',%s::text,'source_digest','zero')
+        WHERE event_key=%s""",
+        (refs["zero"][0], refs["copy"][0]),
+    )
+    save("old", "done", 0, version="earlier")
+    save("stale", "done", 0, text="Outdated invented reading")
+    save("barred", "done", 0, text="Withheld invented reading")
+    save("file", "done", 0, text="Play ex-lamp-file.mp3")
+    save("quiet", "no speech")
+    save("failed", "failed")
+    catch_up(world)
+    pg.execute("UPDATE call SET mp3='replaced.mp3' WHERE mp3 LIKE '%ex-lamp-stale.mp3'")
+    pg.execute("UPDATE transcript SET settings='{\"audio\":\"old-audio\"}' WHERE digest='stale'")
+    pg.execute("UPDATE call SET restricted=true WHERE mp3 LIKE '%ex-lamp-barred.mp3'")
+
+    review = {"model": GENERAL, "version": "invented", "score_below": 0.5}
+    query = {"speech": json.dumps(review)}
+    newest = page(**query, view="rows", limit=1)
+    assert refs_of(newest["items"]) == [refs["low"]]
+    assert newest["after"] and newest["total"] == 2
+    last = page(**query, view="rows", after=newest["after"], limit=1)
+    assert refs_of(last["items"]) == [refs["zero"]]
+    assert last["items"][0]["speech"]["score"] == 0
+    assert not last["after"] and newest["marker"] == last["marker"]
+    cards = page(**query)
+    assert refs_of(cards["items"]) == [refs["low"], refs["zero"]]
+    members = [member for card in cards["items"] for member in card["members"]]
+    assert refs_of(members) == [refs["low"], refs["zero"]]
+    assert all(member["sound"] for member in members)
+    assert all(card["first_words"] is None and card["found"] is None for card in cards["items"])
+    assert page(**(query | {"filter": json.dumps({"recordings": [refs["copy"][1]]})}))["total"] == 0
+
+    for state, names in (
+        ("waiting", {"new", "stale"}), ("no_speech", {"quiet"}), ("failed", {"failed"}),
+        ("not_allowed", {"barred"}), ("done", {"zero", "high", "low", "absent", "old", "file"}),
+    ):  # fmt: skip
+        reply = page(**ask(state))
+        assert set(refs_of(reply["items"])) == {refs[name] for name in names}
+        assert reply["total"] == len(names)
+        assert all(
+            row["speech"]["state"] == state and row["text"] is None for row in reply["items"]
+        )
+        assert all("failure" not in row["speech"] for row in reply["items"])
+        if state == "not_allowed":
+            [barred] = reply["items"]
+            assert not barred["sound"] and "score" not in barred["speech"]
+    assert refs_of(page(**ask("waiting", model=AIR))["items"]) == [refs["air"]]
+    coverage = client.get("/api/v1/coverage").json()["speech_queue"]
+    [general] = [model for model in coverage["models"] if model["model"] == GENERAL]
+    for state in ("waiting", "failed", "not_allowed", "done", "no_speech"):
+        assert general[state] == page(**ask(state))["total"]
+
+    count = client.get(path + "/count", params=query | {"marker": cards["marker"]})
+    assert count.json() == {"count": 2, "state": "exact", "after": None}
+    frozen = client.post(path + "/freeze", json={"speech": review, "marker": cards["marker"]})
+    assert frozen.status_code == 200, frozen.text
+    selection = frozen.json()
+    assert selection["items"] == 2
+    assert set(
+        pg.execute(
+            """SELECT key,replace(recording::text,'-','') FROM viewer.selection_item WHERE selection=%s""",
+            (selection["selection"],),
+        )
+    ) == {refs["zero"], refs["low"]}
+    pg.execute("UPDATE transcript SET score=1 WHERE digest='low'")
+    assert (
+        client.get(path, params=query | {"view": "rows", "after": newest["after"]}).status_code
+        == 410
+    )
+    assert (
+        client.post(
+            path + "/freeze", json={"speech": review, "marker": cards["marker"]}
+        ).status_code
+        == 410
+    )
+
+    # The probe must refuse the whole request, not return a plausible but partial zero.
+    monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
+    for url, params in ((path, query), (path + "/count", query)):
+        response = client.get(url, params=params)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "speech_too_large"
+    response = client.post(path + "/freeze", json={"speech": review})
+    assert response.status_code == 409 and response.json()["error"]["code"] == "speech_too_large"
+    assert client.get(path).status_code == 200  # ordinary Calls remains available
+
+
+def test_speech_selector_http(tmp_path: Path) -> None:
+    path = "/api/v1/calls/conversations"
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json()
+        freeze = document["paths"][path + "/freeze"]["post"]["requestBody"]
+        schema = freeze["content"]["application/json"]["schema"]
+        check = Draft202012Validator(document).evolve(schema=schema)
+        check.validate({"speech": {"model": GENERAL, "version": "invented", "score_below": 0}})
+        check.validate({"filter": {"kinds": ["call"]}})  # older client request
+        for selector in (
+            {"state": "waiting"},
+            {"model": GENERAL, "state": "no speech"},
+            {"model": GENERAL, "score_below": 0.25},
+            {"model": GENERAL, "version": "invented", "score_below": True},
+            {"model": GENERAL, "version": "invented", "score_below": float("nan")},
+            {"model": GENERAL, "version": "invented", "state": "failed", "score_below": 0},
+        ):
+            reply = client.get(path, params={"speech": json.dumps(selector)})
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+        for incompatible in ({"q": "said:lantern"}, {"during": "lantern"}, {"sort": "longest"}):
+            reply = client.get(
+                path, params={"speech": json.dumps({"model": GENERAL})} | incompatible
+            )
+            assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+
+
+def test_speech_worklist_strict_schema(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json(object_hook=_exact)
+    path = "/api/v1/calls/conversations"
+    schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    check = Draft202012Validator(document).evolve(schema=schema)
+    at = "2025-01-01T12:00:00Z"
+    page = {
+        "loading": False,
+        "refreshed": at,
+        "after": None,
+        "marker": "invented",
+        "complete": True,
+        "searched_back_to": None,
+        "empty": None,
+        "captured": True,
+        "last_recorded": None,
+        "notes": [],
+        "indexing": False,
+        "read": [],
+        "filter": {},
+        "titles": {},
+        "sort": "newest",
+    }
+    place = {"key": "a" * 64, "recording": "b" * 32, "sound": True}
+    common = {
+        **place,
+        "seconds": 4,
+        "type": "dmr",
+        "title": "DMR",
+        "freq_hz": data.TRUNKED,
+        "encrypted": False,
+        "matched": [],
+        "tags": [],
+    }
+    reading = {"model": GENERAL, "state": "done", "version": "invented", "score": 0}
+    row = {
+        **common,
+        "t": at,
+        "kind": "call",
+        "snr_db": None,
+        "checked": "none",
+        "frame_type": None,
+        "receiver": None,
+        "text": None,
+        "identities": [],
+    }
+    card = {
+        **common,
+        "start": at,
+        "calls": 1,
+        "matching": 1,
+        "transcribed": 1,
+        "speakers": [],
+        "more_speakers": 0,
+        "to": None,
+        "some_encrypted": False,
+        "first_words": None,
+        "found": None,
+        "members": [place],
+    }
+    for view, item in (("rows", row), ("cards", card)):
+        work = page | {"view": view, "total": 1}
+        assert check.is_valid(work | {"items": [item | {"speech": reading}]}), (
+            f"strict Calls schema rejected typed speech {view}"
+        )
+        assert not check.is_valid(work | {"items": [item]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading, "extra": True}]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading | {"score": "0"}}]})
+    check.validate(page | {"items": [card]})  # ordinary card response is unchanged
+    assert not check.is_valid(page | {"items": [card | {"speech": reading}]})
