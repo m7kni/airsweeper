@@ -34,6 +34,8 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     assert viewer.audio
     for name in ("ex-night-early.mp3", "ex-night-late.mp3"):
         tone(viewer.audio / name, 30)
+    # Exercise the same copy fallback as a viewer served without a clipboard API.
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: undefined });")
     page.set_viewport_size({"width": 1280, "height": 900})
     press = activate(page, viewer, keys, most=350)
     visit(page, viewer, "#/search?kind=message&type=pocsag")
@@ -80,6 +82,12 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
 
     press(panel.locator("summary", has_text="More actions"))
     expect(panel.get_by_role("button", name="Measure and bookmark")).to_have_count(0)
+    press(panel.get_by_role("button", name="Copy permalink"))
+    copied = page.get_by_role("textbox", name="Permalink").input_value()
+    permalink = parse_qs(urlsplit(copied).fragment.partition("?")[2])
+    assert permalink["item"] == [first] and permalink["rec"]
+    assert "type" not in permalink, "A permalink must not depend on the current results"
+    shut(page)
     with page.expect_request(lambda req: "/api/v1/register?" in req.url) as lookup:
         press(panel.get_by_role("button", name="Register lookup"))
     params = parse_qs(urlsplit(lookup.value.url).query)
@@ -101,7 +109,7 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
 
     # Only the first call actually plays. Sorting must not interrupt it or mark the others played.
     early, late = (where(viewer, key[f"ex-night-{name}.mp3"]) for name in ("early", "late"))
-    play(page, late, early, start=1)
+    play(page, early, late)
     reaches(page, 0.3)
     press(player(page).get_by_role("button", name="Pause", exact=True))
     volume = player(page).get_by_role("slider", name="Volume")
@@ -109,17 +117,25 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     page.keyboard.press("Home")
     page.keyboard.press("ArrowRight")
     assert int(volume.input_value()) > 0
+    press(player(page).get_by_role("button", name="Audio controls"))
+    controls = page.get_by_role("dialog", name="Audio controls")
+    cutoff = controls.get_by_role("spinbutton", name="High-pass cutoff (Hz)")
+    viewer.tab_to(page, cutoff)
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.insert_text("600")
+    page.keyboard.press("Tab")
+    expect(cutoff).to_have_value("600")
+    shut(page)
     if keys:
         press(player(page).get_by_role("button", name="Queue: "))
     else:
         open_queue(page)
     before = times(page)
     press(page.get_by_role("button", name="Sort", exact=True))
-    assert times(page) == sorted(before)
-    assert times(page) != before
-    expect(queue(page).nth(times(page).index(before[1]))).to_have_attribute("aria-current", "true")
+    assert times(page) == before[::-1]
+    expect(queue(page).last).to_have_attribute("aria-current", "true")
     press(page.get_by_role("button", name="Clear played"))
-    assert times(page) == [before[0]]
+    assert times(page) == [before[1]]
     press(page.get_by_role("button", name="Save queue as collection"))
     page.keyboard.insert_text("Invented queue")
     press(page.get_by_role("button", name="Save", exact=True))
