@@ -278,6 +278,8 @@ _OVERLAP = obj(
     clock=nullable(S)
     | {"description": "The clock that a steady line fits. It may still have another source."},
 )
+_BURST = _MEASURED | {"uid": REC}
+_ENERGY = _SHAPE | {"noise": obj(above_window_db=N), "levels": nullable(I), "detail": _FAINT_DETAIL}
 _REVIEW = {"explained": B, "membership": S}
 _OMIT = arr(either(obj(key=_FULL, recording=REC), _MEMBER)) | {"maxItems": 10_000}
 _UNKNOWN = obj(
@@ -285,7 +287,7 @@ _UNKNOWN = obj(
     after=nullable(S),
     through=nullable(T),
     writable=B,
-    explained=arr(obj(protocol=nullable(S), title=S, count=I)),
+    explained=arr(obj(protocol=nullable(S), title=S, count=I, category=S)),
     hidden=nullable(I)
     | {
         "description": "Matching rows that this page of faint energy left out as likely noise. "
@@ -296,6 +298,7 @@ _UNKNOWN = obj(
         "membership": S,
         "waveforms": arr(obj(recording=REC, key=_FULL)),
         "waveform_error": S,
+        "receivers": arr(S) | {"description": "Receiver labels on this page, for suggestions."},
         "spectra": arr(REC)
         | {
             "description": "Recordings on this page with stored spectra, when clips are configured."
@@ -327,16 +330,7 @@ _UNKNOWN = obj(
                 repeating=B,
                 optional=_SHAPE | {"overlap": _OVERLAP},
             ),
-            obj(
-                **_MEASURED,
-                uid=REC,
-                optional=_SHAPE
-                | {
-                    "noise": obj(above_window_db=N),
-                    "levels": nullable(I),
-                    "detail": _FAINT_DETAIL,
-                },
-            ),
+            obj(**_BURST, optional=_ENERGY),
             obj(key=_FULL, recording=REC, t=T, group=UUID, joined=B),
         )
     ),
@@ -706,6 +700,24 @@ OPERATIONS = {
             "explained": enum("1")
             | {"description": "Include readings that a known signal or a clock explains."},
             "noise": enum("1") | {"description": "Include likely noise in faint energy, marked."},
+            "category": S
+            | {
+                "description": "Only this explained category from the response. Groups and clear list only."
+            },
+            "from": T | {"description": "First included time. Groups and clear or faint lists."},
+            "to": T | {"description": "First excluded time. Groups and clear or faint lists."},
+            "receiver": S
+            | {"description": "Exact receiver label. Groups and clear or faint lists."},
+            "repeating": enum("1")
+            | {
+                "description": "Repeating groups or clear readings with a measured repeat interval."
+            },
+            "sort": enum("members", "peak", "newest", "frequency", "bandwidth")
+            | {
+                "description": "Sort all matching groups; frequency and bandwidth use the lowest matching measurement. "
+                "For clear and faint lists, peak, frequency and bandwidth only reorder each chronological page. "
+                "The defaults are ranked groups and newest readings."
+            },
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},
             "levels": S | {"description": "Faint only. Number or inclusive range such as 2..4."},
@@ -724,8 +736,20 @@ OPERATIONS = {
             },
         },
         description="Groups rank all matching members. Clear and faint apply measurement filters "
-        "before paging. Faint checks up to 1,000 matching rows for likely noise to show up to 50. "
+        "before paging. Receiver and category filters, the repeating filter on clear readings, and "
+        "likely noise checks can yield a short or empty page: follow after until null. "
         "The moves view ignores measurements.",
+    ),
+    "GET /unknown/faint/{uid}": op(
+        obj(
+            **_BURST,
+            receiver=nullable(S),
+            range=obj(optional={"first": I, "samples": I, "low": I, "high": I}),
+            optional=_ENERGY,
+        ),
+        query={"recording": required(REC), "at": required(T)},
+        description="Measurements for one faint burst, without an editable item key. "
+        "The Workbench sample range is empty when not known.",
     ),
     "GET /unknown/survey": op(
         obj(
