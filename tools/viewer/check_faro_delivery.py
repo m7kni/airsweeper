@@ -15,7 +15,46 @@ from playwright.sync_api import Page, expect
 from airsweeper import __version__
 from tests.viewer.data import servers
 from tools.viewer.check_player import until
+from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
+
+QUERY_CHOICES = ("EX-A markedpreview", "EX-B markedchoice")
+
+
+def prepare_choices(viewer: Viewer) -> None:
+    prepare(viewer)
+    viewer.pg.execute("INSERT INTO viewer.tag(name) VALUES (%s), (%s)", QUERY_CHOICES)
+
+
+def choose_query(tab: Page) -> None:
+    box = tab.get_by_role("combobox", name="Search everything")
+    for prefix, label in zip(("EX-A", "EX-B"), QUERY_CHOICES, strict=True):
+        box.fill(f"tag:{prefix}")
+        expect(tab.get_by_role("option", name=f'tag:"{label}"', exact=True)).to_be_visible()
+    box.press("ArrowDown")
+    box.press("Enter")
+    tab.keyboard.insert_text(" additional words")
+    expect(box).to_have_value(f'tag:"{QUERY_CHOICES[1]}" additional words')
+    # A normal shell update after the choice lets the check wait for the preceding replay events.
+    tab.evaluate("document.querySelector('#top').append(document.createElement('kbd'))")
+
+
+def replay_events(batches: list[dict[str, Any]]) -> list[str]:
+    return [
+        e["attributes"]["event"]
+        for b in batches
+        for e in b.get("events", [])
+        if e["name"] == "faro.session_recording.event"
+    ]
+
+
+def shell_updated(batches: list[dict[str, Any]]) -> bool:
+    return any(
+        add["node"].get("tagName") == "kbd"
+        for event in map(json.loads, replay_events(batches))
+        if event["type"] == 3 and event["data"]["source"] == 0
+        for add in event["data"]["adds"]
+    )
 
 
 @contextmanager
@@ -103,11 +142,16 @@ full_text = {str(full).lower()}
               return fetch('/missing/markedkey?q=markedquery').then(reply => reply.text());
             }""")
             tab.locator("#topq").fill("markedsearch")
+            if record:
+                choose_query(tab)
             tab.locator("#invented").fill("markedpassword")
             viewer.tab_to(tab, tab.get_by_role("link", name="Catalogue", exact=True))
             tab.keyboard.press("Enter")
             until(tab, "location.hash.startsWith('#/catalogue')")
-            tab.expose_function("delivered", lambda: complete(batches, trace, record))
+            tab.expose_function(
+                "delivered",
+                lambda: complete(batches, trace, record) and (not record or shell_updated(batches)),
+            )
             try:
                 until(tab, "delivered()", timeout=15)
             except AssertionError as error:
@@ -159,12 +203,10 @@ full_text = {str(full).lower()}
                 "path",
             ):
                 assert "marked" + marker not in wire
-            replay = [
-                e["attributes"]["event"]
-                for b in batches
-                for e in b.get("events", [])
-                if e["name"] == "faro.session_recording.event"
-            ]
+            assert all(label not in wire for label in QUERY_CHOICES), (
+                "query choices follow replay conventions"
+            )
+            replay = replay_events(batches)
             assert bool(replay) is record
             assert any(json.loads(event)["type"] == 2 for event in replay) is record
             other = json.loads(wire)
@@ -228,6 +270,7 @@ def unavailable(page: Page, viewer: Viewer) -> None:
 
 
 def check(page: Page, viewer: Viewer) -> None:
+    prepare_choices(viewer)
     page.goto(viewer.url)
     exercise(page, viewer, full=False)
     exercise(page, viewer, full=False, record=False)
@@ -235,6 +278,7 @@ def check(page: Page, viewer: Viewer) -> None:
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
+    prepare_choices(viewer)
     page.goto(viewer.url)
     exercise(page, viewer, full=True)
     exercise(page, viewer, full=False, trace=False)
