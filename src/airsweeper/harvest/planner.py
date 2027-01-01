@@ -74,7 +74,7 @@ def _observations(reader, saved, *, step=lambda _: None):
     ]
 
 
-def _channels(meta, findings, mapping, selected, extra, note, rules=()):
+def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detectors_only=False):
     known = load()
     choices = {}
     for number, (kind, hz, width, inside) in enumerate(findings, 1):
@@ -98,19 +98,36 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=()):
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")
                 continue
-            # The ordinary harvest accepts one width per centre and reader.
-            key = hz, name
-            chosen_width = width
-            if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}:
-                chosen_width = min(width, 25000)
-            if name in {"gen2-query", "packet-dme"} and meta.rate_hz < 2_000_000:
-                note(f"{label} {name} needs at least 2 MS/s")
+            minimum = plan_rules.native_minimum(name)
+            if meta.rate_hz < minimum:
+                note(f"{label} {name} needs at least {minimum / 1e6:g} MS/s")
                 continue
-            if key in choices:
-                note(f"{label} duplicate {name}, keeping the wider channel")
-                chosen_width = max(chosen_width, choices[key][0])
-            choices[key] = chosen_width, None
+            chosen_width = (
+                min(width, 25000)
+                if name in {"packet-pocsag", "packet-flex", "packet-dmr", "packet-dcs"}
+                else width
+            )
+            tunings = [
+                tune
+                for tune in plan_rules.finding_tunings(kind, name, hz, chosen_width)
+                if tune.covered(meta)
+            ]
+            if not tunings:
+                if name != "dvbt-tps":
+                    note(f"{label} {name} needs a wider usable passband")
+                    continue
+                # TPS can still read a checked fragment from a wide enough input.
+                tunings = [Tuning(hz, width)]
+            for tune in tunings:
+                # The ordinary harvest accepts one width per centre and reader.
+                key = tune.centre, name
+                previous = choices.get(key)
+                if previous is not None:
+                    note(f"{label} duplicate {name}, keeping the wider channel")
+                choices[key] = max(tune.width, previous[0] if previous else 0), None
 
+    if not detectors_only:
+        plan_rules.add_native(meta, selected, choices, note)
     plan_rules.add(rules, meta, choices, note)
     for request in extra:
         tune = request.tuning
@@ -185,6 +202,7 @@ def discover(row, *, step=lambda _: None):
         policy["readers"],
         parse(policy["channels"]),
         lambda reason: None,
+        detectors_only=policy["detectors_only"],
     )
     return _entry(path, meta, channels) if channels else {}
 
@@ -218,7 +236,16 @@ def _plan(source, selected, extra, detectors_only, policy=None, *, rules=None):
                 continue
             with Reader(path.parent, meta) as reader:
                 findings = _observations(reader, saved)
-            channels = _channels(meta, findings, mapping, selected, extra, note, rules or ())
+            channels = _channels(
+                meta,
+                findings,
+                mapping,
+                selected,
+                extra,
+                note,
+                rules or (),
+                detectors_only=detectors_only,
+            )
             if not channels:
                 note("no eligible channels")
                 continue
@@ -247,7 +274,10 @@ def main(argv) -> int:
     )
     parser.add_argument("--rules", type=Path, help="TOML channel rules to apply to the scan")
     parser.add_argument(
-        "--reader", action="append", default=[], help="keep this reader or detector (repeatable)"
+        "--reader",
+        action="append",
+        default=[],
+        help="keep this reader or detector, trying covered native allocations (repeatable)",
     )
     parser.add_argument(
         "--detectors-only",
