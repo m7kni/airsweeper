@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import time
 from dataclasses import replace
 from datetime import timedelta
@@ -29,16 +30,20 @@ _SAME = timedelta(seconds=0.1)  # a radio does not send its next report this soo
 _SECONDS = 2 * search.SECONDS  # to start another read of the same page
 _HANDSET = frozenset(("dmr-gps", "dmr-udt", "dmr-lip", "dmr-lrrp", "dmr-hytera", "dmr-locn"))
 
-# Only project numeric uncertainty, never decoder objects, text or raw bytes.
-# The loader attaches a party only when exactly
-# one source, sender or device was recorded for the checked fix. A destination is not evidence.
+# Only project named motion and uncertainty fields, never decoder objects, text or raw bytes.
+# A trail uses the loader's unambiguous source, sender or device, never a destination.
 _POINTS = """SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
     ST_Y(o.geog::geometry) AS latitude,ST_X(o.geog::geometry) AS longitude,
     o.altitude_m,o.speed_kmh,o.course_deg,o.format,p.scheme,p.value,e.freq_hz,e.snr_db,r.radio AS receiver,
+    protocol.name AS type,
     coalesce(e.fields#>'{decoded,accuracy_m}',e.fields->'accuracy_m') AS accuracy_m,
-    coalesce(e.fields#>'{decoded,ambiguity}',e.fields->'ambiguity') AS ambiguity
+    coalesce(e.fields#>'{decoded,ambiguity}',e.fields->'ambiguity') AS ambiguity,
+    CASE WHEN o.format='dmr-lrrp' THEN
+        coalesce(e.fields#>'{decoded,vertical_speed_ms}',e.fields->'vertical_speed_ms') END AS vertical_speed_ms,
+    CASE WHEN o.format='dmr-lrrp' THEN
+        coalesce(e.fields#>'{decoded,altitude_accuracy_m}',e.fields->'altitude_accuracy_m') END AS altitude_accuracy_m
     FROM radio.position o JOIN event e ON e.id=o.event_id JOIN recording r ON r.id=e.recording_id
-    LEFT JOIN party p ON p.id=o.party_id"""
+    LEFT JOIN party p ON p.id=o.party_id LEFT JOIN protocol ON protocol.id=e.protocol_id"""
 _ORDER = " ORDER BY e.t DESC,e.uid DESC,r.uid DESC"
 
 
@@ -78,9 +83,9 @@ async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dic
         who = _public(row) if row["scheme"] and row["value"] else None
         if who:
             who = stations.setdefault(who["id"], who)
-        for name in ("scheme", "value", "freq_hz"):
+        for name in ("scheme", "value"):
             row.pop(name, None)
-        form, kind = row.pop("format"), row.pop("kind")
+        form, kind = row["format"], row.pop("kind")
         row["report"] = (
             "Handset location" if form in _HANDSET else
             "Text with position" if kind == "message" else "Position report"
@@ -94,6 +99,11 @@ async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dic
         if form in ("aprs", "dstar-dprs"):
             digits = ambiguity if type(ambiguity) is int and 0 <= ambiguity <= 4 else 0
             row["cell_minutes"] = (0.01, 0.1, 1, 10, 60)[digits]
+        for name in ("vertical_speed_ms", "altitude_accuracy_m"):
+            value = row[name]
+            floor = 0 if name == "altitude_accuracy_m" else -sys.float_info.max
+            if type(value) not in (int, float) or not floor <= value <= sys.float_info.max:
+                row.pop(name)
         for name in ("altitude_m", "speed_kmh", "course_deg", "snr_db"):
             if row[name] is not None and not math.isfinite(row[name]):
                 row[name] = None
@@ -117,7 +127,7 @@ async def _trails(conn: AsyncConnection, rows: list[dict[str, Any]]) -> list[dic
 
 async def positions(request: Request) -> JSONResponse:
     """List checked position reports for the search filter. Give 'after' back for earlier reports."""
-    given, _ = _filter(request.query_params)
+    given, read = _filter(request.query_params)
     given = replace(given, has=(*given.has, "position"))
     limit, after = _limit(request), request.query_params.get("after")
     points: list[dict[str, Any]] = []
@@ -134,7 +144,9 @@ async def positions(request: Request) -> JSONResponse:
         points = await _trails(conn, points)
     if points:
         reply["empty"] = None
-    return JSONResponse({"points": points, "gap_seconds": int(_GAP.total_seconds()), **reply})
+    return JSONResponse(
+        {"points": points, "gap_seconds": int(_GAP.total_seconds()), "read": read, **reply}
+    )
 
 
 async def download(request: Request) -> Response:

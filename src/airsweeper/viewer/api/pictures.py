@@ -22,7 +22,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.picture_rules import MOST_EDGE, MOST_PIXELS, PNG, PPM, SATELLITE_VARIANTS
+from airsweeper.picture_rules import (
+    AMATEUR_CHECKED,
+    AMATEUR_MEASURED,
+    DATV_CHECK,
+    MOST_EDGE,
+    MOST_PIXELS,
+    PNG,
+    PPM,
+    SATELLITE_VARIANTS,
+)
 from airsweeper.viewer import content, files, ids, refresh
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
@@ -47,16 +56,22 @@ _FIELDS = """a.key,a.recording,a.t,a.frequency,a.source,a.version,a.channel,a.wi
 _FROM = """FROM viewer_derived.picture a
     CROSS JOIN LATERAL (SELECT * FROM radio.event WHERE id=a.event AND event_key=a.key OFFSET 0) e
     JOIN radio.recording r ON r.id=e.recording_id AND r.uid=a.recording
+    JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
     LEFT JOIN radio.call c ON c.event_id=e.id"""
+_MEASURED = ",".join(f"'{mode}'" for mode in AMATEUR_MEASURED)
+_CHECKED = ",".join(f"'{mode}'" for mode in AMATEUR_CHECKED)
 # A load can withdraw a picture before the worker sees it. Never serve an old reference then.
 _ADMITTED = f"""NOT {content.ENCRYPTED} AND (
       (e.checked='passed' AND e.kind='frame' AND a.filename LIKE '%%.png'
        AND e.fields->'decoded'->>'image'=a.filename)
-      OR (e.kind='signal' AND a.source IN ('SSTV','WEFAX') AND a.filename LIKE '%%.ppm'
-       AND e.fields->'decoded'->>'type'=lower(a.source)
-       AND e.fields->'decoded'->>'certainty'='measured'
+      OR (d.name='listen_amateur' AND p.name=lower(a.source) AND a.filename LIKE '%%.ppm'
+       AND e.fields->'decoded'->>'type'=p.name
        AND e.fields->'decoded'->>'file'=a.filename
-       AND e.fields->'decoded'->>'sha256'=left(a.filename,64)))"""
+       AND e.fields->'decoded'->>'sha256'=left(a.filename,64)
+       AND ((e.kind='signal' AND p.name IN ({_MEASURED})
+             AND e.fields->'decoded'->>'certainty'='measured')
+          OR (e.kind='frame' AND e.checked='passed' AND p.name IN ({_CHECKED})
+             AND e.fields->>'check'='{DATV_CHECK}'))))"""
 _CURRENT = f"{_FROM} WHERE {_ADMITTED}"
 
 
@@ -168,8 +183,7 @@ async def for_reports(
     rows = await _rows(
         conn,
         f"""SELECT a.key,a.recording,a.t,a.frequency,a.width,a.height,p.name AS type
-            {_FROM} JOIN radio.protocol p ON p.id=e.protocol_id
-            WHERE {_ADMITTED} AND e.kind='frame' AND p.name=ANY(%(satellite_types)s)
+            {_FROM} WHERE {_ADMITTED} AND e.kind='frame' AND p.name=ANY(%(satellite_types)s)
             AND e.t=a.t AND e.freq_hz=a.frequency {" ".join(edges)} AND ({fits.where})
             ORDER BY a.t DESC,a.key DESC,a.recording DESC LIMIT 8""",
         values,

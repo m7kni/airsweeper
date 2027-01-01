@@ -1,4 +1,4 @@
-"""SI-RNTI only, FDD SIB1 in subframe five. TS 36.211 §§6.4, 6.7-6.9."""
+"""SI-RNTI only, SIB1 in subframe five. TS 36.211 §§6.4, 6.7-6.9."""
 
 from math import ceil
 
@@ -78,7 +78,7 @@ def crc(bits, poly):
     return value
 
 
-def control(grid, h, pci, phich):
+def control(grid, h, pci, phich, mi=1):
     width = grid.shape[1]
     blocks = width // 12
     first = np.arange(width).reshape(-1, 6)[:, np.arange(6) % 3 != pci % 3]
@@ -89,7 +89,7 @@ def control(grid, h, pci, phich):
     if max(scores) <= 0.45 * abs(llr).sum():
         return None
     count = int(scores.argmax()) + 1 + int(blocks <= 10)
-    groups = ceil((1 / 6, 1 / 2, 1, 2)[phich % 4] * blocks / 8)
+    groups = mi * ceil((1 / 6, 1 / 2, 1, 2)[phich % 4] * blocks / 8)
     regs = []
     n0 = len(first) - 4
     for t in range(count):
@@ -116,10 +116,12 @@ def control(grid, h, pci, phich):
     return count, data.ravel() * signs(5 * 512 + pci, data.size)
 
 
-def grant(llr, blocks):
+def grant(llr, blocks, tdd=False):
     """TS 36.213 §9.1.1 common search space, TS 36.212 §5.3.3.1.3 format 1A."""
-    length = (21, 22, 25, 27, 27, 28)[BLOCKS.index(blocks)]
     riv_bits = (blocks * (blocks + 1) // 2 - 1).bit_length()
+    length = riv_bits + 15 + 3 * tdd
+    length += length in (12, 14, 16, 20, 24, 26, 32, 40, 44, 56)
+    rv_at = 9 + tdd
     for size in (4 * 72, 8 * 72):
         for start in range(0, min(16 * 72, len(llr)) - size + 1, size):
             word = convolution(llr[start : start + size], length + 16)
@@ -132,7 +134,12 @@ def grant(llr, blocks):
             bits = word[2 + riv_bits :]
             mcs = int(bits[:5], 2)
             if first + run + 1 <= blocks and mcs < 27:
-                yield first, run + 1, TBS[int(bits[12])][mcs], int(bits[9:11], 2)
+                yield (
+                    first,
+                    run + 1,
+                    TBS[int(bits[rv_at + 3])][mcs],
+                    int(bits[rv_at : rv_at + 2], 2),
+                )
 
 
 # TS 36.212 table 5.1.3-3 for the two DCI 1A columns above.
@@ -288,12 +295,12 @@ def fields(bits):
     return {"plmn": networks[0], "plmns": networks, "tac": tac, "cell_id": cell, "band": band}
 
 
-def pdsch(grid, h, pci, count, first, run):
+def pdsch(grid, h, pci, count, first, run, tdd=False):
     width = grid.shape[1]
     k = np.arange(width)
     used = np.tile((k >= 12 * first) & (k < 12 * (first + run)), (14, 1))
     used[:count] = False
-    used[5:7, width // 2 - 36 : width // 2 + 36] = False
+    used[13 if tdd else slice(5, 7), width // 2 - 36 : width // 2 + 36] = False
     for t in (4, 7, 11):
         used[t, (k - pci - (0 if t == 7 else 3)) % (6 if len(h) == 1 else 3) == 0] = False
     if len(h) == 4:
@@ -312,13 +319,16 @@ def sib1(iq, rate, sync, mib):
         if (sfn + frame) % 2:
             continue
         h = channels(grid, sync.pci, ports, 5)
-        ctrl = control(grid, h, sync.pci, phich)
-        if ctrl is None:
-            continue
-        count, llr = ctrl
-        for first, run, size, rv in grant(llr, blocks):
-            data = pdsch(grid, h, sync.pci, count, first, run)
-            bits = transport(dematch(data, size + 24, rv))
-            if bits and (result := fields(bits)):
-                return result
+        # The TDD UL/DL configuration is only known after SIB1. Table 6.9-1
+        # allows three PHICH multipliers in subframe five; require both CRCs.
+        for mi in (0, 1, 2) if sync.tdd else (1,):
+            ctrl = control(grid, h, sync.pci, phich, mi)
+            if ctrl is None:
+                continue
+            count, llr = ctrl
+            for first, run, size, rv in grant(llr, blocks, sync.tdd):
+                data = pdsch(grid, h, sync.pci, count, first, run, sync.tdd)
+                bits = transport(dematch(data, size + 24, rv))
+                if bits and (result := fields(bits)):
+                    return result
     return {"sib1": "no checked SIB1"}

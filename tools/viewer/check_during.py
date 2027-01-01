@@ -8,6 +8,8 @@ from tools.viewer.check_search import prepare, settled, visit
 from tools.viewer.run import Viewer
 
 HZ = 453_000_000
+PAGING_CHANNEL = 3
+PAGING_HZ = HZ + PAGING_CHANNEL * 12_500
 MATCH_MARKUP = "<i>tailmarker filterprobe</i>"
 MATCH = f"{'prefix ' * 80}{MATCH_MARKUP}{' suffix' * 80}"
 
@@ -25,7 +27,70 @@ def scene() -> tuple[data.Recording, data.Recording]:
     made.heard("dmr", 12, decoded={"text": "unrelated slot", "slot": 2})
     made.heard("dmr", 13, passed=False, decoded={"text": "unrelated check"})
     other.heard("dmr", 11, decoded={"text": "unrelated recording"})
+    # Three pages, with short standalone links on a separate channel.
+    for n in range(103):
+        start = 120 + n * 30
+        made.add("calls", "dmr", start, PAGING_CHANNEL, seconds=4, slot=1, status="audio")
+        made.heard("dmr", start + 1, channel=PAGING_CHANNEL, decoded={"text": f"paging {n:03}"})
     return made, other
+
+
+def paging(page: Page, viewer: Viewer, *, keys: bool) -> None:
+    for width, height in ((1280, 800), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
+        visit(page, viewer, f"#/calls?freq={PAGING_HZ}")
+        settled(page)
+        toggle = page.get_by_text("Search transcripts and checked messages", exact=True)
+        if keys:
+            viewer.tab_to(page, toggle)
+            page.keyboard.press("Enter")
+        else:
+            toggle.click()
+        search = page.locator("details").filter(has=toggle)
+        box = search.get_by_role("searchbox", name="Words during calls")
+        if keys:
+            viewer.tab_to(page, box)
+        box.fill("paging")
+        page.keyboard.press("Enter")
+        results = search.locator('[aria-live="polite"]')
+        links = results.get_by_role("link")
+        forward = results.get_by_role("button", name="Next matches")
+        back = results.get_by_role("button", name="Previous matches")
+        expect(links.first).to_contain_text("paging 102")
+        expect(links).to_have_count(50)
+        smallest = links.evaluate_all("""links => {
+            const boxes = links.map(link => link.getBoundingClientRect());
+            return [Math.min(...boxes.map(b => b.width)), Math.min(...boxes.map(b => b.height))];
+        }""")
+        viewer.tab_to(page, forward)
+        # Hold the real read so the test observes focus while the pager is absent.
+        with viewer.pg.transaction():
+            viewer.pg.execute("SET LOCAL lock_timeout='3s'")
+            viewer.pg.execute("LOCK TABLE radio.event IN ACCESS EXCLUSIVE MODE")
+            page.keyboard.press("Enter")
+            expect(results).to_have_text("Searching…")
+            pending_focus = results.evaluate("node => node.contains(document.activeElement)")
+        expect(links.first).to_contain_text("paging 052")
+        assert pending_focus and min(smallest) >= 24, (
+            f"Calls match paging must retain focus and 24 px targets at {width}px: "
+            f"focus retained while loading={pending_focus}, smallest target={smallest}"
+        )
+        expect(forward).to_be_focused()
+        for first, focused in (("002", back), ("052", back), ("102", forward)):
+            page.keyboard.press("Enter")
+            expect(links.first).to_contain_text(f"paging {first}")
+            expect(focused).to_be_focused()
+        # If the user leaves the results while loading, the reply must not pull them back.
+        find = search.get_by_role("button", name="Find conversations")
+        with viewer.pg.transaction():
+            viewer.pg.execute("SET LOCAL lock_timeout='3s'")
+            viewer.pg.execute("LOCK TABLE radio.event IN ACCESS EXCLUSIVE MODE")
+            page.keyboard.press("Enter")
+            expect(results).to_have_text("Searching…")
+            page.keyboard.press("Shift+Tab")
+            expect(find).to_be_focused()
+        expect(links.first).to_contain_text("paging 052")
+        expect(find).to_be_focused()
 
 
 def compare(page: Page, viewer: Viewer, *, keys: bool) -> None:
@@ -86,6 +151,7 @@ def compare(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(notes).to_contain_text(MATCH_MARKUP)
     expect(notes.locator("i")).to_have_count(0)
     expect(notes).not_to_contain_text("blocked")
+    paging(page, viewer, keys=keys)
 
 
 def check(page: Page, viewer: Viewer) -> None:

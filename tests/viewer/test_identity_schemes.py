@@ -3,9 +3,15 @@
 import ast
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from airsweeper import listen_metadata, listen_sgb, listen_uat
+from airsweeper.listen import calling
+from airsweeper.synth import calling as calling_wave
 from airsweeper.synth import uat
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +23,22 @@ def _uat_schemes() -> set[str]:
         iq = uat.aircraft(qualifier=qualifier, fix=False)
         ((_, _, fields),) = listen_uat.read(iq, uat.RATE, "uat")
         schemes.update(party["scheme"] for party in fields.get("parties", []))
+    return schemes
+
+
+def _calling_schemes() -> set[str]:
+    cut = SimpleNamespace(start=datetime(2000, 1, 1, tzinfo=UTC), rate=calling_wave.RATE, first=0)
+    schemes: set[str] = set()
+    for encode, unit, expected in (
+        (calling_wave.mdc, 21, {("mdc1200", "sender")}),
+        (calling_wave.fleet, 1020, {("fleetsync", "sender"), ("fleetsync", "receiver")}),
+    ):
+        iq = np.pad(calling_wave.burst(encode(unit)), 4800)
+        (row,) = calling.messages(iq, cut, 440_000_000)
+        assert row["passed"] is True
+        identities = {(p["scheme"], p["role"]) for p in row["decoded"]["parties"]}
+        assert identities == expected
+        schemes.update(scheme for scheme, _ in identities)
     return schemes
 
 
@@ -42,6 +64,44 @@ def _inferred_schemes() -> set[str]:
     return schemes
 
 
+def test_checked_clear_identity_labels() -> None:
+    from airsweeper.listen import m17, smartnet
+    from airsweeper.listen.sync import receive
+    from tests.test_listen_clear_signalling import _m17_address, _m17_iq, _smartnet_signalling_iq
+
+    # Use the identities emitted by checked grants and a checked system broadcast.
+    schemes = {
+        party["scheme"]
+        for _, fields in smartnet.frames(receive(_smartnet_signalling_iq()))
+        for party in fields["parties"]
+    }
+    assert schemes == {"smartnet-group", "smartnet-radio", "smartnet-system"}
+
+    # A repeater's extended call signs belong to the originator and reflector.
+    extra = _m17_address("ORIG1") + _m17_address("DEMORELAY") + bytes(2)
+    ((_, link),) = m17.frames(_m17_iq(0x45, extra))
+    roles = {party["role"] for party in link["parties"] if party["scheme"] == "callsign"}
+    assert {"originator", "reflector"} <= roles
+    script = """
+        import { roleName, schemeName } from './src/airsweeper/viewer/static/core/names.js';
+        const [schemes, roles] = JSON.parse(process.argv[1]);
+        console.log(JSON.stringify([schemes.map(schemeName), roles.map(role => roleName(role, 'callsign'))]));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, json.dumps([sorted(schemes), sorted(roles)])],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert not result.stderr, result.stderr
+    assert json.loads(result.stdout) == [
+        ["SmartNet talkgroup", "SmartNet radio", "SmartNet system"],
+        ["destination", "originating station", "reflector", "source"],
+    ]
+
+
 def _reader_schemes() -> set[str]:
     # Readers also build schemes from addresses, protocol names or field tables.
     # Cover these explicitly and require a case for each new dynamic writer.
@@ -49,6 +109,7 @@ def _reader_schemes() -> set[str]:
         "listen_uat.py": _uat_schemes(),
         "listen_metadata.py": _inferred_schemes(),
         "listen_sgb.py": set(listen_sgb.MODES),
+        "calling.py": _calling_schemes(),
         "listen_dmr.py": {"dmr-radio", "dmr-group"},
         "listen_mpt.py": {"mpt-radio", "mpt-group"},
         "listen_sensors.py": {"rtl433/Example"},

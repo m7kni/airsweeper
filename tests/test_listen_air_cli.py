@@ -104,6 +104,31 @@ def test_offline_measurements(install, program, payload, expected, args, size):
     assert fields == {"timing": "window", "time_window_s": len(data) / rate, **expected}
 
 
+@pytest.mark.parametrize(
+    ("program", "key", "rate_field", "value", "payload_field"),
+    [
+        ("dumpvdl2", "vdl2", "burst_len_octets", 99, "avlc"),
+        ("dumphfdl", "hfdl", "bit_rate", 1200, "lpdu"),
+    ],
+)
+def test_air_cli_public_signal_metadata(install, program, key, rate_field, value, payload_field):
+    payload = {"src": {"id": "invented"}, "text": "not for storage", "lat": 0, "lon": 0}
+    header = {rate_field: value, payload_field: payload}
+    rows = [
+        {key: {**header, "sig_level": -12.5, "noise_level": -26, "freq_skew": 0.5}},
+        {key: {**header, "sig_level": True, "noise_level": float("inf"), "freq_skew": "unknown"}},
+    ]
+    install(program, "\n".join(json.dumps(row) for row in rows))
+    first, damaged = events(program)
+    common = {
+        "timing": "window",
+        "time_window_s": len(samples()) / PROGRAMS[program][0],
+        rate_field: value,
+    }
+    assert first == (0, None, {**common, "sig_level": -12.5, "noise_level": -26, "freq_skew": 0.5})
+    assert damaged == (0, None, common)
+
+
 def test_readsb_checks_raw_frames_without_retaining_addresses(install):
     head = np.zeros(88, dtype=np.uint8)
     head[0] = head[4] = 1  # DF17, empty fields

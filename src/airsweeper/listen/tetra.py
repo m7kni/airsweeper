@@ -13,6 +13,9 @@ from airsweeper.detectors import tetra as radio
 from airsweeper.listen import Batch
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
+from airsweeper.listen_dmr_data import lip_motion
+
+VERSION = 9
 
 
 def _sync(bits: np.ndarray) -> dict:
@@ -347,11 +350,17 @@ def _location(data, size, info):
         value = int(fourfsk.number(bits[start : start + width]))
         return value - (int(bits[start]) << width)
 
+    error = int(fourfsk.number(bits[61:64]))
     info.update(
         longitude=signed(12, 25) * (360 / 2**25),
         latitude=signed(37, 24) * (180 / 2**24),
-        position_error=int(fourfsk.number(bits[61:64])),
+        position_error=error,
     )
+    if error != 7:
+        info.update(
+            position_format="tetra-lip",
+            **lip_motion(int(fourfsk.number(bits[64:71])), int(fourfsk.number(bits[71:75]))),
+        )
     return True
 
 
@@ -858,21 +867,31 @@ def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
 def read(iq: IQ, cut: Cut, hz: int) -> Batch:
     batch = Batch()
     for sample, fields in blocks(iq):
-        batch.messages.append(
-            {
-                "utc": (cut.start.astimezone(UTC) + timedelta(seconds=sample / RATE)).isoformat(),
-                "frequency_hz": hz,
-                "sample_offset": cut.first + round(sample * cut.rate / RATE),
-                "decoder": "tetra-bsch",
-                "decoder_version": "8",
-                "mode": "tetra",
-                "check": "BSCH RCPC and CRC16"
-                if fields["type"] == "sync"
-                else "BSCH CRC16 and AACH RM"
-                if fields["type"] == "access-assign"
-                else "BSCH and SCH CRC16",
-                "passed": True,
-                "decoded": fields,
-            }
-        )
+        row = {
+            "utc": (cut.start.astimezone(UTC) + timedelta(seconds=sample / RATE)).isoformat(),
+            "frequency_hz": hz,
+            "sample_offset": cut.first + round(sample * cut.rate / RATE),
+            "decoder": "tetra-bsch",
+            "decoder_version": str(VERSION),
+            "mode": "tetra",
+            "check": "BSCH RCPC and CRC16"
+            if fields["type"] == "sync"
+            else "BSCH CRC16 and AACH RM"
+            if fields["type"] == "access-assign"
+            else "BSCH and SCH CRC16",
+            "passed": True,
+            "decoded": fields,
+        }
+        if fields.get("position_format") == "tetra-lip":
+            # The position writer also saves the checked SDS parent message.
+            batch.positions.append(
+                dict(
+                    row,
+                    format="tetra-lip",
+                    latitude=fields["latitude"],
+                    longitude=fields["longitude"],
+                )
+            )
+        else:
+            batch.messages.append(row)
     return batch

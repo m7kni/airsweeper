@@ -1,9 +1,22 @@
-"""Private reports from checked UI frames. APRS Protocol Reference 1.01, chapters 8 to 15."""
+"""Private reports from checked UI frames. APRS 1.01 chapters 8 to 15 and APRS 1.2 DAO."""
 
+import math
 import re
 
 _PLAIN = re.compile(r"(\d{2})([0-5]\d\.\d\d)([NS]).(\d{3})([0-5]\d\.\d\d)([EW])(.)", re.ASCII)
-_COMPRESSED = re.compile(r"[/\\A-Za-j]([!-{]{4})([!-{]{4})([!-~])(?:[!-{]{2}|  )[!-{]")
+_COMPRESSED = re.compile(r"[/\\A-Za-j]([!-{]{4})([!-{]{4})([!-~])([!-{]{2}|  )([!-{])")
+_MOTION = re.compile(r"([0-9]{3})/([0-9]{3})", re.ASCII)
+_WEATHER_MEASUREMENTS = {
+    "wind_degrees": ("wind_direction", "deg", 1),
+    "wind_mph": ("wind_speed", "mph", 1),
+    "gust_mph": ("wind_gust", "mph", 1),
+    "temperature_f": ("temperature", "F", 1),
+    "rain_hour_hundredths_in": ("rain_hour", "in", 0.01),
+    "rain_day_hundredths_in": ("rain_day", "in", 0.01),
+    "rain_since_midnight_hundredths_in": ("rain_since_midnight", "in", 0.01),
+    "humidity_percent": ("humidity", "%", 1),
+    "pressure_tenths_hpa": ("pressure", "hPa", 0.1),
+}
 
 
 def _base91(chars):
@@ -26,7 +39,7 @@ def _weather(text):
         "b": "pressure_tenths_hpa",
     }
     result = {}
-    if match := re.match(r"([0-9]{3})/([0-9]{3})", text):
+    if match := _MOTION.match(text):
         result.update(wind_degrees=int(match[1]), wind_mph=int(match[2]))
         text = text[7:]
     while match := re.match(r"[csgprP][0-9.]{3}|t[-0-9.][0-9.]{2}|h[0-9.]{2}|b[0-9.]{5}", text):
@@ -35,6 +48,65 @@ def _weather(text):
             result[names[key]] = 100 if key == "h" and digits == "00" else int(digits)
         text = text[match.end() :]
     return result
+
+
+def _measurements(result):
+    weather = result if result["kind"] == "weather" else result.get("weather", {})
+    measurements = [
+        {"name": name, "unit": unit, "value": weather[key] * factor}
+        for key, (name, unit, factor) in _WEATHER_MEASUREMENTS.items()
+        if key in weather
+    ]
+    telemetry = result if result["kind"] == "telemetry" else result.get("telemetry", {})
+    measurements.extend(
+        {"name": f"telemetry_{i}", "unit": "count", "value": value}
+        for i, value in enumerate(telemetry.get("analogue", ()), 1)
+    )
+    if "phg" in result:
+        power, height, gain, direction = map(int, result["phg"])
+        measurements.extend(
+            (
+                {"name": "transmitter_power", "unit": "W", "value": power**2},
+                {"name": "antenna_height", "unit": "ft", "value": 10 * 2**height},
+                {"name": "antenna_gain", "unit": "dB", "value": gain},
+            )
+        )
+        if direction:
+            measurements.append(
+                {"name": "antenna_direction", "unit": "deg", "value": direction * 45 % 360}
+            )
+    if measurements:
+        result["measurements"] = measurements
+    if "speed_knots" in result:
+        result["speed_kmh"] = result["speed_knots"] * 1.852
+    if "course" in result:
+        result["course_deg"] = result["course"] % 360
+    return result
+
+
+def _extensions(result, extra, *, dao):
+    if match := re.search(r"/A=(-[0-9]{5}|[0-9]{6})(?![0-9])", extra):
+        result["altitude_m"] = int(match[1]) * 0.3048
+    if match := re.search(r"\|([!-{]{4,14})\|", extra):
+        code = match[1]
+        if len(code) % 2 == 0:
+            seq, *values = (_base91(code[i : i + 2]) for i in range(0, len(code), 2))
+            telemetry = {"sequence": seq, "analogue": values[:5]}
+            if len(values) == 6 and values[-1] <= 255:
+                telemetry["digital"] = f"{values[-1]:08b}"[::-1]
+            result["telemetry"] = telemetry
+    if dao and (match := re.search(r"!(W[0-9]{2}|w[!-{]{2})!", extra)):
+        code = match[1]
+        offsets = (
+            [int(digit) * 0.001 / 60 for digit in code[1:]]
+            if code[0] == "W"
+            else [(_base91(digit) / 91) * 0.01 / 60 for digit in code[1:]]
+        )
+        lat = result["latitude"] + math.copysign(offsets[0], result["latitude"])
+        lon = result["longitude"] + math.copysign(offsets[1], result["longitude"])
+        if abs(lat) <= 90 and abs(lon) <= 180:
+            result.update(latitude=lat, longitude=lon, dao=code)
+    return _measurements(result)
 
 
 def _mic_e(data, destination):
@@ -64,13 +136,17 @@ def _mic_e(data, destination):
     heading = (shared % 10 * 100 + course) % 400
     if digits[2] >= "6" or lat > 90 or lon > 180 or heading > 360:
         return None
-    return {
-        "kind": "mic-e",
-        "latitude": lat if address[3] >= "P" else -lat,
-        "longitude": -lon if address[5] >= "P" else lon,
-        "speed_knots": (tens * 10 + shared // 10) % 800,
-        "course": heading,
-    }
+    return _extensions(
+        {
+            "kind": "mic-e",
+            "latitude": lat if address[3] >= "P" else -lat,
+            "longitude": -lon if address[5] >= "P" else lon,
+            "speed_knots": (tens * 10 + shared // 10) % 800,
+            "course": heading,
+        },
+        data[9:].decode("ascii", "replace"),
+        dao=True,
+    )
 
 
 def report(data: bytes, destination: str) -> dict | None:
@@ -92,15 +168,17 @@ def report(data: bytes, destination: str) -> dict | None:
     if match := re.fullmatch(r"T#([0-9]{3}),((?:[0-9]{1,3},){5})([01]{8})(.*)", text):
         analogue = [int(v) for v in match[2][:-1].split(",")]
         if max(analogue) <= 255:
-            return {
-                "kind": "telemetry",
-                "sequence": int(match[1]),
-                "analogue": analogue,
-                "digital": match[3],
-            }
+            return _measurements(
+                {
+                    "kind": "telemetry",
+                    "sequence": int(match[1]),
+                    "analogue": analogue,
+                    "digital": match[3],
+                }
+            )
     if re.match(r"_[0-9]{8}", text):
         if weather := _weather(text[9:]):
-            return {"kind": "weather", **weather}
+            return _measurements({"kind": "weather", **weather})
         return None
     result: dict = {"kind": "position"}
     if match := re.match(r";(.{9})([*_])[0-9]{6}[zh/]", text):
@@ -124,6 +202,24 @@ def report(data: bytes, destination: str) -> dict | None:
         return None
     if abs(lat) > 90 or abs(lon) > 180:
         return None
-    if symbol == "_" and (weather := _weather(extra)):
-        result["weather"] = weather
-    return dict(result, latitude=lat, longitude=lon)
+    if plain:
+        if symbol != "_" and (motion := _MOTION.match(extra)) and int(motion[1]) <= 360:
+            result.update(course=int(motion[1]), speed_knots=int(motion[2]))
+        elif match := re.match(r"PHG([0-9]{3}[0-8])", extra):
+            result["phg"] = match[1]
+    elif compressed[4] != "  ":
+        code, value = map(_base91, compressed[4])
+        if _base91(compressed[5]) & 0x18 == 0x10:  # GGA: c/s is altitude, not motion.
+            result["altitude_m"] = 1.002 ** (91 * code + value) * 0.3048
+        elif code < 90:
+            knots = 1.08**value - 1
+            if symbol == "_":
+                result["weather"] = {"wind_degrees": 4 * code, "wind_mph": knots * 1.150779448}
+            else:
+                result.update(course=4 * code, speed_knots=knots)
+    if symbol == "_":
+        weather = {**result.get("weather", {}), **_weather(extra)}
+        if weather:
+            result["weather"] = weather
+    result.update(latitude=lat, longitude=lon)
+    return _extensions(result, extra, dao=bool(plain))
