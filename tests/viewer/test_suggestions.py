@@ -3,6 +3,8 @@
 import json
 from datetime import datetime, timedelta
 
+from psycopg.types.json import Jsonb
+
 from airsweeper import cli, listen_search, listen_store
 from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
 from tests.viewer import data
@@ -225,6 +227,88 @@ def test_recent_call_preview_withholds_protected_words(world: World) -> None:
     blocked = next(row for row in recent if row["key"] == blocked_key)
     assert blocked["text"] is None and blocked["withheld"]
     assert client.get(PATH + "/preview", params={"subject": GROUP}).json() == {"calls": []}
+
+
+def test_recent_call_preview_respects_transcript_verdicts(world: World) -> None:
+    # A stored document is not a verdict. Give every fixture a transcript, including the
+    # historical calls with no explicit clear verdict and the two newly restricted calls.
+    historical = "accepted_without_observations"
+    cases = {
+        "dmr": [
+            ("digital-missing", historical, {}, None, False, False),
+            ("digital-null", historical, {"encrypted": None}, None, False, False),
+            ("digital-clear", historical, {"encrypted": False}, None, False, True),
+            ("observed-encrypted", None, {}, True, False, False),
+            ("restricted", None, {}, False, True, False),
+        ],
+        "nfm": [
+            ("analogue-missing", historical, {}, None, False, True),
+            ("analogue-null", historical, {"encrypted": None}, None, False, True),
+            ("analogue-protected", historical, {"encrypted": True}, None, False, False),
+        ],
+    }
+    talk = data.Recording("preview-verdicts", "EX-Receiver", calls.SIX, calls.CHANNEL)
+    for mode, calls_on_channel in cases.items():
+        for index, (label, *_) in enumerate(calls_on_channel):
+            talk.add("calls", mode, 10 * index, file=f"{label}.mp3", seconds=5, status="audio")
+    path = world.folder / "preview-verdicts.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, data.AUDIO, talk.rows, talk.source)
+    listen_search.sync(
+        world.pg,
+        path,
+        owner=digest("verdict owner"),
+        part="events",
+        digest=digest("verdict events"),
+    )
+    keys = {}
+    for calls_on_channel in cases.values():
+        for label, reason, fields, observed, restricted, _ in calls_on_channel:
+            event, keys[label] = world.pg.execute(
+                """SELECT e.id,e.event_key FROM radio.event e JOIN radio.call c ON c.event_id=e.id
+                WHERE e.kind='call' AND NOT e.encrypted AND c.mp3 LIKE %s""",
+                (f"%{label}.mp3",),
+            ).fetchone()
+            world.pg.execute(
+                "UPDATE radio.event SET fields=%s WHERE id=%s AND kind='call'",
+                (Jsonb(fields), event),
+            )
+            world.pg.execute(
+                """UPDATE radio.call SET historical_reason=%s,observed_encrypted=%s,
+                observed_available=%s,restricted=%s WHERE event_id=%s""",
+                (reason, observed, True if reason is None else None, restricted, event),
+            )
+            world.pg.execute(
+                """INSERT INTO radio.document(event_id,part,t,freq_hz,protocol_id,text,text_hash)
+                SELECT id,'transcript',t,freq_hz,protocol_id,%s,gen_random_uuid()
+                FROM radio.event WHERE id=%s AND kind='call'""",
+                (f"Invented words for {label}", event),
+            )
+    assert (
+        import_file(
+            world,
+            [
+                {
+                    "channel": {"protocol": mode, "hz": calls.CHANNEL},
+                    "uses": 5,
+                    "candidates": [candidate()],
+                }
+                for mode in cases
+            ],
+        )
+        == cli.OK
+    )
+    client = world.browser()
+    for mode, calls_on_channel in cases.items():
+        response = client.get(
+            PATH + "/preview", params={"subject": f"channel:{mode}:{calls.CHANNEL}"}
+        )
+        assert response.status_code == 200, response.text
+        found = {row["key"]: row for row in response.json()["calls"]}
+        for label, *_, can_show in calls_on_channel:
+            row = found[keys[label]]
+            assert row["withheld"] is not can_show, f"Unexpected transcript eligibility for {label}"
+            assert row["text"] == (f"Invented words for {label}" if can_show else None)
 
 
 def test_private_versioned_input_is_atomic(world: World, capsys) -> None:
