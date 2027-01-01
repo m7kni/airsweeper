@@ -20,10 +20,10 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
         made.load(viewer.pg, Path(folder))
     prepare(viewer)
     rows = viewer.pg.execute(
-        """SELECT extract(second FROM e.t)::int,e.event_key,r.uid
+        """SELECT extract(epoch FROM e.t-r.start)::int,e.event_key,r.uid
         FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
         WHERE r.radio=%s AND e.t>=%s AND e.t<%s ORDER BY e.t""",
-        (made.RECEIVER, "2025-01-03", made.END),
+        (made.RECEIVER, "2025-01-03T00:00:00Z", made.END),
     ).fetchall()
     at = {
         second: {"key": key, "recording": uid.hex, "evidence": "Bench note", "verified": None}
