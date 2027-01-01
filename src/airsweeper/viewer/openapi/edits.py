@@ -253,6 +253,7 @@ SCHEMAS = {
         version=S,
         context_only=B,
         against=arr(S),
+        optional={"imported_at": T},
         **{"for": arr(S)},
     ),
     "NameSuggestion": obj(
@@ -387,13 +388,37 @@ OPERATIONS = {
     ),
     "GET /edits/names": op(obj(names=arr(obj(id=S, scheme=S, network=S, value=S, name=S)))),
     "GET /edits/suggestions": op(
-        obj(writable=B, suggestions=arr(ref("NameSuggestion"))),
-        query={"subject": S, "match": arr(S)},
+        obj(writable=B, suggestions=arr(ref("NameSuggestion")), optional={"more": B}),
+        query={
+            "subject": S,
+            "match": arr(S),
+            "source": S | {"maxLength": 200},
+            "support": enum("name", "context"),
+            "review": enum("yes"),
+        },
         description=(
             "Open targets in order of usage. Give subject for the evidence on one target "
             "or repeat match for identities and channel:protocol:hz tunings. Matches can "
-            "include a saved name. A possible name alone is never a fact."
+            "include a saved name. A possible name alone is never a fact. Review requests "
+            "can filter by a source substring and by name or background support. They "
+            "include the import time when known, and show at most 200 targets or candidates."
         ),
+    ),
+    "GET /edits/suggestions/overview": op(
+        obj(open_count=I, optional={"more": B}),
+        description="Count open candidates. More means there are over 10,000.",
+    ),
+    "GET /edits/suggestions/preview": op(
+        obj(calls=arr(obj(key=KEY, recording=REC, t=T, freq_hz=I, withheld=B, text=nullable(S)))),
+        query={"subject": S},
+        description="Give an open channel subject. Returns up to five recent calls at its tuning, "
+        "with a short transcript only for clear, unrestricted calls.",
+    ),
+    "POST /edits/suggestions/refuse": op(
+        obj(refused=I),
+        body=obj(ids=arr(UUID) | {"minItems": 1, "maxItems": 200, "uniqueItems": True}),
+        description="Refuse these open candidates without changing names. A stale ID aborts the batch.",
+        responses={"409": response(ref("Error"), description="Already decided or replaced.")},
     ),
     "POST /edits/suggestions/{id}": op(
         either(ref("Change"), obj(refused={"const": True})),
