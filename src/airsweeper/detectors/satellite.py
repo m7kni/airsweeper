@@ -317,16 +317,26 @@ class InmarsatC:
                     )
                     if found is None:
                         continue
-                    carrier, share, matches, power, width = found
+                    carrier, share, matches = found
                     if not low <= carrier <= high or any(abs(x - carrier) <= half for x in seen):
                         continue
                     seen.append(carrier)
-                    density = survey.noise_density(carrier - half, carrier + half)
-                    noise = max(1e-20, density * width)
+                    left, right = carrier - half, carrier + half
+                    # Use the reported band, not the wider cut used to find the carrier.
+                    # The input FFT is unscaled; Parseval gives mean power by dividing by N².
+                    bins_per_hz = spectrum.size / rate
+                    bins = np.arange(
+                        math.ceil((left - centre) * bins_per_hz),
+                        math.ceil((right - centre) * bins_per_hz),
+                    )
+                    band = spectrum[bins % spectrum.size]
+                    power = float(np.vdot(band, band).real) / spectrum.size**2
+                    density = survey.noise_density(left, right)
+                    noise = max(1e-20, density * (right - left))
                     target = Candidate(
                         -1,
-                        carrier - half,
-                        carrier + half,
+                        left,
+                        right,
                         carrier,
                         10 * math.log10(max(1e-3, power / noise - 1)),
                         10 * math.log10(max(1e-20, power)),
@@ -348,7 +358,7 @@ class InmarsatC:
         hz: int,
         edges: tuple[float, float],
         trials: int,
-    ) -> tuple[int, float, int, float, float] | None:
+    ) -> tuple[int, float, int] | None:
         # The interstitial steps preserve discovery away from the public 5 kHz grid.
         # A core step keeps its own narrower frequency search clear of those neighbours.
         reach = self._reach(hz)
@@ -382,8 +392,7 @@ class InmarsatC:
         matches = int(share * rows + 1e-9)
         if stats.binom.sf(matches - 1, rows, 0.5) * trials > self.SEARCH_FALSE_LIMIT:
             return None
-        power = float(np.mean(np.abs(base) ** 2)) * (points / spectrum.size) ** 2
-        return round(tuned + offset), share, matches, power, (high - low) / seconds
+        return round(tuned + offset), share, matches
 
     @staticmethod
     def _straighten(symbols: NDArray) -> NDArray[np.float64]:
