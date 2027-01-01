@@ -373,13 +373,12 @@ async function continueScan() {
   message = "Looking for more calls.";
   draw();
   try {
-    const calls = await more(signal);
+    const entries = await more(signal);
     if (signal.aborted) return;
-    if (!calls.length) {
+    if (!entries.length) {
       finish();
       return;
     }
-    const entries = calls.map((item) => ({ ...entry(item), prefer: true }));
     queue.push(...entries);
     open(entries[0], { scan: true });
   } catch (error) {
@@ -513,7 +512,7 @@ function playAll({ calls, start = 0, prefer = false, more: read }) {
   if (prefer) for (const one of made) one.prefer = true;
   const lost = !ended && queue.some((one) => !made.some((each) => nameOf(itemOf(each)) === nameOf(itemOf(one))));
   swap(made, lost && "This took the place of your queue.");
-  more = read;
+  more = read && (async (signal) => (await read(signal)).map((item) => ({ ...entry(item), prefer })));
   open(made[start] || made[0], { scan: true });
 }
 

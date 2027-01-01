@@ -8,13 +8,14 @@ import { conversations } from "../core/conversations.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
-import { firstPage, question, resultList } from "../core/results.js";
+import { callWorkRows, firstPage, question, resultList } from "../core/results.js";
 import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
+import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, speechLabel, speechScope } from "./speech.js";
 
-const callFilters = (filters) => ({ kind: "call", call_visibility: filters.call_visibility || "visible" });
+const callFilters = (filters) => hasSpeech(filters) ? {} : { kind: "call", call_visibility: filters.call_visibility || "visible" };
 const STATUS = [["", "Any"], ...["audio", "encrypted-skip", "failed"].map((value) => [value, statusName(value)])];
 const COLOURS = Array.from({ length: 16 }, (_, code) => [String(code), String(code)]);
 const ORDERS = [["newest", "Newest"], ["oldest", "Oldest"], ["longest", "Longest audio"],
@@ -174,15 +175,16 @@ function render(view, ctx) {
   const CALLS = callFilters(filters);
   const typed = (filters.q || []).join(" ").trim();
   const each = ctx.address.tab === "calls"; // one row for each call. Without it, one card for each conversation
-  const of = each ? undefined : conversations(Object.keys(filters).some((name) => name !== "mode"));
   const sort = ctx.address.sort;
+  const worklist = speechScope(filters, { rows: each, sort, during: initial });
+  const of = each ? worklist && callWorkRows(SPEECH_PATH) : conversations(Object.keys(filters).some((name) => name !== "mode"));
   let next = filters; // what is asked for now, so that a second quick change adds to it
   let nextTab = ctx.address.tab, nextSort = sort;
   let asking; // stops the request for a page that was not opened yet
   let state = "here"; // "asking" for a page that was not opened yet; "gone" when it was opened
 
   const problem = h("p", { class: "problem live-empty", id: "q-problem", role: "alert" });
-  const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
+  const box = h("input", { id: "q", name: "q", type: "search", value: typed, autocomplete: "off", spellcheck: "false", disabled: Boolean(worklist), "aria-describedby": "q-problem", placeholder: "Words that were said, names, IDs" });
   const wrong = (error) => {
     problem.textContent = error.message;
     box.setAttribute("aria-invalid", "true");
@@ -205,12 +207,25 @@ function render(view, ctx) {
     const signal = AbortSignal.any([asking.signal, ctx.signal]);
     state = "asking";
     const q = one(next, "q");
-    const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }), filters: given, tab, sort });
+    const to = (given, tab, sort) => link("calls", { ...change(ctx.address, { item: undefined }),
+      filters: worklist && initial ? { ...given, during: initial } : given, tab, sort });
     const href = to(next, nextTab, nextSort);
     problem.textContent = "";
     box.removeAttribute("aria-invalid");
-    const ordered = nextTab === "calls" ? undefined : { path: "/calls/conversations", sort: nextSort };
-    const reply = (async () => firstPage({ ...next, ...callFilters(next) }, signal, ordered))();
+    const each = nextTab === "calls";
+    const work = speechScope(next, { rows: each, sort: nextSort, during: initial });
+    const effective = { ...next, ...callFilters(next) };
+    try { work?.ask(effective); }
+    catch (error) {
+      next = filters;
+      nextSort = sort;
+      nextTab = ctx.address.tab;
+      state = "here";
+      wrong(error);
+      return;
+    }
+    const ordered = work || !each ? { path: SPEECH_PATH, sort: nextSort, ask: work?.ask } : undefined;
+    const reply = (async () => firstPage(effective, signal, ordered))();
     try {
       await reply;
     } catch (error) {
@@ -226,7 +241,8 @@ function render(view, ctx) {
     if (signal.aborted) return;
     handed = { href, reply };
     state = "gone";
-    ctx.go(href, { replace: q === typed && nextTab === ctx.address.tab && href !== location.hash });
+    const changedSpeech = String(next.speech ?? "") !== String(filters.speech ?? "");
+    ctx.go(href, { replace: !changedSpeech && q === typed && nextTab === ctx.address.tab && href !== location.hash });
   }
 
   const mine = handed?.href === location.hash ? handed.reply : undefined;
@@ -244,6 +260,7 @@ function render(view, ctx) {
     people[1].suggest(choices?.radios || []);
   }
   async function choose(reply, signal) {
+    if (worklist) all.disabled = !reply.total;
     if (done === reply) return;
     try {
       choices = await get("/calls/choices", {}, signal);
@@ -256,15 +273,24 @@ function render(view, ctx) {
     }
   }
   const all = playAllButton(async (after, signal) => {
+    const marker = worklist && !after && list.marker();
+    if (worklist && !after && !marker) throw new Error("Load the speech worklist before playing it.");
     const url = of?.path || "/search";
-    const page = await get(url, { ...question({ ...filters, ...CALLS }), sort: of && sort, after, limit: 50 }, signal);
-    const calls = page.items.flatMap((row) => row.members || [row]).filter((one) => one.sound)
-      .map(({ key, recording }) => ({ key, rec: recording }));
-    return { calls, after: page.after };
-  }, ctx.signal);
+    const ask = worklist?.ask || question;
+    try {
+      const page = await get(url, { ...ask({ ...filters, ...CALLS }), sort: of && sort, after, limit: 50 }, signal);
+      worklist?.check(page, marker);
+      return { calls: page.items.flatMap(speechAudio), after: page.after };
+    } catch (error) {
+      if (worklist && !signal.aborted) list.abandon(error);
+      throw error;
+    }
+  }, ctx.signal, Boolean(worklist), { prefer: !worklist });
   const list = resultList(ctx, {
     pauseArrivals: readingList,
-    decorate: (row, items) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal)),
+    decorate: (row, items, reading) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal),
+      ...(worklist ? [h("span", {}, speechLabel(reading.speech))] : [])),
+    scope: worklist,
     fixed: CALLS, first: mine, open, refused: wrong, of, sort: of && sort,
     answered: choose, // the choices come after the rows
   });
@@ -297,9 +323,11 @@ function render(view, ctx) {
   window.addEventListener("resize", fit, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => size.disconnect(), { once: true });
   const voices = voiceSettings(ctx.signal);
-  const order = !each && field("Sort by", { id: "c-sort", value: sort || "newest", options: ORDERS,
+  const order = !each && field("Sort by", { id: "c-sort", value: sort || "newest", options: ORDERS, disabled: Boolean(worklist),
     on: { change: ({ target }) => open((now) => now, nextTab, target.value) },
   });
+  const speech = h("div");
+  const drawSpeech = () => speech.replaceChildren(speechControls(filters, open, ctx.signal, speechConflict(filters, sort, initial)));
   function controls() {
     types = h("div");
     people = [person("Talkgroup", "talkgroup", filters, open, ctx.signal), person("Radio", "radio", filters, open, ctx.signal)];
@@ -316,18 +344,21 @@ function render(view, ctx) {
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open),
       types,
       voices);
+    if (worklist) side.querySelector("#f-has-transcript").disabled = true;
     offer();
   }
   controls();
+  drawSpeech();
   view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it."),
-    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
+    h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main", disabled: Boolean(worklist) }, "Search")),
     problem,
-    duringCalls(ctx, initial),
-    !each && h("p", { class: "quiet small" }, QUALITY_NOTE),
+    !worklist && duringCalls(ctx, initial), speech,
+    worklist && h("p", { class: "quiet small" }, "Speech worklist: newest first, without word searches. Search, saving filters and alerts are unavailable for this list. Opening a call shows its full conversation separately."),
+    (!each || worklist) && h("p", { class: "quiet small" }, QUALITY_NOTE),
     h("div", { class: "sbar" },
       check("Include short and silent calls", {
-        id: "c-include", checked: one(filters, "call_visibility") === "all",
-        on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: target.checked ? "all" : "" })) },
+        id: "c-include", checked: one(filters, "call_visibility") === "all" || (Boolean(worklist) && !one(filters, "call_visibility")),
+        on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: worklist ? (target.checked ? "" : "visible") : (target.checked ? "all" : "") })) },
       }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
       order, all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
@@ -352,6 +383,7 @@ function render(view, ctx) {
         if (order) order.querySelector("select").value = sort || "newest";
         box.value = typed;
         redraw(controls);
+        redraw(drawSpeech);
       }
       for (const one_ of people) one_.resume();
       list.resume();

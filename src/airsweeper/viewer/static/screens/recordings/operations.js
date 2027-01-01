@@ -5,6 +5,7 @@ import { h } from "../../core/dom.js";
 import { extraDecoders } from "../../core/extra-decoders.js";
 import { anchor, facts } from "../../core/parts.js";
 import { loadJobs, showJobs } from "../jobs.js";
+import { loadSpeech, speechProgress } from "../speech.js";
 import { operationRegion } from "./operation-region.js";
 
 const path = "/operations/radios";
@@ -52,6 +53,10 @@ export function operations(view, ctx) {
   view.append(h("div", { class: "acts" }, h("h2", {}, "Radio fleet"), fleet.refresh), fleet.node);
   fleet.reload();
   queues(view, ctx);
+  const speech = operationRegion(ctx, "Refresh speech work", async (signal) => ({ report: await loadSpeech(signal) }),
+    ({ report }) => speechProgress(report));
+  view.append(speech.refresh, speech.node);
+  speech.reload();
   view.append(h("section", { class: "card", "aria-label": "Extra decoders" }, extraDecoders(ctx.signal)));
 }
 

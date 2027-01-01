@@ -5,7 +5,7 @@ import { h } from "../core/dom.js";
 import { apply, publicItem, put } from "../core/editing.js";
 import { count } from "../core/format.js";
 import { button, field } from "../core/parts.js";
-import { describe, question } from "../core/results.js";
+import { describe, freezeMatches } from "../core/results.js";
 import { address } from "../core/router.js";
 import { command } from "../core/shortcuts.js";
 import { toast } from "../core/toast.js";
@@ -52,8 +52,9 @@ async function removeTag(target, n, filters) {
   }
 }
 
-async function run({ items, address, marker, freeze }, fromList = false) {
+async function run(given, fromList = false) {
   if (freezing) return;
+  const { items, address, marker, freeze } = given;
   const many = !items || items.length > 1;
   let target = { items: items?.map(publicItem) };
   let n = items?.length;
@@ -63,7 +64,7 @@ async function run({ items, address, marker, freeze }, fromList = false) {
     try {
       const { selection, items: frozen } = await (items
         ? put("/edits/selection", target)
-        : put(freeze || "/search/freeze", { ...question(address.filters), marker }));
+        : freezeMatches(given));
       if (start !== location.hash) return;
       if (!frozen) { toast("No matching items are left to tag."); return; }
       target = { selection };
