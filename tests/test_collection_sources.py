@@ -87,13 +87,16 @@ def test_collect(tmp_path: Path):
     index = (site / "index.json").read_text()
     assert "omitted payload" not in index
     entries = {e["name"]: e for e in json.loads(index)["entries"]}
-    assert len(entries) == 7
+    assert len(entries) == 8
     assert entries["Test satellite"]["count"] == 4
     assert entries["Packet"]["certainty"] == "decoded"
     assert "audio" not in entries["Test amateur"]["examples"][0]
     assert (site / entries["Clear"]["examples"][0]["audio"]).read_bytes() == b"example"
-    assert entries["Broadcast FM"]["examples"] == []
-    assert entries["Mobile phone transmissions"]["examples"] == []
+    for name in ("AIS", "Broadcast FM", "Mobile phone transmissions"):
+        assert entries[name]["examples"]
+        sample = entries[name]["examples"][0]
+        assert (site / sample["iq"]).is_file()
+        assert (site / sample["audio"]).is_file()
     sample = entries["Test satellite"]["examples"][0]
     assert (site / sample["eye"]).read_bytes().startswith(b"\x89PNG")
     assert read_meta(site / sample["iqmeta"]).centre_hz == hz

@@ -266,8 +266,6 @@ def add(db: sqlite3.Connection, f: Find) -> None:
     known = types.get(kind)
     name = known.label if known else f.kind
     rule = policy(kind + " " + name)
-    if known and types.is_a(kind, "mobile-network"):
-        rule = "metadata"
     band = next(
         (
             label
