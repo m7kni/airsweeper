@@ -1325,10 +1325,15 @@ def _scan(
                 )
                 needs[req.tuning] = max(needs.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
+        planned = satellite.routes(work)
         tracks = {
             req: [satellite.Track(link, staging) for link in links]
-            for req, links in satellite.routes(work).items()
+            for req, links in planned.items()
         }
+        untracked = satellite.untracked(work, planned)
+        for req, collector in untracked.items():
+            tracks[req] = [collector]
+        whole = set(untracked)
 
         # A pass can need neighbouring cuts that backfill did not select.
         # Only publish packets that belong to requested samples.
@@ -1483,7 +1488,8 @@ def _scan(
                 track.link
                 for req in by_tune[tune]
                 for track in tracks.get(req, ())
-                if track.link["start"] < stop / meta.rate_hz
+                if isinstance(track, satellite.Track)
+                and track.link["start"] < stop / meta.rate_hz
                 and track.link["end"] > channel.times[0].start
             ]
             encoded = raw
@@ -1897,7 +1903,11 @@ def _scan(
                             or (request in tracks and passes)
                             or (name == "observe" and not work.gated)
                         ):
-                            if not work.saved and request not in metadata_only:
+                            if (
+                                not work.saved
+                                and request not in metadata_only
+                                and request not in whole
+                            ):
                                 cache = bool(
                                     {
                                         name,

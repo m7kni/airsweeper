@@ -588,7 +588,11 @@ def _packets(
             )
     elif mode == "iridium":
         raw = listen_fields.packets(
-            channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
+            channel.iq,
+            channel.rate_hz,
+            mode,
+            centre=channel.candidate.centre_hz,
+            band_width=channel.candidate.width_hz,
         )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode, partials=retain)
@@ -843,15 +847,18 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
             if isinstance(decoded.get(field), (int, float)):
                 item[field] = decoded[field]
+        position = decoded.get("position_format")
+        if mode == "iridium" and check:
+            position = "iridium"
         if (
             retain
             and check
-            and decoded.get("position_format")
+            and position
             and all(decoded.get(k) is not None for k in ("latitude", "longitude"))
         ):
             item.update(
-                format=decoded["position_format"],
-                mode=decoded["position_format"],
+                format=position,
+                mode=position,
                 latitude=decoded["latitude"],
                 longitude=decoded["longitude"],
             )

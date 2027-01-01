@@ -16,7 +16,7 @@ from airsweeper.sigmf import Reader, RecordingError, meta_path, read_meta
 from airsweeper.storage import Folder
 from airsweeper.taxonomy import load
 
-from . import amateur, parse, plan_rules, readers
+from . import amateur, parse, plan_rules, readers, satellite
 from .decode import EXTRA, channel_passes, registry
 from .leases import PlanError
 from .stream import Tuning, busy_bank, window_seconds
@@ -132,6 +132,13 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
             note(f"{label} outside usable recording")
             continue
         for name in mapping[kind]:
+            if (
+                name == "iridium"
+                and kind == "iridium"
+                and not detectors_only
+                and not (selected and name in selected)
+            ):
+                continue
             if not readers.matches_model(name, protocols):
                 continue
             if name == "packet-pocsag-512-batch" and not batch512:
@@ -146,6 +153,14 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
                 continue
             if name == "packet-enocean" and meta.rate_hz < 250_000:
                 note(f"{label} {name} needs at least 250 kS/s")
+                continue
+            if name == "packet-iridium":
+                # One whole-band read per recording, not one narrow job per burst.
+                whole = Tuning(meta.centre_hz, meta.usable_hz or meta.rate_hz)
+                key = whole.centre, name
+                if key not in choices:
+                    choices[key] = whole.width, None
+                    note(f"allocation: added {whole.centre}:{whole.width}:{name}")
                 continue
             chosen_width = (
                 min(width, 25000)
@@ -178,6 +193,23 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
                     continue
                 # TPS can still read a checked fragment from a wide enough input.
                 tunings = [Tuning(hz, width)]
+            allowance = (
+                satellite.DOPPLER_HZ.get(name.removeprefix("packet-"), 0)
+                if name.startswith("packet-")
+                else 0
+            )
+            if allowance:
+                usable = meta.usable_hz or meta.rate_hz
+                tunings = [
+                    Tuning(
+                        tune.centre,
+                        min(
+                            tune.width + 2 * allowance,
+                            usable - 2 * abs(tune.centre - meta.centre_hz),
+                        ),
+                    )
+                    for tune in tunings
+                ]
             for tune in tunings:
                 # The ordinary harvest accepts one width per centre and reader.
                 key = tune.centre, name

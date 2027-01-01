@@ -24,6 +24,14 @@ RATES = {
     "iridium": 160000,
     "inmarsat-c": 96000,
 }
+# Unplanned LEO passes drift by about +/-35 kHz on Iridium, a few kHz near 137 MHz
+# and tens of kHz on HRPT. Geostationary Inmarsat-C needs no added allowance.
+DOPPLER_HZ = {
+    "iridium": 35_000,
+    "orbcomm": 3_500,
+    "lrpt": 3_500,
+    "hrpt": 50_000,
+}
 
 
 def read(channel: Channel, mode: str, staging: Path, **context):
@@ -39,6 +47,11 @@ def routes(work):
     selected = [r for r in work.requests if r.decoder.removeprefix("packet-") in RATES]
     if not selected:
         return {}
+    # Selected requests without a matching pass link are read unplanned.
+    return _links(work, selected)
+
+
+def _links(work, selected):
     links = None
     if manifest := os.getenv("AIRSWEEPER_PASSES"):
         source = str(work.path.parent / work.meta.file)
@@ -82,6 +95,79 @@ def correct(iq, rate, curve, offset=0.0):
         cycles = phase + np.cumsum(np.interp(t, ticks, curve) / rate)
         x *= np.exp(-2j * np.pi * cycles)
         phase = cycles[-1] % 1
+
+
+def untracked(work, planned=None):
+    """Whole-band collectors for Iridium requests read without a pass band."""
+    planned = routes(work) if planned is None else planned
+    usable = work.meta.usable_hz or work.meta.rate_hz
+    return {
+        req: Whole("iridium", work.folder)
+        for req in work.requests
+        if req.decoder == "packet-iridium"
+        and not work.saved
+        and (
+            req not in planned
+            or 2 * abs(req.tuning.centre - work.meta.centre_hz) + req.tuning.width >= usable
+        )
+    }
+
+
+class Whole:
+    """Spool one untracked channel across cuts and read the whole recording once."""
+
+    def __init__(self, mode, folder):
+        self.mode = mode
+        self.folder = folder
+        self.file = None
+        self.rate = 0
+        self.first = 0
+        self.last = 0
+        self.candidate = None
+        self.noise = 0.0
+        self.noise_density = None
+
+    def feed(self, channel):
+        rate = channel.rate_hz
+        start = round(channel.times[0].start * rate)
+        hi = start + len(channel.iq)
+        if self.file is not None and (self.rate != rate or start > self.last):
+            yield from self.finish()
+        if self.file is None:
+            self.file = TemporaryFile(dir=self.folder)  # noqa: SIM115 - spans feeds until finish
+            self.rate = rate
+            self.first = self.last = start
+            self.candidate = channel.candidate
+            self.noise = channel.noise_power
+            self.noise_density = channel.noise_density
+        lo = max(start, self.last)
+        if hi > lo:
+            channel.iq[lo - start : hi - start].astype("c8", copy=False).tofile(self.file)
+            self.last = hi
+
+    def finish(self):
+        if self.file is None:
+            return
+        handle, self.file = self.file, None
+        with handle:
+            handle.flush()
+            rate = self.rate
+            samples = np.memmap(handle, dtype="c8", mode="r")
+            span = Span(self.first / rate, self.last / rate)
+            channel = Channel(
+                self.candidate,
+                rate,
+                samples,
+                (span,),
+                self.noise,
+                noise_density=self.noise_density,
+            )
+            context = {
+                "centre": self.candidate.centre_hz,
+                "band_width": self.candidate.width_hz,
+            }
+            rows = read(channel, self.mode, self.folder, **context)
+            yield channel, list(rows)
 
 
 class Track:

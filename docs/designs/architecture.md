@@ -1214,6 +1214,10 @@ station coordinates in memory to predict passes. Its recorder and attachment
 writer project only the frequency, mode, catalogue ID, seconds on the sample
 clock and Doppler curve into `airsweeper:passes`. Harvest reads that field or
 a private manifest and retains the selected route for repeat reads.
+Without a pass curve, whole-band Iridium is planned once per recording and
+harvest spools the band across cuts to read it once, keeping each burst
+frequency. Unplanned LEO tunings carry a mode Doppler allowance in scan and
+harvest, while geostationary Inmarsat-C and terrestrial readers keep their widths.
 
 When a checked packet takes the place of a burst on a predicted track,
 a signal replay still needs the adjacent cuts for Doppler correction.
