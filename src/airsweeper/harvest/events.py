@@ -1260,7 +1260,14 @@ def call_window(
             core.noise_power,
         )
 
-    narrow = part(1)
+    # The signalling-only route has no audio to extend. Give its longest
+    # checked frame enough right context without changing NFM voice windows.
+    guard = 1.0
+    if mode == FM_SIGNALLING:
+        from airsweeper.calling import LOOKAHEAD
+
+        guard = LOOKAHEAD
+    narrow = part(guard)
     batch = list(voice(meta, narrow, mode, folder, path, pcm=True, decoder=decoder))
     until = round(min(end, merged.times[-1].stop) * meta.rate_hz)
     if mode in {"nfm", FM_SIGNALLING}:
