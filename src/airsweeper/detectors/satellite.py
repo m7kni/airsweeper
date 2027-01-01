@@ -143,7 +143,7 @@ class InmarsatC:
     OCCUPIED_HALF_HZ = 1_000
     TILE_HZ = 1_600_000
     TILE_RATE = 2_000_000
-    TILES_PER_PASS = 3  # up to 672 MB of retained complex64 samples
+    TILES_PER_PASS = 2  # up to 448 MB of retained complex64 samples before FFT scratch
 
     def wants(self, candidate: Candidate) -> bool:
         inside = self.BAND_HZ[0] <= candidate.centre_hz <= self.BAND_HZ[1]
