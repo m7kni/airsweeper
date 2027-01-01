@@ -247,16 +247,65 @@ class Parser:
     def __init__(self) -> None:
         self._isu: dict | None = None
         self._ssu: list[bytes] = []
+        self._invalid = False
+        self._pending: list[dict] = []
+        self._message_rows: list[dict] = []
 
-    def _final_payload(self) -> bytes | None:
-        if self._isu is None or not self._ssu:
-            return None
+    def _flush_incomplete(self) -> list[dict]:
+        rows = self._pending
+        if rows:
+            for row in self._message_rows:
+                row.pop("payload_hex", None)
+                row.pop("text", None)
+                row["incomplete"] = True
+        self._pending = []
+        self._message_rows = []
+        self._isu = None
+        self._ssu = []
+        self._invalid = False
+        return rows
+
+    def _withhold_message_payloads(self) -> None:
+        """Keep clear unit headers but withhold every payload octet of one message."""
+        for row in self._message_rows:
+            raw = row.pop("frame_hex", None)
+            if raw:
+                header_octets = 8 if row["variant"] == "user-data-isu" else 2
+                row["header_hex"] = raw[: header_octets * 2]
+            row.pop("payload_hex", None)
+            row.pop("text", None)
+            row["protected"] = True
+
+    def _final_payload(self) -> bytes:
         isu_data = self._isu["user_data"]
         last_len = min(self._isu["no_of_bytes_in_last_su"], 8)
         return isu_data + b"".join(self._ssu[:-1]) + self._ssu[-1][:last_len]
 
-    def feed(self, unit: bytes) -> dict:
-        """Return fields for one CRC-16-verified signal unit."""
+    def _finish(self, final_row: dict) -> list[dict]:
+        if self._invalid or self._isu is None:
+            return self._flush_incomplete()
+        payload = self._final_payload()
+        acars = _acars(payload)
+        if acars is None:
+            final_row["payload_hex"] = payload.hex()
+        else:
+            acars_fields, opaque = acars
+            if opaque:
+                self._withhold_message_payloads()
+                final_row.update(acars_fields)
+            else:
+                final_row["payload_hex"] = payload.hex()
+                final_row.update(acars_fields)
+        rows = self._pending
+        self._pending = []
+        self._message_rows = []
+        self._isu = None
+        self._ssu = []
+        self._invalid = False
+        return rows
+
+    def feed(self, unit: bytes) -> list[dict]:
+        """Return zero or more rows after one CRC-16-verified signal unit."""
         packet_id = unit[0]
         if packet_id == _SYSTEM_TABLE_INDEX:
             variant = "system-table-index"
@@ -288,17 +337,25 @@ class Parser:
                 has_eirp_table_partial=bool((unit[3] >> 1) & 1),
                 has_spot_beam_series=bool(unit[9] & 1),
             )
-        elif packet_id == _ISU:
+            if self._pending:
+                self._pending.append(fields)
+                return []
+            return [fields]
+        if packet_id == _ISU:
+            out = self._flush_incomplete() if self._pending else []
+            seq_no = unit[6] & 0x3F
             self._isu = {
                 "aes_id": int.from_bytes(unit[1:4], "big"),
                 "ges_id": unit[4],
                 "q_no": unit[5] >> 4,
                 "ref_no": unit[5] & 0xF,
-                "seq_no": unit[6] & 0x3F,
+                "seq_no": seq_no,
+                "remaining": seq_no,
                 "no_of_bytes_in_last_su": unit[7] >> 4,
                 "user_data": unit[8:10],
             }
             self._ssu = []
+            self._invalid = self._isu["no_of_bytes_in_last_su"] > 8
             fields.update(
                 aes_id=self._isu["aes_id"],
                 ges_id=self._isu["ges_id"],
@@ -307,30 +364,49 @@ class Parser:
                 seq_no=self._isu["seq_no"],
                 no_of_bytes_in_last_su=self._isu["no_of_bytes_in_last_su"],
             )
-        elif packet_id & _SSU == _SSU:
+            self._pending.append(fields)
+            self._message_rows.append(fields)
+            return out
+        if packet_id & _SSU == _SSU:
             seq_no = unit[0] & 0x3F
-            fields.update(seq_no=seq_no, q_no=unit[1] >> 4, ref_no=unit[1] & 0xF)
-            if self._isu is not None:
-                self._ssu.append(unit[2:10])
+            q_no, ref_no = unit[1] >> 4, unit[1] & 0xF
+            fields.update(seq_no=seq_no, q_no=q_no, ref_no=ref_no)
+            if self._isu is None:
+                return [fields]
+            self._pending.append(fields)
+            self._message_rows.append(fields)
+            matched = (
+                not self._invalid
+                and q_no == self._isu["q_no"]
+                and ref_no == self._isu["ref_no"]
+                and seq_no + 1 == self._isu["remaining"]
+            )
+            if not matched:
+                self._invalid = True
                 if seq_no == 0:
-                    payload = self._final_payload()
-                    if payload is not None:
-                        fields["payload_hex"] = payload.hex()
-                        if (acars := _acars(payload)) is not None:
-                            acars_fields, opaque = acars
-                            if opaque:
-                                fields.pop("frame_hex", None)
-                                fields.pop("payload_hex", None)
-                                fields["protected"] = True
-                            else:
-                                fields.update(acars_fields)
-                    self._isu = None
-                    self._ssu = []
-        return fields
+                    return self._flush_incomplete()
+                return []
+            self._isu["remaining"] -= 1
+            self._ssu.append(unit[2:10])
+            if self._isu["remaining"] == 0:
+                if seq_no == 0:
+                    return self._finish(fields)
+                self._invalid = True
+                return self._flush_incomplete()
+            return []
+        if self._pending:
+            self._pending.append(fields)
+            return []
+        return [fields]
+
+    def flush(self) -> list[dict]:
+        """Return buffered rows for an incomplete message at the end of input."""
+        return self._flush_incomplete()
 
 
 def parse_output(folder: Path) -> Iterator[dict]:
     """Yield one parsed row for every verified signal unit in a folder."""
     parser = Parser()
     for unit in verified_units(folder):
-        yield parser.feed(unit)
+        yield from parser.feed(unit)
+    yield from parser.flush()

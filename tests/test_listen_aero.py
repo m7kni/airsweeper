@@ -67,7 +67,7 @@ def _user_data_units(payload: bytes, *, aes_id=0x123456, ges_id=4, q_no=1, ref_n
                 aes_id & 0xFF,
                 ges_id,
                 (q_no << 4) | ref_no,
-                0,
+                count & 0x3F,
                 last_len << 4,
             ]
         )
@@ -77,7 +77,7 @@ def _user_data_units(payload: bytes, *, aes_id=0x123456, ges_id=4, q_no=1, ref_n
     chunks = [payload[2 + index * 8 : 2 + (index + 1) * 8] for index in range(count - 1)]
     chunks.append(payload[2 + (count - 1) * 8 :].ljust(8, b"\0"))
     for index, chunk in enumerate(chunks):
-        seq_no = 0 if index == count - 1 else index + 1
+        seq_no = count - 1 - index
         units.append(_wire(bytes([0xC0 | seq_no, (q_no << 4) | ref_no]) + chunk))
     return units
 
@@ -349,3 +349,65 @@ def test_invented_noise_is_not_checked_signalling():
 def test_other_rates_are_not_supported():
     with pytest.raises(ValueError, match="only 1200 bit/s"):
         count_signal_units(BytesIO(FIRST), bit_rate=600)
+
+
+def test_aero_opaque_payload_withholds_every_fragment(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    clear_text = "TEST.ADS.TEST01"
+    clear_units = _user_data_units(_acars_payload(clear_text))
+    opaque_units = _user_data_units(_acars_payload("OHMAVEVTVA==", label="H1"))
+    trailing_units = _user_data_units(_acars_payload(clear_text, registration="TEST2B"))
+    _install_helper(
+        tmp_path,
+        "H1",
+        "OHMAVEVTVA==",
+        {"ohma": {"err": 0, "sym_key": [0], "text": "DISCARD"}},
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(clear_units + opaque_units + trailing_units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(clear_units + opaque_units + trailing_units)
+    clear_count = len(clear_units)
+    opaque_end = clear_count + len(opaque_units)
+    for row in rows[clear_count:opaque_end]:
+        assert row["protected"] is True
+        assert "frame_hex" not in row and "payload_hex" not in row and "text" not in row
+        assert row["header_hex"] and row["packet_type"] and row["packet_name"]
+        assert row["variant"] in ("user-data-isu", "user-data-ssu")
+        assert "aes_id" in row or {"seq_no", "q_no", "ref_no"} <= row.keys()
+        assert "incomplete" not in row
+    final_opaque = rows[opaque_end - 1]
+    assert final_opaque["registration"] == "TEST1A" and final_opaque["label"] == "H1"
+    for row in rows[:clear_count]:
+        assert "frame_hex" in row and "protected" not in row and "incomplete" not in row
+        assert "header_hex" not in row
+    assert rows[clear_count - 1]["text"] == clear_text
+    assert rows[clear_count - 1]["payload_hex"]
+    for row in rows[opaque_end:]:
+        assert "frame_hex" in row and "protected" not in row and "incomplete" not in row
+    assert rows[-1]["text"] == clear_text and rows[-1]["registration"] == "TEST2B"
+
+
+@pytest.mark.parametrize("damage", ["missing-middle", "missing-final", "mismatch-ref"])
+def test_aero_incomplete_fragments_do_not_decode_text(tmp_path, damage):
+    text = "INVENTED WEATHER REPORT WITH MANY WORDS"
+    units = _user_data_units(_acars_payload(text))
+    if damage == "missing-middle":
+        del units[2]
+    elif damage == "missing-final":
+        units = units[:-1]
+    else:
+        raw = units[2][:10]
+        altered = raw[:1] + bytes([((raw[1] >> 4) ^ 1) << 4 | (raw[1] & 0x0F)]) + raw[2:]
+        units[2] = _wire(altered)
+    valid_units = _user_data_units(_acars_payload("CLEAR MESSAGE AFTER"))
+    (tmp_path / "units.frm").write_bytes(b"".join(units + valid_units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    invalid, valid = rows[: len(units)], rows[len(units) :]
+    assert len(invalid) == len(units) and len(valid) == len(valid_units)
+    for row in invalid:
+        assert row["incomplete"] is True
+        assert "text" not in row and "payload_hex" not in row and "registration" not in row
+        assert "frame_hex" in row and row["packet_type"]
+    assert all("text" not in row for row in invalid)
+    assert all("incomplete" not in row for row in valid)
+    assert valid[-1]["text"] == "CLEAR MESSAGE AFTER"
