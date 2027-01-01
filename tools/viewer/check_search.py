@@ -922,7 +922,7 @@ def mistakes(page: Page, viewer: Viewer) -> None:
     assert "q=kettle" in page.url
     # One character that is two for the browser must not move the place of a mistake or of a part.
     search(page, '\U0001d11ex lamp "wool')
-    expect(page.locator("#q-problem")).to_be_visible()
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     assert box(page).evaluate(selected) == '"wool'
     search(page, "\U0001d11ex blue kettle")
     page.get_by_role("button", name="Remove the filter The word \U0001d11ex").click()
@@ -1147,13 +1147,13 @@ def left_and_back(page: Page, viewer: Viewer) -> None:
     start(())
     ready()
     search(page, 'EX-TG7 "wool')
-    expect(page.locator("#q-problem")).to_be_visible()
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     page.evaluate(QUIET)
     never_held = page.evaluate(STATE)
     start(("identities",))
     settled(page)
     search(page, 'EX-TG7 "wool')
-    expect(page.locator("#q-problem")).to_be_visible()
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     page.evaluate("window.letGo('go')")
     same("a mistake while the identities are asked for", never_held)
     viewer.expected.remove(wrong)

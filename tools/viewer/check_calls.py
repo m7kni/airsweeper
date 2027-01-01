@@ -866,7 +866,7 @@ def filters(page: Page, viewer: Viewer) -> None:
     viewer.expected.add("400 for /api/v1/search")
     page.get_by_role("searchbox", name="Search the calls").fill('"not closed')
     page.get_by_role("searchbox", name="Search the calls").press("Enter")
-    expect(page.locator("#q-problem")).to_be_visible()
+    expect(page.locator("#q-problem")).to_have_text("This quote is not closed.")
     expect(rows(page).first).to_be_visible()
 
 
