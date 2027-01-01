@@ -53,11 +53,15 @@ def _input(page: Page, viewer: Viewer, name: str, value: int | str) -> None:
 
 def _direct_picker(page: Page, viewer: Viewer, rec: str, keyboard: bool) -> None:
     screen = "Measure" if keyboard else "Compare"
-    page.goto(f"{viewer.url}#/home")
-    # The shell installs the command palette as it builds the sidebar.
+    page.goto(f"{viewer.url}#/home", wait_until="commit")
+    # Open the palette as soon as the sidebar shows up. The first page may still be loading.
     expect(page.locator("#side").get_by_role("link", name="Workbench")).to_be_visible()
     page.keyboard.press("ControlOrMeta+k")
-    expect(page.get_by_role("searchbox", name="Find a command")).to_be_focused()
+    command = page.get_by_role("searchbox", name="Find a command")
+    # Wait for the actual Home render, not just its sidebar link. The first arrival must
+    # not dismiss a palette that already took the focus.
+    expect(page.locator("#view h1")).to_have_text("Home")
+    expect(command, "Command palette lost focus on the first arrival").to_be_focused()
     page.keyboard.type(screen)
     expect(page.get_by_role("link", name=screen, exact=True)).to_be_visible()
     page.keyboard.press("Enter")
