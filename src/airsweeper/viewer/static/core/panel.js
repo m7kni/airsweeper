@@ -16,6 +16,7 @@ import { button } from "./parts.js";
 import { address, openItem } from "./router.js";
 import { holdsResult, openResult, resultAddress } from "./rows.js";
 import { keep, settings } from "./settings.js";
+import faint, { isFaint } from "../panel/faint.js";
 
 const unfolded = new Set();
 let sections = [];
@@ -206,6 +207,12 @@ function draw(item) {
     placeholder.replaceWith(mine, h("span", { class: "p-type" }, type), ...buttons);
     heading.textContent = title;
   };
+  if (isFaint(item)) {
+    // Faint bursts use the same drawer, focus and neighbour navigation, but no item actions.
+    $("#panel").replaceChildren(resizer(signal), top, titleRow,
+      place(["faint", faint], item, { signal, load, head, announceError }));
+    return;
+  }
   const target = { items: [item], count: 1, address: address(), playable: false, clipAvailable: false };
   const primary = h("div", { class: "acts" });
   const extras = h("div", { class: "acts" });

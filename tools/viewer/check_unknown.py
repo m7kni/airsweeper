@@ -164,6 +164,24 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
     assert "view=signals" in page.url and "category=protocol%3Admr" in page.url
     press(panel.get_by_role("button", name="Close details"))
     expect(hearing).to_be_focused()
+
+    visit(page, viewer, "#/unknown?from=2025-10-26T00%3A00%3A00Z")
+    expect(page.get_by_label("From (London time)")).to_have_value("2025-10-26T01:00")
+    page.get_by_label("Sort groups").select_option("members")
+    until(page, "location.hash.includes('sort=members')")
+    page.get_by_label("Receiver", exact=True).fill("EX-Receiver")
+    page.get_by_label("From (London time)").fill("2025-10-26T06:00")
+    page.get_by_label("Before (London time)").fill("2025-10-26T06:01")
+    press(page.get_by_role("checkbox", name="Repeating only"))
+    press(button("Filter"))
+    until(page, "location.hash.includes('repeating=1') && location.hash.includes('sort=members')")
+    group = page.locator(".unknown-body .cards li.card")
+    expect(group).to_have_count(1)
+    expect(group).to_contain_text("52 readings")
+    page.reload()
+    expect(page.get_by_label("Before (London time)")).to_have_value("2025-10-26T06:01")
+    expect(page.get_by_role("checkbox", name="Repeating only")).to_be_checked()
+    expect(group).to_have_count(1)
     visit(page, viewer, "#/unknown")
 
     single = page.get_by_role("listitem").filter(has_text=SHAPE).first

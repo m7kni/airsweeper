@@ -290,7 +290,13 @@ def test_review_filters_and_sort(world: World) -> None:
     assert len(get(view="groups", repeating=1)["items"]) == 1
     assert get(view="faint", receiver="EX-Receiver")["items"] == []
     energy = get(view="faint", receiver="EX-Receiver-2", to="2025-10-26T03:02:00Z")
-    assert [i["t"] for i in energy["items"]] == ["2025-10-26T03:01:00.000000Z"]
+    (weak,) = energy["items"]
+    assert weak["t"] == "2025-10-26T03:01:00.000000Z"
+    detail = f"{URL}/faint/{weak['uid']}"
+    place = {"at": weak["t"], "recording": weak["recording"]}
+    panel = client.get(detail, params=place).raise_for_status().json()
+    assert panel["snr_db"] == 3 and panel["receiver"] == "EX-Receiver-2" and "key" not in panel
+    assert client.get(detail, params=place | {"at": "2025-10-26T03:01:01Z"}).status_code == 404
 
     found = []
     after = None
@@ -424,6 +430,13 @@ def test_noise_does_not_empty_or_unbound_a_page(world: World) -> None:
     assert found == expected
     # The first page stops after 1,000 rows. The next one fills up past the rest of the noise.
     assert sizes == [(2, 998), (50, 32), (10, 0)]
+    # A sparse receiver filter, even with noise shown, may only examine a bounded slice.
+    load(world, faint())
+    sparse = {"view": "faint", "receiver": "EX-Receiver-2", "noise": 1}
+    first = client.get(URL, params=sparse).json()
+    assert first["items"] == [] and first["after"]
+    more = client.get(URL, params=sparse | {"after": first["after"]}).json()
+    assert [i["snr_db"] for i in more["items"]] == [3] * 5 and not more["after"]
 
 
 def test_upgrade_faint_copy(world: World) -> None:
