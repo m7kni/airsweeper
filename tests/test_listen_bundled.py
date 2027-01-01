@@ -272,7 +272,7 @@ def test_redsea_structured_rds_fields(tmp_path, monkeypatch):
     rows = _decode(tmp_path, iq, "rds2", 480000).observations
     assert len(rows) == len(output)
     decoded = [row["decoded"] for row in rows]
-    assert decoded[0]["content"] == "INVENTED RADIOTEXT" and decoded[0]["rt_ab"] == "A"
+    assert decoded[0]["text"] == "INVENTED RADIOTEXT" and decoded[0]["rt_ab"] == "A"
     assert decoded[1]["long_ps"] == "TEST RADIO FM"
     assert decoded[2]["pty_name"] == "NEWS"
     assert decoded[3]["clock_time"] == time and "clock_time" not in decoded[4]
@@ -282,5 +282,5 @@ def test_redsea_structured_rds_fields(tmp_path, monkeypatch):
     assert decoded[8]["tp"] is True and decoded[8]["ta"] is False and decoded[8]["is_music"] is True
     assert decoded[8]["af_khz"] == [88100, 99900]
     assert all(not {"tmc", "radiotext"} & fields.keys() for fields in decoded)
-    assert all("content" not in fields for fields in decoded[1:])
+    assert all(not {"content", "text"} & fields.keys() for fields in decoded[1:])
     assert all(row["check"] is None and row["decoded"]["certainty"] == "measured" for row in rows)

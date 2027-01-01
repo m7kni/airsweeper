@@ -64,7 +64,7 @@ _CHECKED = ",".join(f"'{mode}'" for mode in AMATEUR_CHECKED)
 _ADMITTED = f"""NOT {content.ENCRYPTED} AND (
       (e.checked='passed' AND e.kind='frame' AND a.filename LIKE '%%.png'
        AND e.fields->'decoded'->>'image'=a.filename)
-      OR ((d.name='listen_amateur' OR (d.name='listen-wefax' AND p.name='wefax'))
+      OR ((d.name='listen_amateur' OR d.name='listen-' || p.name)
        AND p.name=lower(a.source) AND a.filename LIKE '%%.ppm'
        AND e.fields->'decoded'->>'type'=p.name
        AND e.fields->'decoded'->>'file'=a.filename

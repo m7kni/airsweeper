@@ -95,7 +95,7 @@ def test_packet_fields_keep_checked_qam():
     ] == [64, 64, None, 100]
 
 
-def test_packet_fields_keep_other_measurement_readers_measurement_only(monkeypatch):
+def test_packet_fields_keep_other_measurement_readers_checked_rows(monkeypatch):
     from airsweeper import listen_fields
 
     mode = "example-measurement"
@@ -107,9 +107,10 @@ def test_packet_fields_keep_other_measurement_readers_measurement_only(monkeypat
         "reader",
         lambda _: SimpleNamespace(read=lambda *_: [measurement, incidental_check]),
     )
-    assert list(listen_fields.packets(np.zeros(1, dtype="c8"), RATE, mode)) == [measurement], (
-        "A different measurement reader acquired checked packet admission"
-    )
+    assert list(listen_fields.packets(np.zeros(1, dtype="c8"), RATE, mode)) == [
+        measurement,
+        incidental_check,
+    ], "A checked measurement-reader row was dropped"
 
 
 def test_a_burst_across_a_window_edge_is_read_once():

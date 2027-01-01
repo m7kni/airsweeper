@@ -825,6 +825,7 @@ def _ermes_batch(
     messages: list[list[int]] | None = None,
     corrupt_msg_word: int | None = None,
     bad_apt: bool = False,
+    trailing: bool = True,
 ):
     # ETS 300 133-4 clauses 5.2, 5.3, 5.4, 5.5, 6.4, 6.5 and 7.2.
     sync = "001000100010001000100010001000100010100010000010100000101010"
@@ -854,9 +855,10 @@ def _ermes_batch(
             for msg in messages:
                 msg_codewords.append(_ERMES_MD)
                 msg_codewords.extend(_ermes_encode(w) for w in msg)
-            msg_codewords.append(_ERMES_MD)
+            if trailing:
+                msg_codewords.append(_ERMES_MD)
         while len(msg_codewords) % 9:
-            msg_codewords.append(_ERMES_MD)
+            msg_codewords.append(_ERMES_MD if trailing else _ermes_encode(0x2A555))
         if corrupt_msg_word is not None:
             msg_codewords[corrupt_msg_word] ^= 0b111  # 3 errors: uncorrectable
         if msg_codewords:

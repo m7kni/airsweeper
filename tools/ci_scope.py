@@ -42,7 +42,6 @@ READERS = {
         "dsc",
         "dvbt",
         "enocean",
-        "ermes",
         "ffsk_sync",
         "fx919",
         "modes",

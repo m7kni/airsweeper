@@ -381,7 +381,7 @@ def _packets(blocks, wave):
                     and text
                     and all(32 <= octet < 127 for octet in text)
                 ):
-                    packet.update(content=text.decode("ascii"), encoding="ascii")
+                    packet.update(text=text.decode("ascii"), encoding="ascii")
                 yield first / wave.rate, packet
         header = None
 

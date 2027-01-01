@@ -59,6 +59,13 @@ def test_navtex_explicit_channel_and_long_cut(tmp_path, frequency, long):
         row for _, _, cut, _ in cuts for row in listen_navtex.read(cut.iq, cut.rate_hz, "navtex")
     ]
     assert check and delay == pytest.approx(1 / 3 + 1.4, abs=0.015)
+    expected_hex = bytes.fromhex("631d631d5c3a56362d565a786c74564b745c367447565a")
+    if long:
+        expected_hex += b"\x78\x6c" + b"\x65" * 165
+    assert result.pop("frame_hex") == expected_hex.hex()
+    assert result.pop("layout") == (
+        "NAVTEX heading and body, one CCIR 476 seven-bit word per octet"
+    )
     assert result == {
         "b1_station": "X",
         "b2_subject": "E",

@@ -20,7 +20,7 @@ from airsweeper.detectors.paging import Ermes, _Frequency
 from airsweeper.model import Candidate, Span
 
 NAME = "ermes"
-VERSION = 2
+VERSION = 3
 MODES = ("ermes",)
 RATE = 50_000
 _BAUD = Ermes.BAUD
@@ -200,6 +200,8 @@ def _parse_message_partition(bits) -> tuple[int, int, list[dict], int]:
         mask, errors = repair
         corrected += errors
         current.append((coded ^ mask) >> 12)
+    if current is not None and len(current) >= 2:
+        messages.append(_parse_message_frame(current))
     return blocks, delimiters, messages, corrected
 
 

@@ -11,10 +11,10 @@ from airsweeper.detectors.hdlc import to_rate
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_navtex"
-VERSION = 1
+VERSION = 2
 MODES = ("navtex",)
 CHECK = "SITOR-B repeated symbols and NAVTEX envelope"
-MAX_SECONDS = 60
+MAX_SECONDS = navtex.MAX_SECONDS
 SEAM_S = 0.01
 _LETTERS = dict(zip(navtex.LETTERS, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", strict=True))
 # Unassigned, optional pictorial and audible characters are not printable text.
@@ -52,6 +52,8 @@ def _read(channel: Channel, retain: bool):
                     serial="".join(_FIGURES[word] for word in header[8:10]),
                     text=_text(traffic, figures=header[10] != 0x5A),
                     parties=[{"role": "sender", "scheme": "navtex", "value": station}],
+                    frame_hex=(header + traffic).hex(),
+                    layout="NAVTEX heading and body, one CCIR 476 seven-bit word per octet",
                 )
             found.append((offset + start / 100, item))
     last = -1.0

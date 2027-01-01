@@ -36,7 +36,7 @@ Use the export controls next to a table in **Analysis**, **Unknown signals** or 
 
 If you cancel an export, or if it fails, the card says how many rows were written. There is then no file to download.
 
-The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the file is not given out, and the card says so. Export the items again. The new file leaves out what that item says. An item that has only gone from the viewer does not stop a download.
+The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the viewer redacts that row before the download starts. The other rows stay in the file. An item that has only gone from the viewer does not stop a download.
 
 ## Limits
 

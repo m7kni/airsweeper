@@ -11,7 +11,7 @@ from airsweeper.listen_bundled import run
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_redsea"
-VERSION = 2
+VERSION = 3
 MODES = ("rds2",)
 
 
@@ -40,7 +40,7 @@ def _service(record, fields):
         text = record.get("radiotext")
         limit = 64 if group == "2A" else 32
         if isinstance(text, str) and len(text) <= limit and text.isprintable() and text.strip():
-            fields["content"] = text.strip()
+            fields["text"] = text.strip()
         if record.get("rt_ab") in ("A", "B"):
             fields["rt_ab"] = record["rt_ab"]
     clock = record.get("clock_time")
