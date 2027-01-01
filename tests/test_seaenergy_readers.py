@@ -122,6 +122,58 @@ def test_mains_checked_wire_data_and_documented_fields(length):
         assert not ({"parties", "measurements", "device_type"} & item.keys())
 
 
+def _equal_energy(onsets):
+    wave, frame = _energy(30)
+    rate = mains.RATE
+    samples = np.zeros(round(onsets[-1] * rate) + len(wave), dtype=np.complex64)
+    for onset in onsets:
+        first = round(onset * rate) - 1000  # Leading silence in _energy is not part of the burst.
+        samples[first : first + len(wave)] += wave
+    return samples, frame
+
+
+@pytest.mark.parametrize(
+    ("onsets", "count"),
+    [((0.113, 0.125), 2), ((0.998, 1.010), 2), (tuple(0.1 + 0.012 * i for i in range(20)), 16)],
+    ids=["one-window", "reader-seam", "bounded"],
+)
+def test_mains_equal_transmissions_are_distinct(onsets, count):
+    iq, frame = _equal_energy(onsets)
+    rows = list(listen_mains.read(iq, mains.RATE, "mains-energy"))
+    assert len(rows) == count, "lost an equal CRC-checked transmission or counted one twice"
+    assert [delay for delay, _, _ in rows] == pytest.approx(onsets[:count], abs=0.0002)
+    assert all(
+        check == "myenergi CRC-16" and item["frame_hex"] == frame.hex() for _, check, item in rows
+    )
+
+
+def test_mains_equal_transmissions_keep_harvest_seam_ownership(tmp_path):
+    rate, centre = mains.RATE, 868_000_000
+    onsets = (1.991, 1.997, 2.009)
+    samples, frame = _equal_energy(onsets)
+    meta = write_scene(tmp_path, "repeats", samples, centre, rate)
+    requests = parse([f"{centre}:200000:packet-mains-energy"])
+    work = decode.Work(
+        tmp_path / "repeats.sigmf-meta",
+        meta,
+        requests,
+        0,
+        False,
+        tmp_path,
+        True,
+        raise_scan_errors=True,
+    )
+    results, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    rows = [
+        item for result in results.values() for kind, item in result.output if kind == "messages"
+    ]
+    assert len(rows) == len(onsets), "lost an equal CRC-checked transmission or counted one twice"
+    assert [item["sample_offset"] / rate for item in rows] == pytest.approx(onsets, abs=0.0002)
+    assert [item["window_first"] == 0 for item in rows] == [True, True, False]
+    assert all(item["passed"] and item["decoded"]["frame_hex"] == frame.hex() for item in rows)
+
+
 @pytest.mark.parametrize("damage", ["crc", "long-budget", "truncated", "unknown-length", "noise"])
 def test_mains_only_retains_in_budget_complete_checked_frames(damage):
     iq, _ = _energy(43 if damage == "unknown-length" else 30, bad=damage == "crc")
