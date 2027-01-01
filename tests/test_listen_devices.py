@@ -153,7 +153,7 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         for p, ok, check, raw, text, _ in stored
     )
     fields = [json.loads(row[-1])["decoded"] for row in stored]
-    assert all(row["certainty"] == "decoded" and "frame_hex" in row for row in fields)
+    assert all("frame_hex" in row for row in fields)
     if mode == "ble-adv":
         assert fields[0]["local_name"] == "QA"
         assert fields[0]["parties"][0]["scheme"] == "ble-addr"
@@ -165,6 +165,10 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         assert "rfpi" in fields[0] and "pari" in fields[0] and "fpn" in fields[0]
     elif mode == "ermes":
         assert fields[0]["addresses"] == [0x12345] and len(fields[0]["messages"]) == 1
+    # A successful wire check does not prove the recording-level noise bound.
+    assert all(row["certainty"] == "measured" for row in fields), (
+        "checked clear broadcasts must stay measured"
+    )
 
     requests = parse([f"{hz}:{width}:packet-{mode}"])
     for retain in (False, True):
@@ -174,7 +178,7 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         [result] = rows.values()
         assert (result.state, result.certainty, result.frames) == (
             "found",
-            Certainty.DECODED,
+            Certainty.MEASURED,
             count,
         )
         if not retain:
@@ -182,29 +186,30 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
             continue
         events = [item for kind, item in result.output if kind == "messages"]
         assert len(events) == count
-        assert all(item["passed"] and item["certainty"] == "decoded" for item in events)
+        assert all(item["passed"] and item["certainty"] == "measured" for item in events)
         actual = [item["decoded"] for item in events]
         assert sorted(json.dumps(row, sort_keys=True) for row in actual) == sorted(
             json.dumps(row, sort_keys=True) for row in fields
         )
 
 
-@pytest.mark.parametrize("first_corroborated", [False, True], ids=["measured-only", "mixed"])
-def test_clear_broadcast_harvest_certainty_across_cuts(tmp_path, first_corroborated):
+@pytest.mark.parametrize("first_all_checks", [False, True], ids=["single-check-trains", "mixed"])
+def test_clear_broadcast_harvest_certainty_across_cuts(tmp_path, first_all_checks):
     from tests.test_clear_payload_readers import _dect_burst
 
     rate, hz, width = 4_608_000, 1_897_344_000, 1_728_000
     iq = np.zeros(3 * rate, np.complex64)
     expected = []
     # Two trains land in different harvest cuts but in the same minute row.
-    for start, number, corroborated in ((0.2, 100, first_corroborated), (2.8, 200, False)):
+    # Even when all three wire checks pass, a cut is still only measured.
+    for start, number, all_checks in ((0.2, 100, first_all_checks), (2.8, 200, False)):
         for burst in range(3):
-            checked = corroborated or burst == 0
+            checked = all_checks or burst == 0
             wave = _dect_burst(0x8E, 0x6F0F000000 | (number + burst), corrupt=not checked)
             first = round(start * rate) + 201 + burst * 46_080
             iq[first : first + len(wave)] = wave
             if checked:
-                expected.append((number + burst, "decoded" if corroborated else "measured"))
+                expected.append(number + burst)
     write_scene(tmp_path, "trains", iq, hz, rate)
     source = tmp_path / "trains.sigmf-meta"
 
@@ -232,14 +237,14 @@ def test_clear_broadcast_harvest_certainty_across_cuts(tmp_path, first_corrobora
             fields = [json.loads(row[2]) for row in frames]
             assert len({event["window_first"] for event in fields}) == 2
             assert all((passed, check) == (1, "DECT A-field R-CRC") for passed, check, _ in frames)
-            assert [
-                (event["decoded"]["multiframe_number"], event["certainty"]) for event in fields
-            ] == expected
+            assert [event["decoded"]["multiframe_number"] for event in fields] == expected
             assert all(event["certainty"] == event["decoded"]["certainty"] for event in fields)
+            assert all(event["certainty"] == "measured" for event in fields), (
+                "checked clear broadcasts must stay measured"
+            )
         else:
             assert not frames
-        want = "decoded" if first_corroborated else "measured"
-        assert certainty == want, "harvest certainty must reflect the strongest checked cut"
+        assert certainty == "measured", "checked clear broadcasts must stay measured"
 
 
 def test_802154_secured_frame_keeps_clear_header_without_raw_payload(tmp_path):
@@ -291,9 +296,10 @@ def test_802154_secured_frame_keeps_clear_header_without_raw_payload(tmp_path):
     rows, errors, _, _ = decode.scan(work, None)
     assert not errors
     [result] = rows.values()
-    assert (result.state, result.certainty, result.frames) == ("found", Certainty.DECODED, 1)
+    assert (result.state, result.certainty, result.frames) == ("found", Certainty.MEASURED, 1)
     [(_, event)] = result.output
     assert "frame_hex" not in event["decoded"] and secret.hex() not in repr(event)
+    assert event["certainty"] == event["decoded"]["certainty"] == decoded["certainty"] == "measured"
 
 
 def test_voice_slice_cannot_mask_wide_packet(tmp_path):

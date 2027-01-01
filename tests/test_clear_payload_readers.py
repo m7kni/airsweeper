@@ -54,7 +54,7 @@ def test_ble_public_advertisement(channel, centre):
     assert delay == pytest.approx(173 / 4_000_000, abs=1e-6)
     assert check == "BLE CRC-24"
     assert row == {
-        "certainty": "decoded",
+        "certainty": "measured",
         "pdu_type": "ADV_NONCONN_IND",
         "channel": channel,
         "adva": "17:16:15:14:13:12",
@@ -80,6 +80,7 @@ def test_ble_ad_variants_and_rejections():
     iq, frame = _ble_frame(38, ad, kind=4)
     [(_, _, row)] = read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000)
     assert row["pdu_type"] == "SCAN_RSP"
+    assert row["certainty"] == "measured"
     assert row["manufacturer_id"] == 0xFFFF
     assert row["service_uuids"] == ["1234", "12345678"]
     assert row["local_name"] == "DEV"
@@ -153,7 +154,7 @@ def test_802154_public_beacon(mode):
         if mode == 2
         else {"scheme": "eui64", "role": "sender", "value": expected_addr}
     )
-    assert row["certainty"] == "decoded"
+    assert row["certainty"] == "measured"
     assert row["mac"]["frame_control"] == control
     assert row["mac"]["frame_type"] == "beacon"
     assert row["mac"]["sequence"] == 42
@@ -172,7 +173,7 @@ def test_802154_clear_data_and_secured_header_only():
     iq, frame = _wp_frame(control, b"\x07\xcd\xab" + dst_short + src_eui64 + b"\xde\xad")
     [(_, check, row)] = read(iq, 4_000_000, "ieee802154")
     assert check == "IEEE 802.15.4 FCS"
-    assert row["certainty"] == "decoded"
+    assert row["certainty"] == "measured"
     assert row["mac"]["frame_type"] == "data"
     assert row["mac"]["sequence"] == 7
     assert row["mac"]["destination_pan"] == "abcd"
@@ -190,7 +191,7 @@ def test_802154_clear_data_and_secured_header_only():
     mic = b"\xaa\xbb\xcc\xdd"
     iq_sec, _ = _wp_frame(sec_control, sec_header + secret + mic)
     [(_, _, sec_row)] = read(iq_sec, 4_000_000, "ieee802154")
-    assert sec_row["certainty"] == "decoded"
+    assert sec_row["certainty"] == "measured"
     assert sec_row["mac"]["frame_type"] == "data"
     assert sec_row["mac"]["sequence"] == 0x11
     assert sec_row["mac"]["destination_pan"] == "abcd"
@@ -207,7 +208,7 @@ def test_802154_clear_data_and_secured_header_only():
     # Clear legacy immediate ACK: no addresses, no parties key, full frame_hex kept.
     iq_ack, ack_frame = _wp_frame(0x0002, b"\x55")
     [(_, _, ack_row)] = read(iq_ack, 4_000_000, "ieee802154")
-    assert ack_row["certainty"] == "decoded"
+    assert ack_row["certainty"] == "measured"
     assert ack_row["mac"]["frame_type"] == "ack"
     assert ack_row["mac"]["sequence"] == 0x55
     assert "parties" not in ack_row
@@ -258,7 +259,7 @@ def test_dect_fixed_part_a_field_only():
     rows = list(read(_dect_train(headers), 4_608_000, "dect"))
     assert len(rows) == 3 and all(check == "DECT A-field R-CRC" for _, check, _ in rows)
     identity, capabilities, timing = (row for _, _, row in rows)
-    assert identity["certainty"] == "decoded"
+    assert identity["certainty"] == "measured"
     assert identity["ari_class"] == "A"
     assert identity["rfpi"] == f"{rfpi:010x}"
     assert identity["pari"] == f"{pari:09x}"
@@ -270,11 +271,11 @@ def test_dect_fixed_part_a_field_only():
         {"scheme": "dect-rfpi", "role": "sender", "value": f"{rfpi:010x}"}
     ]
     assert len(identity["frame_hex"]) == 16
-    assert capabilities["certainty"] == "decoded"
+    assert capabilities["certainty"] == "measured"
     assert capabilities["physical_mac_capabilities"] == 1 << 14
     assert capabilities["higher_layer_capabilities"] == 0x1234
     assert len(capabilities["frame_hex"]) == 16
-    assert timing["certainty"] == "decoded"
+    assert timing["certainty"] == "measured"
     assert timing["multiframe_number"] == 0x345678
     assert len(timing["frame_hex"]) == 16
 
@@ -287,7 +288,7 @@ def test_dect_class_b_and_single_crc_measured():
     rows = list(read(_dect_train([(0x6E, rfpi_b)] * 3), 4_608_000, "dect"))
     assert len(rows) == 3
     row = rows[0][2]
-    assert row["certainty"] == "decoded"
+    assert row["certainty"] == "measured"
     assert row["ari_class"] == "B"
     assert row["rfpi"] == f"{rfpi_b:010x}"
     assert row["pari"] == f"{pari_b:08x}"
@@ -302,6 +303,7 @@ def test_dect_class_b_and_single_crc_measured():
     rfpi_c = (1 << 39) | (pari_c << 8) | 0x9A
     rows_c = list(read(_dect_train([(0x6E, rfpi_c)] * 3), 4_608_000, "dect"))
     assert len(rows_c) == 3 and rows_c[0][2]["ari_class"] == "C"
+    assert all(row["certainty"] == "measured" for _, _, row in rows_c)
     assert rows_c[0][2]["poc"] == 0x2345 and rows_c[0][2]["fpn"] == 0x67
     assert rows_c[0][2]["pari"] == f"{pari_c:08x}" and rows_c[0][2]["rfpi"] == f"{rfpi_c:010x}"
 
@@ -352,7 +354,7 @@ def test_dect_keeps_interleaved_short_slots(first_frame):
         iq[at : at + len(wave)] += wave
     rows = list(read(iq, rate, "dect"))
     assert [(row["certainty"], row["multiframe_number"]) for _, _, row in rows] == [
-        ("decoded", value) for _, value in expected
+        ("measured", value) for _, value in expected
     ], "Interleaved DECT slots must each be reported once in sample order"
     assert all(check == "DECT A-field R-CRC" for _, check, _ in rows)
     assert [delay * rate for delay, _, _ in rows] == pytest.approx(
@@ -457,7 +459,7 @@ def test_ermes_checked_address_and_message_framing():
     [(delay, check, row)] = read(iq, 50_000, "ermes")
     assert delay == pytest.approx(320 / 50_000, abs=0.0002)
     assert check == "ERMES BCH(30,18)"
-    assert row["certainty"] == "decoded"
+    assert row["certainty"] == "measured"
     assert row["addresses"] == [init_addr, 0x0BEEF]
     assert row["address_partition_words"] == 5
     assert row["apt_count"] == 3
@@ -490,10 +492,10 @@ def test_ermes_checked_address_and_message_framing():
         0, addresses=[init_addr, 0x0BEEF], messages=[msg1, msg2], corrupt_msg_word=1
     )
     [(_, _, row_bad)] = read(iq_bad_msg, 50_000, "ermes")
-    assert row_bad["certainty"] == "decoded"
+    assert row_bad["certainty"] == "measured"
     assert [m["local_address"] for m in row_bad["messages"]] == [local_addr2]
 
-    # Near-miss: damaged APT fails address partition proof -> stays measured, no addresses.
+    # A damaged APT leaves only measured system information, with no addresses.
     iq_bad_apt = _ermes_batch(0, addresses=[init_addr], messages=[msg1], bad_apt=True)
     [(_, _, row_apt)] = read(iq_bad_apt, 50_000, "ermes")
     assert row_apt["certainty"] == "measured"
@@ -502,7 +504,7 @@ def test_ermes_checked_address_and_message_framing():
     # Empty address partition (5 APTs) with a 1-word segment too short for a 36-bit header.
     iq_empty = _ermes_batch(0, addresses=[], messages=[[0x15555]])
     [(_, _, row_empty)] = read(iq_empty, 50_000, "ermes")
-    assert row_empty["certainty"] == "decoded"
+    assert row_empty["certainty"] == "measured"
     assert row_empty["addresses"] == [] and row_empty["apt_count"] == 5
     assert "messages" not in row_empty
 
@@ -547,7 +549,7 @@ def clear_broadcast_iq(mode):
 )
 def test_noise_yields_no_records(family, mode, rate, context):
     mod = import_module(f"airsweeper.listen_{family}")
-    assert mod.recording_false_positive_bound(86_400) < 1e-6
+    # A small noise control checks rejection, not a recording-level probability bound.
     for seed in range(6):
         rng = np.random.default_rng(seed)
         iq = (rng.normal(size=(2, rate // 10)) * [1 if seed % 2 else 0.5]).astype(np.float32)
