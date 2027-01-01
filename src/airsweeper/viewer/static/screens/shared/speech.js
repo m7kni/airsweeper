@@ -96,7 +96,7 @@ export function playSpeech(row) {
   }, { cls: "small play-all", icon: "play" });
 }
 
-export const loadSpeech = async (signal) => (await get("/coverage", {}, signal)).speech_queue;
+export const loadSpeech = (signal) => get("/coverage/speech", {}, signal);
 const unavailable = (report) => report?.state === "too_large" ? TOO_LARGE : UNAVAILABLE;
 
 export function speechProgress(report) {

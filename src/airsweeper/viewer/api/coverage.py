@@ -179,6 +179,13 @@ async def coverage(request: Request) -> JSONResponse:
     )
 
 
+async def speech_progress(request: Request) -> JSONResponse:
+    """Count shared speech work without loading word or meaning coverage."""
+    async with tables(request.app.state.db.read()) as conn:
+        speech = await speech_status.project(conn)
+    return JSONResponse(speech.counts())
+
+
 async def _hourly(request: Request, day: str) -> JSONResponse:
     try:
         chosen = date.fromisoformat(day)
@@ -292,6 +299,7 @@ async def query(request: Request) -> JSONResponse:
 routes = [
     Route("/coverage", coverage),
     Route("/coverage/gaps", gaps),
+    Route("/coverage/speech", speech_progress),
     Route("/meaning/settings", save, methods=["POST"]),
     Route("/meaning/index", index, methods=["POST"]),
     Route("/meaning/query", query, methods=["POST"]),

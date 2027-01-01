@@ -158,7 +158,13 @@ async def project(conn: AsyncConnection) -> Projection:
     links. Fresh ungrouped calls are not yet allowed; a copy set with any work left is
     waiting even if some copies already have text. Offline models do not advertise work.
     """
-    tables = ("radio.transcript_model", "radio.transcript", "radio.conversation_members")
+    # Without stored reception choices, a loader-only copy cannot promise the same work units.
+    tables = (
+        "radio.transcript_model",
+        "radio.transcript",
+        "radio.conversation_members",
+        "viewer.reception_choice",
+    )
     if len(await refresh.existing(conn, *tables)) != len(tables):
         return Projection("unavailable")
     routes = await conn.execute(
