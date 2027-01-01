@@ -7,7 +7,7 @@ from hashlib import sha256
 
 from psycopg.types.json import Jsonb
 
-from airsweeper import listen_search, listen_store
+from airsweeper import listen_search, listen_store, telemetry_replay
 from airsweeper.harvest import leases, replica
 from airsweeper.synth.srd import mbus_format_b
 from tests.viewer import data
@@ -54,7 +54,7 @@ def test_replay_clear_frames(postgres, tmp_path):
     command = [
         sys.executable,
         "-m",
-        "airsweeper.viewer.telemetry_replay",
+        telemetry_replay.__name__,
         "--dsn-file",
         str(dsn),
         "--recording-id",
@@ -129,7 +129,7 @@ def _guard_command(dsn, recording, *action):
         [
             sys.executable,
             "-m",
-            "airsweeper.viewer.telemetry_replay",
+            telemetry_replay.__name__,
             "--dsn-file",
             str(dsn),
             "--protocol",

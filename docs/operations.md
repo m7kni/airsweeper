@@ -704,7 +704,7 @@ exclusive stop. This example uses invented values. Replace them and supply a
 private connection settings file readable only by its owner.
 
 ```sh
-python -m airsweeper.viewer.telemetry_replay --dsn-file ./offline-copy.dsn \
+python -m airsweeper.telemetry_replay --dsn-file ./offline-copy.dsn \
   --protocol wmbus --recording-id 42 \
   --start 2025-01-05T00:00:00Z --stop 2025-01-05T00:05:00Z --limit 100
 ```
