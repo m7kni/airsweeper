@@ -3,12 +3,116 @@
 import tomllib
 from pathlib import Path
 
+from airsweeper.slicing import DME_MARGIN_HZ, MODE_S, dme_channels
+
 from . import parse
 from .decode import EXTRA, registry
 from .mobile import MIN_WIDTH
 from .stream import Tuning
 
 _MAX_WINDOWS = 256
+_TV_WIDTH = 8_000_000
+# The 8 MHz UHF channel grid in the UK band plan, not a transmitter list.
+_TV_CENTRES = range(474_000_000, 694_000_000, _TV_WIDTH)
+_NATIVE_WIDTHS = {
+    "packet-ads-b": 2 * MODE_S.margin_hz,
+    "packet-mode-s": 2 * MODE_S.margin_hz,
+    "packet-acars": 12_500,
+    "packet-vdl2": 25_000,
+    "packet-dme": 2 * DME_MARGIN_HZ,
+    "packet-dsc-vhf": 16_000,
+    "packet-ax25": 16_000,
+    "listen-aprs": 16_000,
+    "gen2-query": 500_000,
+    "dvbt-tps": _TV_WIDTH,
+}
+_NAV_WIDTHS = {"vor": 23_000, "ils": 5_000, "ndb": 4_000}
+_NATIVE_RATES = {
+    "packet-ads-b": 2_000_000,
+    "packet-mode-s": 2_000_000,
+    "packet-dme": 2_000_000,
+    "gen2-query": 2_000_000,
+    "dvbt-tps": _TV_WIDTH,
+}
+# Known allocations only. Select the reader explicitly to try an allocation with
+# no matching scan result. Other regional channels can be given in the rules file.
+_FIXED = {
+    "packet-ads-b": (MODE_S.hz,),
+    "packet-mode-s": (MODE_S.hz,),
+    "packet-acars": (131_525_000, 131_725_000, 131_825_000),
+    "packet-vdl2": range(136_700_000, 137_000_000, 25_000),
+    "packet-dsc-vhf": (156_525_000,),
+    "packet-ax25": (144_390_000, 144_800_000),
+    "listen-aprs": (144_390_000, 144_800_000),
+    "packet-wmbus": (868_300_000, 868_950_000),  # S1 and T1/C1
+    "gen2-query": (865_700_000, 866_300_000, 866_900_000, 867_500_000),
+    "dvbt-tps": _TV_CENTRES,
+}
+
+
+def native_minimum(name):
+    """Minimum sample rate for a native automatic channel."""
+    return _NATIVE_RATES.get(name, 0)
+
+
+def _native_width(name, hz):
+    if name == "packet-wmbus":
+        if abs(hz - 868_300_000) <= 100_000:
+            return 240_000  # S1 is narrower than T1/C1.
+        if abs(hz - 868_950_000) <= 100_000:
+            return 500_000
+    return _NATIVE_WIDTHS.get(name, 0)
+
+
+def finding_tunings(kind, name, hz, width):
+    """Give native readers enough passband even when the scan saw only part of a signal."""
+    if name == "dvbt-tps":
+        # A wide finding may cover several multiplexes. Never read them as one
+        # tuning: the TPS search reports only its first checked result.
+        tiles = [
+            Tuning(centre, _TV_WIDTH)
+            for centre in _TV_CENTRES
+            if 2 * abs(centre - hz) < max(width, _TV_WIDTH)
+        ]
+        return tiles or [Tuning(hz, _TV_WIDTH)]
+    if name == "packet-nav-ident":
+        width = max(width, _NAV_WIDTHS.get(kind, 0))
+    elif name == "packet-ax25" and kind == "ax25-9600":
+        width = max(width, 20_000)
+    else:
+        width = max(width, _native_width(name, hz))
+    if name in {"packet-ads-b", "packet-mode-s"} and abs(hz - MODE_S.hz) <= MODE_S.margin_hz:
+        hz = MODE_S.hz
+    return [Tuning(hz, width)]
+
+
+def add_native(meta, selected, choices, note):
+    """Try allocated channels for explicitly requested native readers, even on a quiet scan."""
+    usable = min(meta.usable_hz or meta.rate_hz, meta.rate_hz)
+    for name in sorted(set(selected)):
+        if meta.rate_hz < native_minimum(name):
+            continue
+        if name == "packet-dme":
+            tunings = [
+                Tuning(mhz * 1_000_000, _NATIVE_WIDTHS[name])
+                for mhz in dme_channels(meta.centre_hz, usable)
+            ]
+        elif name == "packet-nav-ident":
+            # ICAO Annex 10: shared VOR/localiser raster below 112 MHz.
+            tunings = [
+                Tuning(
+                    hz,
+                    _NAV_WIDTHS["ils" if hz < 112_000_000 and hz % 200_000 >= 100_000 else "vor"],
+                )
+                for hz in range(108_000_000, 118_000_000, 50_000)
+            ]
+        else:
+            tunings = [Tuning(hz, _native_width(name, hz)) for hz in _FIXED.get(name, ())]
+        for tune in tunings:
+            key = tune.centre, name
+            if key not in choices and tune.covered(meta):
+                choices[key] = tune.width, None
+                note(f"allocation: added {tune.centre}:{tune.width}:{name}")
 
 
 class RuleError(ValueError):

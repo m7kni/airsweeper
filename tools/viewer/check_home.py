@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from airsweeper.harvest import evidence
 from airsweeper.viewer.edits import suggestions
 from tests.viewer.data import servers
-from tests.viewer.data.suggestions import targets
+from tests.viewer.data.suggestions import candidate, targets
 from tools.viewer.check_edits import activate
 from tools.viewer.check_search import prepare
 from tools.viewer.run import Viewer
@@ -66,15 +66,28 @@ def _fixtures(viewer: Viewer) -> None:
     )
     pg.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA radio TO {servers.READER}")
     prepare(viewer)
+    _load_suggestions(viewer)
+
+
+def _load_suggestions(viewer: Viewer, *, extra: int = 0) -> None:
+    rows = targets()
+    rows[1]["candidates"].extend(candidate(f"EX Proposal {i}") for i in range(extra))
     with TemporaryDirectory() as folder:
         source = Path(folder) / "invented.json"
-        source.write_text(json.dumps({"version": 1, "suggestions": targets()}))
+        source.write_text(json.dumps({"version": 1, "suggestions": rows}))
         source.chmod(0o600)
         suggestions.load(viewer.pg.info.dsn, source)
 
 
 def _card(page: Page, title: str) -> Locator:
     return page.locator("section").filter(has=page.get_by_role("heading", name=title, exact=True))
+
+
+def _suggestion_count(queue: Locator, spoken: str, visible: str) -> None:
+    names = queue.get_by_role("link", name=f"Open name suggestions: {spoken}", exact=True)
+    expect(names, "Home must count open proposals, not subjects").to_be_visible()
+    expect(names.get_by_text(visible, exact=True)).to_be_visible()
+    expect(names).to_have_attribute("href", "#/tags?tab=names")
 
 
 def _query(anchor: Locator) -> dict[str, list[str]]:
@@ -139,7 +152,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(open_following).to_have_attribute("href", "#/following")
     more = queue.get_by_text("Following and name suggestions", exact=True)
     press(more)
-    expect(queue.get_by_role("link", name="Open name suggestions: 3")).to_be_visible()
+    # The fixture has three subjects, but one has two proposals, so four are open.
+    _suggestion_count(queue, "4", "4")
     expect(queue.get_by_role("link", name="Unread following items: 0")).to_be_visible()
     press(queue.get_by_text("Find something to follow"))
     quick = queue.get_by_role("link", name="DMR talkgroup EX-TG7")
@@ -179,6 +193,14 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     press(more)
     expect(queue.get_by_role("link", name="Unread following items: 6")).to_be_visible()
     expect(queue.get_by_text("Find something to follow")).to_have_count(0)
+
+    # Cross the overview cap with 10,001 open proposals, still on only three subjects.
+    _load_suggestions(viewer, extra=9_997)
+    page.reload()
+    press(more)
+    _suggestion_count(queue, "more than 10,000", "10,000+")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _suggestion_count(queue, "more than 10,000", "10,000+")
 
 
 def check(page: Page, viewer: Viewer) -> None:

@@ -36,7 +36,17 @@ def _aprs(data: bytes, protocol: str, sample: int = 0) -> Fix | None:
     fields = report(data, "")
     if not fields or "latitude" not in fields:
         return None
-    return Fix(protocol, fields["latitude"], fields["longitude"], sample)
+    # D-PRS GPS-A carries an APRS packet. `report` has already converted
+    # feet and knots and kept wind measurements separate from station motion.
+    return Fix(
+        protocol,
+        fields["latitude"],
+        fields["longitude"],
+        sample,
+        altitude_m=fields.get("altitude_m"),
+        speed_kmh=fields.get("speed_kmh"),
+        course_deg=fields.get("course_deg"),
+    )
 
 
 # The file bank tapers from 8.5 to 10.5 kHz. An array may still contain

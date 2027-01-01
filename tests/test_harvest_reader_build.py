@@ -77,6 +77,13 @@ def test_reader_input_selection(tmp_path, monkeypatch, capsys):
         ("viewer/layout.toml", set()),
         ("web/app.py", set()),
         ("live/service.py", set()),
+        (
+            "harvest/broadcast.py",
+            {"broadcast-fm", "metadata-dab", "metadata-gsm", "metadata-rds", "metadata-wfm"},
+        ),
+        # The OFDM module imports dab_fic when the weak-mode module loads.
+        ("dab_fic.py", {"metadata-dab", "ft4", "freedv-rade", "js8"}),
+        ("listen_gsm_broadcast.py", {"metadata-gsm"}),
         ("harvest/mobile.py", {"metadata-lte", "metadata-nr"}),
         ("station_search.py", {"metadata-lte"}),
         ("nr_search.py", {"metadata-nr"}),
@@ -364,6 +371,7 @@ def test_unclassified_release_inputs_are_shared():
         ),
         pytest.param("detectors/amateur.py", {"listen-sstv"}, id="clear-sstv"),
         ("listen_wefax.py", {"listen-wefax"}),
+        ("listen_amateur.py", {"listen-wefax", "listen-sstv"}),
         ("gen2.py", {"gen2-query"}),
     ],
 )
@@ -408,11 +416,7 @@ def test_reader_input_families(monkeypatch, dependency, affected):
         old = {"files": {dependency: "a" * 64}, "tools": tools}
         new = {"files": {dependency: "b" * 64}, "tools": tools}
         planned = {name for name in readers if dependency in differences(old, new, name)}
-        # WEFAX belongs to LISTEN_DEVICES only. The move planner falls back
-        # to all files for names outside the harvest registry.
-        assert (saved, planned) == (affected, affected | {"listen-wefax"}), (
-            "wrong saved or planned helper consumers"
-        )
+        assert (saved, planned) == (affected, affected), "wrong saved or planned helper consumers"
     finally:
         build.cache_clear()
 

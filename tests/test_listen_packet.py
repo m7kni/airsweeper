@@ -70,10 +70,11 @@ def test_packet_cli(tmp_path, capsys, mode):
                 db.execute("select fields,raw from messages where passed=1 order by id").fetchall()
             )
     assert outputs[0] and outputs[0] == outputs[1]
+    # AX.25 combines checked APRS fields with 9600-baud link callsigns.
+    versions = {"ax25": 5, "il2p": 4, "fx25": 4, "pocsag-512-batch": 3}
     for fields, raw in outputs[0]:
         row = json.loads(fields)
-        # Batch page assembly is version 3; the packet FEC readers have their own revision.
-        assert row["decoder_version"] == (3 if mode == "pocsag-512-batch" else 4)
+        assert row["decoder_version"] == versions[mode]
         if mode == "pocsag-512-batch":
             assert row["decoded"]["valid_words"] == 5
         else:
@@ -107,6 +108,26 @@ def test_packet_cli_keeps_identical_receptions_once(tmp_path, mode):
         if saved is not None:
             assert rows == saved
         saved = rows
+
+
+def test_g3ruh_keeps_both_link_parties_and_aprs_fields():
+    connected = hdlc.ax25("TEST2", "TEST1", 0, 0xF0, b"Invented link message")
+    position = hdlc.ax25("APZTST", "TEST1", 3, 0xF0, b"!0000.00N/00000.00E>090/010/A=001000")
+    iq = hdlc.transmissions(
+        np.random.default_rng(19), 1, lambda _: [connected, position], hdlc.g3ruh, 40
+    )
+    checked = {
+        bytes.fromhex(row["frame_hex"]): row
+        for _, check, row in listen_fields.packets(iq, hdlc.RATE, "ax25")
+        if check == "AX.25 FCS and addresses" and row["speed"] == 9600
+    }
+    sender = {"scheme": "callsign", "role": "sender", "value": "TEST1-1"}
+    receiver = {"scheme": "callsign", "role": "receiver", "value": "TEST2"}
+    assert checked[connected]["parties"] == [sender, receiver]
+    fix = checked[position]
+    assert fix["parties"] == [sender]  # The APRS destination is not the recipient.
+    assert (fix["report"]["latitude"], fix["report"]["longitude"]) == (0, 0)
+    assert (fix["speed_kmh"], fix["course_deg"], fix["altitude_m"]) == (18.52, 90, 304.8)
 
 
 def test_weak_batches():

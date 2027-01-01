@@ -550,6 +550,192 @@ def test_checked_positions_only():
         assert not list(checked(mode, "GPS: (0, 0);"))
 
 
+@pytest.mark.parametrize("mode", ["dstar", "m17"])
+def test_checked_voice_motion_saved(tmp_path, monkeypatch, mode):
+    from contextlib import closing
+
+    from airsweeper.synth.dstar import channel as dstar_channel
+    from airsweeper.synth.hdlc import fcs
+
+    if mode == "dstar":
+        # D-PRS GPS-A: APRS course/knots and altitude in feet.
+        def dprs(info):
+            body = b"TEST1>APRS:" + info + b"\r"
+            return f"$$CRC{int.from_bytes(fcs(body), 'little'):04X},".encode() + body
+
+        report = dprs(b"!0000.00N/00000.00E>090/010/A=001000")
+        absent = dprs(b"!0000.60N/00000.00E>")
+        damaged = absent.replace(b"00.60N", b"01.20N")
+        good, missing, bad = ("DATA: " + s.decode().strip() for s in (report, absent, damaged))
+        iq = dstar_channel(sentence=report)
+        expected = (304.8, 18.52, 90)
+        format_ = "dstar-dprs"
+    else:
+        # M17 2.2 GNSS META: valid altitude and velocity; 979 half metres
+        # above -500 m and zero speed/course. The second fix has position only.
+        def link(meta):
+            bits = np.r_[f.m17_setup()[:96], f.bits_of(0x25, 16), f.hex_bits(meta)]
+            return np.r_[bits, f.bits_of(f.crc(bits, 0x5935, 16, 0xFFFF), 16)]
+
+        setup = link("00e00000000000000003d3000000")
+        absent = link("0080000100000000000000000000")
+        damaged = absent.copy()
+        damaged[140] ^= 1
+        good, missing, bad = (
+            "LSF: " + "".join(f"[{n:02X}]" for n in np.packbits(bits))
+            for bits in (setup, absent, damaged)
+        )
+        with monkeypatch.context() as synth:
+            synth.setattr(f, "m17_setup", lambda: setup)
+            iq = f.make_m17(np.random.default_rng(5), 1.3)
+        expected = (-10.5, 0, 0)
+        format_ = "m17"
+
+    # Stand in only for the optional external binary. Real sync, checked log
+    # parsing, native timing and the CLI's position writer still run.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    log = f"{good}\n{good}\n{missing}\n{missing}\n{bad}"
+    _tool(tmp_path, "dsd-fme", f"from pathlib import Path\nPath('events').touch()\nprint({log!r})")
+    _tool(tmp_path, "ffmpeg", "raise SystemExit(3)")  # This fixture produces no audio.
+    write_scene(tmp_path / "recordings", "invented", iq, HZ, RATE)
+    path = tmp_path / "out" / "listen.db"
+    args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--database", str(path)]
+    previous = None
+    if mode == "m17":
+        from airsweeper import listen
+
+        # Old explicit M17 runs had no reader revision. A later save must
+        # replace the old checkpoint, not keep a position lacking motion.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(listen, "_reader_revision", lambda _: None)
+            assert cli.main([*args, "--save-data"]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            (previous,) = db.execute("SELECT key FROM progress").fetchone()
+
+    for extra in (["--save-data"], [], ["--save-data"]):
+        assert cli.main([*args, *extra]) == 0
+        with closing(sqlite3.connect(path)) as db:
+            matched, estimated = db.execute(
+                """SELECT p.altitude,p.speed,p.course,m.fields,m.passed,p.format
+                FROM positions p JOIN messages m ON p.message=m.id ORDER BY p.latitude"""
+            ).fetchall()
+            ((current,),) = db.execute("SELECT key FROM progress").fetchall()
+        assert matched[:3] == pytest.approx(expected), "missing checked voice position motion"
+        assert current != previous
+        assert matched[4:] == estimated[4:] == (1, format_)
+        assert "time_window_s" not in json.loads(matched[3])
+        assert estimated[:3] == (None, None, None)
+        fields = json.loads(estimated[3])
+        assert fields["time_basis"] == "range" and fields["time_window_s"] > 0
+
+
+def _dprs_position_train():
+    from airsweeper.synth.hdlc import fcs
+
+    def sentence(extension):
+        body = b"TEST1>APRS:!0000.00N/00000.00E>" + extension + b"\r"
+        return f"$$CRC{int.from_bytes(fcs(body), 'little'):04X},".encode() + body
+
+    motion, bare = sentence(b"090/010"), sentence(b"")
+    bits = f.dstar_bits(np.random.default_rng(7), 63)
+    # Three consecutive slow-data superframes in one transmission. Each
+    # sends one GPS-A report in chunks of at most five bytes.
+    for index, data in enumerate((motion, bare, motion)):
+        for block, start in enumerate(range(0, len(data), 5)):
+            chunk = data[start : start + 5]
+            payload = bytes([0x30 | len(chunk)]) + chunk.ljust(5, b"f")
+            coded = f.low_bit_first(
+                bytes(a ^ b for a, b in zip(payload, b"\x70\x4f\x93" * 2, strict=True))
+            )
+            at = 79 + 660 + 96 * (21 * index + 1 + 2 * block) + 72
+            bits[at : at + 24], bits[at + 96 : at + 120] = coded[:24], coded[24:]
+    iq = f.one_over(f.gfsk(bits, 10, RATE, 1200.0, 0.5), 1.7)
+    # CRCs pass on the two extra log entries, but neither motion tuple is on the RF train.
+    unmatched = (sentence(b"270/010"), sentence(b"090/010/A=001000"))
+    log = "\n".join("DATA: " + s.decode().strip() for s in (motion, bare, motion, *unmatched))
+    return iq, log
+
+
+def _m17_position_train(monkeypatch):
+    def link(meta):
+        bits = np.r_[f.m17_setup()[:96], f.bits_of(0x25, 16), f.hex_bits(meta)]
+        return np.r_[bits, f.bits_of(f.crc(bits, 0x5935, 16, 0xFFFF), 16)]
+
+    motion = link("00e00000000000000003d3000000")
+    bare = link("0080000000000000000000000000")
+    unmatched = link("00e00000000000000003d3001000")  # Half a km/h, not zero.
+    waves = []
+    for setup in (motion, bare):
+        with monkeypatch.context() as synth:
+            synth.setattr(f, "m17_setup", lambda setup=setup: setup)
+            waves.append(f.m17_bits(np.random.default_rng(5), 18))
+    # Use the first LSF and six voice frames, then switch GNSS META for one
+    # six-frame LICH cycle and switch back, without restarting the stream.
+    full, missing = waves
+    first, second = 8 * 384, 14 * 384
+    bits = np.r_[full[:first], missing[first:second], full[second:]]
+    iq = f.one_over(f.four_level(bits, 10, RATE, 800, f.rrc_taps(10, 0.5, 12)), 1.3)
+    log = "\n".join(
+        "LSF: " + "".join(f"[{n:02X}]" for n in np.packbits(setup))
+        for setup in (motion, bare, motion, unmatched)
+    )
+    return iq, log
+
+
+@pytest.mark.parametrize("mode", ["dstar", "m17"])
+def test_voice_position_times_use_checked_motion(tmp_path, monkeypatch, mode):
+    from contextlib import closing
+
+    if mode == "dstar":
+        iq, log = _dprs_position_train()
+        motion = (None, 18.52, 90)
+        unmatched = [(None, 18.52, 270), (304.8, 18.52, 90)]
+        intervals = (0.42, 0.84)
+    else:
+        iq, log = _m17_position_train(monkeypatch)
+        motion = (-10.5, 0, 0)
+        unmatched = [(-10.5, 0.5, 0)]
+        intervals = (0.28, 0.52)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _tool(tmp_path, "dsd-fme", f"from pathlib import Path\nPath('events').touch()\nprint({log!r})")
+    _tool(tmp_path, "ffmpeg", "raise SystemExit(3)")
+    write_scene(tmp_path / "recordings", "invented", iq, HZ, RATE)
+    path = tmp_path / "out" / "listen.db"
+    args = ["listen", "440", "--mode", mode, "--data", str(tmp_path), "--database", str(path)]
+    assert cli.main([*args, "--save-data"]) == 0
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute(
+            """SELECT m.utc,p.altitude,p.speed,p.course,m.fields
+            FROM positions p JOIN messages m ON p.message=m.id ORDER BY m.utc"""
+        ).fetchall()
+
+    exact = [
+        (when, (a, s, c))
+        for when, a, s, c, fields in rows
+        if "time_basis" not in json.loads(fields)
+    ]
+    assert [value for _, value in exact] == [motion, (None, None, None), motion], (
+        "cross-assigned voice position timestamps"
+    )
+    first = utc(exact[0][0])
+    assert [(utc(when) - first).total_seconds() for when, _ in exact[1:]] == pytest.approx(
+        intervals, abs=0.005
+    )
+    estimates = [
+        (a, s, c, json.loads(fields))
+        for _, a, s, c, fields in rows
+        if "time_basis" in json.loads(fields)
+    ]
+    assert {(a, s, c) for a, s, c, _ in estimates} == set(unmatched)
+    assert len(estimates) == len(unmatched)
+    assert all(
+        fields["time_basis"] == "range" and fields["time_window_s"] > 0 for *_, fields in estimates
+    )
+
+
 def test_aprs_cli(tmp_path):
     iq = mix([Placement(generators()["aprs"], HZ, 30)], HZ, RATE, 12, np.random.default_rng(1))
     write_scene(tmp_path / "recordings", "a", iq, HZ, RATE)

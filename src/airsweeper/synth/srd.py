@@ -817,11 +817,11 @@ GENERATORS = (
 )
 
 
-def knx(*, bad: bool = False) -> IQ:
-    """Invented KNX RF Ready addressing with S-mode Manchester coding."""
-    block = [0x94, 0x12, 0x34, 0x56, 0x78, 0x60, 0, 0x80, 0]
-    first = [9 + len(block), 0x44, 0xFF, 3, 1, 2, 3, 4, 5, 6]
-    frame = first + _mbus_crc(first) + block + _mbus_crc(block)
+def knx(*, bad: bool = False, block: bytes = bytes.fromhex("94 1234 5678 60 008000")) -> IQ:
+    """Invented KNX RF Ready with a single continuation block and S-mode Manchester coding."""
+    tail = list(block)
+    first = [9 + len(tail), 0x44, 0xFF, 3, 1, 2, 3, 4, 5, 6]
+    frame = first + _mbus_crc(first) + tail + _mbus_crc(tail)
     frame[-1] ^= int(bad)
     data = _bits(frame)
     bits = np.concatenate(
@@ -834,9 +834,9 @@ def knx(*, bad: bool = False) -> IQ:
     return gfsk(bits, 16, 32768 * 16, 50000, 0)
 
 
-def erp1(*, legacy: bool = False, bad: bool = False) -> IQ:
-    """EnOcean ERP1 v1.2 sections 1.7 to 1.9 and 4.3. A four-byte telegram."""
-    packet = [0xA5, 16, 32, 48, 64, 1, 2, 3, 4, 0 if legacy else 128]
+def erp1(*, legacy: bool = False, bad: bool = False, rorg: int = 0xA5) -> IQ:
+    """EnOcean ERP1 v1.2 sections 1.7 to 1.9 and 4.3. A four-byte fixture."""
+    packet = [rorg, 16, 32, 48, 64, 1, 2, 3, 4, 0 if legacy else 128]
     check = sum(packet) & 255 if legacy else crc(_bits(packet), 7, 8)
     packet.append(check ^ int(bad))
     bits = "101010101001"
