@@ -15,6 +15,7 @@ from tools.viewer.run import Viewer
 EDITS = True
 CHANNEL = 452_123_451
 PAGE_CHANNEL = CHANNEL + 100_000
+PAGE_SIZE = 50
 PAGE_CALLS = 53
 MODES = {
     "marine-fm": "Marine FM",
@@ -94,14 +95,23 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(count(page)).to_have_text(f"{PAGE_CALLS} items")
     settled(page)
     wanted = [by_file[f"ex-page-{i}.mp3"] for i in reversed(range(PAGE_CALLS))]
-    expect(rows(page)).to_have_count(50)
-    assert shown(page) == wanted[:50]
-    press(action("Show more"))
-    expect(rows(page)).to_have_count(PAGE_CALLS)
+    entries = rows(page)
+    expect(entries).to_have_count(PAGE_SIZE)
+    assert shown(page) == wanted[:PAGE_SIZE]
+    more = action("Show more")
+    if keyboard_only:
+        # Move between calls without tabbing through every checkbox and play button.
+        viewer.tab_to(page, entries.first)
+        for _ in range(PAGE_SIZE - 1):
+            page.keyboard.press("j")
+        expect(entries.last).to_be_focused()
+        viewer.tab_to(page, more, most=3)
+    press(more)
+    expect(entries).to_have_count(PAGE_CALLS)
     expect(page.get_by_text(re.compile(r"^That is everything"))).to_be_visible()
     assert shown(page) == wanted
     if keyboard_only:
-        expect(rows(page).nth(50)).to_be_focused()
+        expect(entries.nth(PAGE_SIZE)).to_be_focused()
     return_to_search()
     expect(action("Follow")).to_be_visible()
     press(action(f"Tag {PAGE_CALLS} items"))
