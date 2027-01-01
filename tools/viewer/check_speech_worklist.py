@@ -104,16 +104,19 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     page.go_back()
     expect(failure).to_be_visible()
 
-    visit(page, viewer, "#/recordings?tab=operations")
+    with page.expect_response(
+        lambda r: urlsplit(r.url).path == "/api/v1/coverage/speech"
+    ) as progress:
+        visit(page, viewer, "#/recordings?tab=operations")
     waiting = model_state(f"{AIR}: 51 waiting")
     expect(waiting).to_be_visible()
     with page.expect_response(lambda r: urlsplit(r.url).path == f"{BASE}/count") as counted:
         press(waiting)
         settled(page)
-    assert json.loads(parse_qs(urlsplit(counted.value.url).query)["speech"][0]) == {
-        "model": AIR,
-        "state": "waiting",
-    }
+    expected = {"model": AIR, "state": "waiting"}
+    if generation := progress.value.json().get("generation"):
+        expected["generation"] = generation
+    assert json.loads(parse_qs(urlsplit(counted.value.url).query)["speech"][0]) == expected
     expect(count(page)).to_have_text("51 calls")
     assert shown(page) == [refs[f"ex-air-{i}.mp3"] for i in range(50, 0, -1)]
     press(page.get_by_role("button", name="Show more"))
@@ -153,6 +156,7 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     with page.expect_response(lambda r: urlsplit(r.url).path == f"{BASE}/freeze") as frozen:
         press(page.get_by_role("button", name="Tag all matches", exact=True))
     body = frozen.value.request.post_data_json
+    assert isinstance(body, dict)
     assert body["speech"] == {"model": GENERAL, "version": "example-v1", "score_below": 0.5}
     assert body["marker"] == listing["marker"]
     selection = frozen.value.json()["selection"]
