@@ -70,7 +70,7 @@ _CHANGE = {
 }
 _CHANGED_ID = arr(obj(**_CHANGE, identity=obj(id=S, scheme=S, value=S, network=nullable(S))))
 
-_SYSTEM = enum("DMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
+_SYSTEM = enum("DMR", "dPMR", "NXDN", "TETRA", "MPT 1327", "P25", "EDACS", "SmartNet")
 _TRUNKED = {
     **_SPAN,
     "before": S | {"description": "Exclusive upper cursor from the same marker."},
@@ -82,7 +82,10 @@ _TRUNKED = {
     "activity": S | {"description": "Match an exact timeline breakdown label."},
     "talkgroup": S
     | {"description": "Exact group value or full identity. Do not combine with group."},
-    **dict.fromkeys(("slot", "network", "site", "opcode", "service", "colour", "frame"), S),
+    **dict.fromkeys(
+        ("slot", "network", "site", "opcode", "service", "colour", "frame", "manufacturer"), S
+    ),
+    "grant": enum("true", "false") | {"description": "Match frames by their grant classification."},
     "protection": S | {"description": "Match true or false as text."},
     "kind": enum("frame", "call", "message"),
 }
@@ -115,6 +118,61 @@ _TRUNKED_ITEM = obj(
         | {"description": "Granted traffic slot, not the signalling slot."},
     },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
+)
+_NEIGHBOUR = obj(
+    site=I,
+    optional={
+        **dict.fromkeys(
+            (
+                "network",
+                "rest_slot",
+                "channel",
+                "carrier",
+                "mcc",
+                "mnc",
+                "location_area",
+                "frequency_hz",
+            ),
+            I,
+        ),
+        "model": S,
+    },
+)
+_TRUNKED_SITE = obj(
+    system=enum("DMR", "TETRA"),
+    last_seen=T,
+    control_hz=arr(I),
+    rest_hz=arr(I),
+    observed_hz=arr(I),
+    neighbours=arr(_NEIGHBOUR),
+    frames=arr(obj(type=S, key=KEY, recording=REC)),
+    optional={
+        **dict.fromkeys(("variant", "model"), S),
+        **dict.fromkeys(
+            (
+                "network",
+                "site",
+                "system_code",
+                "colour",
+                "rest_slot",
+                "mcc",
+                "mnc",
+                "location_area",
+                "main_carrier",
+            ),
+            I,
+        ),
+        **dict.fromkeys(
+            (
+                "registration_required",
+                "registration",
+                "access_restricted",
+                "air_interface_encryption",
+            ),
+            B,
+        ),
+        "access_codes": arr(I),
+    },
 )
 _RANK = {"events": I, "first": T, "last": T}
 _SUMMARY = {**_PAGE, "events": I, "count_state": _EXACT, "as_of": T, "optional": {"pending": I}}
@@ -425,6 +483,13 @@ OPERATIONS = {
         obj(**_STATE, identities=arr(_IDENTITY_USE), more=B), query=_PEOPLE
     ),
     "GET /summary/pairs": op(obj(**_STATE, pairs=arr(_PAIR), more=B), query=_PEOPLE),
+    "GET /trunked/sites": op(
+        obj(**_PAGE, sites=arr(_TRUNKED_SITE)),
+        query={**_TRUNKED, "after": AFTER, "marker": MARKER},
+        description="Summarises up to 200 checked DMR and TETRA broadcasts in a section. "
+        "Continue with after, even when no site could be identified. These are observations, "
+        "not current network state. Channel and slot numbers are not frequencies.",
+    ),
     "GET /trunked/items": op(
         obj(**_PAGE, items=arr(_TRUNKED_ITEM), arrivals=_ARRIVALS),
         query={

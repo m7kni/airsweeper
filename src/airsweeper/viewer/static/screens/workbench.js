@@ -2,7 +2,7 @@ import { cut } from "../core/cut.js";
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h, svg } from "../core/dom.js";
-import { count, mhz } from "../core/format.js";
+import { count, hz, mhz } from "../core/format.js";
 import { anchor, button, field, note } from "../core/parts.js";
 import { identityLabel } from "../core/results.js";
 import { openItem, rememberFilters } from "../core/router.js";
@@ -180,6 +180,68 @@ function ticks(make) {
   return Array.from({ length: 5 }, (_, i) => make(i / 4));
 }
 
+const SERIES = ["Noise", "Mean", "Peak"];
+const channelKey = ({ freq_hz, width_hz }) => `${freq_hz}:${width_hz}`;
+
+function levelPlot() {
+  const size = 600, height = 100;
+  const plot = svg("svg", { viewBox: `0 0 ${size} ${height}`, role: "img", "aria-label": "Channel noise, mean and peak over time" });
+  const selection = svg("rect", { class: "wb-level-selection", height });
+  const fieldWrap = field("Channel", { options: [], on: { change: () => draw() } });
+  const select = fieldWrap.querySelector("select");
+  const slider = h("input", { type: "range", min: 0, value: 0, "aria-label": "Measured window", on: { input: read } });
+  const reading = h("output", { "aria-live": "polite" });
+  const scale = h("div", { class: "wb-level-scale small" });
+  const summary = h("p", { class: "quiet small" });
+  const body = h("div", {}, fieldWrap, plot, scale, h("label", {}, "Measured window ", slider), reading);
+  const node = h("section", { class: "wb-levels", hidden: true, "aria-label": "Channel levels" },
+    h("h3", {}, "Channel levels"), summary, body);
+  let channels = [], area, more, chosen, points, x;
+
+  function read() {
+    const { first_s, last_s, values } = points[slider.valueAsNumber];
+    selection.setAttribute("x", x(first_s));
+    selection.setAttribute("width", x(last_s) - x(first_s));
+    const valuesText = values.map((v, i) => `${SERIES[i]} ${v === null ? "unknown" : `${v.toFixed(1)} dBFS`}`);
+    reading.value = [`${labelOffset(first_s)} to ${labelOffset(last_s)}`, ...valuesText].join(" · ");
+    slider.setAttribute("aria-valuetext", reading.value);
+  }
+
+  function draw() {
+    const channel = channels.find((one) => channelKey(one) === select.value);
+    chosen = select.value;
+    points = channel.points.map((p) => {
+      const noise = p.noise === null ? null : 10 * Math.log10(p.noise);
+      const values = [noise, ...[p.mean, p.peak].map((v) => noise === null || v === null ? null : noise + v)];
+      return { ...p, values };
+    });
+    const values = points.flatMap((p) => p.values).filter(Number.isFinite);
+    const min = values.length ? Math.floor(Math.min(...values)) - 1 : -1;
+    const max = values.length ? Math.ceil(Math.max(...values)) + 1 : 1;
+    const y = (v) => height * (max - v) / (max - min);
+    x = (t) => size * Math.max(0, Math.min(1, (t - area.t0) / (area.t1 - area.t0)));
+    plot.replaceChildren(selection, ...SERIES.map((name, i) => svg("path", { class: `wb-level-${name.toLowerCase()}`,
+      d: points.map(({ first_s, last_s, values }) => values[i] === null ? "" : `M${x(first_s)} ${y(values[i])}H${x(last_s)}`).join("") })));
+    scale.replaceChildren(h("span", {}, labelOffset(area.t0)), h("span", {}, `${min} to ${max} dBFS`), h("span", {}, labelOffset(area.t1)));
+    summary.textContent = `Noise (dotted), mean (dashed), peak (solid). ${points.length} of ${count(channel.total)} measured windows shown.${more ? " Zoom in for other channels." : ""}`;
+    slider.max = points.length - 1;
+    slider.value = 0;
+    read();
+  }
+
+  return { node, show(data, at, error) {
+    channels = data?.channels || [];
+    area = at;
+    more = data?.more;
+    node.hidden = !channels.length && !error;
+    body.hidden = !channels.length;
+    if (!channels.length) { summary.textContent = error || ""; return; }
+    select.replaceChildren(...channels.map((one) => h("option", { value: channelKey(one) }, `${mhz(one.freq_hz)} · ${hz(one.width_hz)}`)));
+    if (channels.some((one) => channelKey(one) === chosen)) select.value = chosen;
+    draw();
+  } };
+}
+
 function build(view, ctx, source) {
   const { item, rate, start, recording } = source;
   const path = `/recordings/${encodeURIComponent(recording)}`;
@@ -194,7 +256,7 @@ function build(view, ctx, source) {
   const startView = { ...(item ? fitView(around(item), bounds) : bounds), ...range };
   let area = startView, shown = blank(), marks = [], settingClip;
   let previousHits = "", dismissedHits = "", hoverTimer;
-  let visibleBands = [];
+  let visibleBands = [], withheld = [];
   let layers = overlayFilters(ctx.filters), settings = pictureSettings(ctx.filters);
   let active, flight, timer, readTiles, metadata, metadataWork, mediaError = "", drag;
   let anchorClips = [], clipInfo, clipWork;
@@ -311,6 +373,8 @@ function build(view, ctx, source) {
     remember();
   });
   const gaps = h("div", { class: "small" }), lab = h("div");
+  const withheldNote = h("p", { class: "quiet small wb-withheld-key", hidden: true });
+  const levels = levelPlot();
   view.replaceChildren(...ctx.head(item ? `${label(item)} · ${mhz(item.freq_hz)} · ${full(start)}` : `Recording from ${full(start)}`,
     anchor("Recording details", link("recordings", { filters: { recording } }), { cls: "btn small" })),
   h("div", { class: "wb-toolbar acts" }, tools,
@@ -332,7 +396,7 @@ function build(view, ctx, source) {
     h("div", { class: "wb-chart" }, scaleT, plot, scaleF, hover, slice.element), gaps,
     h("div", { class: "wb-legend small" }, h("span", {}, "Frequency (MHz) · time from recording start (s)"),
       h("span", { class: "wb-raw-key" }, "Raw clip outline"), h("span", { class: "wb-density-key" }, "Item density")),
-    bandList, message, help,
+    withheldNote, levels.node, bandList, message, help,
     source.storage && rate && cut("Download visible range (SigMF tar)", recording, item?.key, () => ({
       ...samples(area, rate), low: Math.ceil(area.f0), high: Math.floor(area.f1),
       clip: area === startView && linkedClip ? linkedClip : settingClip?.id,
@@ -385,7 +449,11 @@ function build(view, ctx, source) {
 
   function paintMarks() {
     const known = clipInfo?.areas || [];
-    const nodes = shown.mode === "density" ? density(shown) : marks.map((one) => markShape(one, item?.key));
+    const nodes = withheld.map((one) => region({
+      t0: Math.max(area.t0, one.first / rate), t1: Math.min(area.t1, one.stop / rate),
+      f0: Math.max(area.f0, one.freq_hz - one.width_hz / 2), f1: Math.min(area.f1, one.freq_hz + one.width_hz / 2),
+    }, area, "wb-withheld"));
+    nodes.push(...(shown.mode === "density" ? density(shown) : marks.map((one) => markShape(one, item?.key))));
     nodes.push(...known.map((one) => region(one.area, area, "wb-raw-edge")));
     if (drag?.box) {
       const [x, y] = drag.point, [xx, yy] = drag.to;
@@ -593,8 +661,33 @@ function build(view, ctx, source) {
     message.append(" ", find, " ", anchor("Choose a recording", link("workbench"), { cls: "link" }), " ", feedback);
   }
 
+  async function measurementBands(at, signal) {
+    try {
+      const { ranges, more } = await get(`${path}/metadata-ranges`, scope(at), signal);
+      if (signal.aborted) return;
+      withheld = ranges;
+      withheldNote.hidden = !ranges.length;
+      withheldNote.textContent = `${count(ranges.length)} metadata-only ${ranges.length === 1 ? "range" : "ranges"} shaded; contents withheld.${more ? " Zoom in to see more." : ""}`;
+      paintMarks();
+    } catch (error) {
+      if (!signal.aborted) {
+        withheldNote.hidden = false;
+        withheldNote.textContent = `Could not check metadata-only ranges. ${error.message}`;
+      }
+    }
+  }
+
+  async function channelLevels(at, signal) {
+    try {
+      const data = await get(`${path}/channel-levels`, scope(at), signal);
+      if (!signal.aborted) levels.show(data, at);
+    } catch (error) {
+      if (!signal.aborted) levels.show(null, at, error.message);
+    }
+  }
+
   async function spectrum(at, signal) {
-    if (!source.storage) return;
+    if (!source.storage) return channelLevels(at, signal);
     try {
       if (!metadataWork) {
         const lifetime = active.signal;
@@ -675,6 +768,7 @@ function build(view, ctx, source) {
         showPicture();
         spectrumState.textContent = SOURCE.none;
         unavailable(mediaError, signal);
+        void channelLevels(at, signal);
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -705,6 +799,9 @@ function build(view, ctx, source) {
     clearTimeout(timer);
     flight = new AbortController();
     clipInfo = undefined;
+    withheld = [];
+    withheldNote.hidden = true;
+    levels.node.hidden = true;
     lab.replaceChildren();
     rawButton.hidden = true;
     measure.hidden = true;
@@ -724,7 +821,10 @@ function build(view, ctx, source) {
     const at = area, signal = flight.signal, layerSignal = layerFlight.signal;
     timer = setTimeout(() => {
       if (!layerSignal.aborted) void overlays(at, layerSignal);
-      if (!signal.aborted) void spectrum(at, signal);
+      if (!signal.aborted) {
+        void measurementBands(at, signal);
+        void spectrum(at, signal);
+      }
     }, 90);
   }
 

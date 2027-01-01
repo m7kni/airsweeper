@@ -232,10 +232,47 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
         yield last[0], last[1]
 
 
+_SOURCE = ("source", "source_id", "radio_id")
+
+
+def _continues(sample: int, fields: dict, previous: tuple[int, dict] | None) -> bool:
+    if previous is None or fields["fi"] != 1:
+        return False
+    at, before = previous
+    if abs(sample - at - 4800) >= 96 or any(
+        fields[k] != before[k]
+        for k in ("dt", "cs", "cm", "bn", "bt", "sql", "sc", "voip", "dev", "mr")
+    ):
+        return False
+    if before["fi"] == 0:
+        return fields["fn"] == 0
+    return (
+        before["fi"] == 1
+        and fields["ft"] == before["ft"]
+        and fields["fn"] == (before["fn"] + 1) % (before["ft"] + 1)
+    )
+
+
 def read(iq: IQ, cut: Cut, hz: int) -> Batch:
     batch = Batch()
     start_utc = cut.start.astimezone(UTC)
+    previous = None
+    header, names = {}, {}
     for sample, fields in frames(iq):
+        if not _continues(sample, fields, previous):
+            header, names = {}, {}
+        here = {key: fields[key] for key in _SOURCE if key in fields}
+        if fields["fi"] == 0:
+            header = here
+        elif fields["fi"] == 1:
+            if fields["fn"] == 0:
+                names = {}
+            # Only checked DCH identity fields are present in `here`. A new
+            # source in the superframe must not leave an old header in use.
+            if any(header[key] != here[key] for key in header.keys() & here.keys()):
+                header = {}
+            names.update(here)
+        previous = sample, fields
         row = {
             "utc": (start_utc + timedelta(seconds=sample / RATE)).isoformat(),
             "frequency_hz": hz,
@@ -250,6 +287,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
                     format="ysf",
                     latitude=fields["latitude"],
                     longitude=fields["longitude"],
+                    **(header | names),
                 )
             )
         check = "FICH Golay and CRC16"

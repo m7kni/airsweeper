@@ -49,12 +49,69 @@ function summary(data, run, filters) {
       anchor("Back to search", link("search", { filters }))));
 }
 
+function vectorIndex(replica) {
+  const { matched, orphaned, documents } = replica;
+  return h("section", { class: "card scroll" }, h("h2", {}, "Shared vector index"),
+    h("p", {}, "Indexing and typed queries share one budget with the listener."),
+    documents && h("div", {},
+      h("p", {}, `${matched} matched vectors · ${orphaned} orphaned (no current document hash)`),
+      replica.vectors_sampled && note(`Vector counts cover the first ${(matched + orphaned).toLocaleString()} vectors by hash, not the whole index.`),
+      orphaned > (matched + orphaned) / 10 && note("More than 10% of the checked vectors have no matching document and may be stale."),
+      h("p", { class: "quiet" }, "An unmatched vector can also be a cached query or an indexed passage whose text differs from the full document."),
+      h("table", { "aria-label": "Document hash coverage" },
+        h("thead", {}, h("tr", {}, ["Document kind", "With a matching vector", "Checked", "Coverage"].map((title) => h("th", { scope: "col" }, title)))),
+        h("tbody", {}, Object.entries(documents).map(([kind, row]) => h("tr", {},
+          h("th", { scope: "row" }, kind === "message" ? "Message" : "Transcript"),
+          h("td", {}, row.matched), h("td", {}, row.possible), h("td", {}, row.percent == null ? "Not applicable" : `${row.percent}%`))))),
+      h("p", { class: "quiet" }, `${replica.documents_sampled ? "Only the first documents by hash were checked. " : ""}A match is to any stored model, not necessarily the one used for meaning search.`)),
+    replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${new Date(replica.as_of).toISOString()}.`),
+    replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} stored vectors`)));
+}
+
+function hourly(day, select, signal) {
+  const title = "Searchable text by recording hour";
+  const status = h("p", { class: "quiet", role: "status" });
+  const result = h("div", { class: "scroll" });
+  let request = 0;
+  async function show(value) {
+    select(value);
+    const id = ++request;
+    const current = () => !signal.aborted && id === request;
+    status.textContent = "Checking recording hours…";
+    result.replaceChildren();
+    try {
+      const data = await get("/coverage/gaps", { day: value }, signal);
+      if (!current()) return;
+      status.textContent = data.loading ? "Waiting for the viewer worker. Refresh coverage to check again."
+        : !data.rows ? "Hourly coverage is not available from this viewer."
+        : !data.rows.length ? "No messages or calls counted on this UTC date." : "";
+      if (data.rows?.length) result.append(h("table", { "aria-label": title },
+        h("thead", {}, h("tr", {}, ["Recording hour (UTC)", "Ready", "Unready"].map((label) => h("th", { scope: "col" }, label)))),
+        h("tbody", {}, data.rows.map(({ start, end, ready, unready }) => h("tr", {},
+          h("th", { scope: "row" }, anchor(`${start.slice(0, 16).replace("T", " ")} UTC`,
+            link("search", { filters: { from: start, to: end, kind: ["message", "call"] } }), { cls: "" })),
+          h("td", {}, ready), h("td", {}, unready))))));
+    } catch (error) {
+      if (current()) status.textContent = error.message;
+    }
+  }
+  const form = h("form", { class: "controls", on: { submit: (event) => {
+    event.preventDefault();
+    show(new FormData(event.currentTarget).get("day"));
+  } } },
+    field("Recording date (UTC)", { type: "date", name: "day", value: day, required: true }),
+    h("button", { class: "btn" }, "Show hours"));
+  show(day);
+  return h("section", { class: "card" }, h("h2", {}, title),
+    h("p", { class: "quiet" }, "Unready messages and calls have no searchable text yet. Some may never yield text."), form, status, result);
+}
+
 function render(view, ctx) {
   const status = h("div", { role: "status" });
   const content = h("div");
   const refresh = button("Refresh coverage", () => run());
   const warning = h("div", { role: "status" });
-  let batch, draft;
+  let batch, draft, hourDay;
   function changed(event) {
     draft = event.currentTarget;
     batch.querySelector("button").disabled = true;
@@ -72,6 +129,7 @@ function render(view, ctx) {
         warning.textContent = "";
       }
       let data = await get("/coverage", {}, ctx.signal);
+      const replica = data.replica;
       while (data.preview.after) {
         status.textContent = "Checking older passages against the remaining allowance…";
         data = await get("/coverage", { after: data.preview.after }, ctx.signal);
@@ -79,14 +137,18 @@ function render(view, ctx) {
       status.textContent = "";
       batch = summary(data, run, ctx.address.filters);
       if (draft) batch.querySelector("button").disabled = true;
+      const from = Date.parse(ctx.address.filters.from?.[0]);
+      hourDay ??= (Number.isFinite(from) && new Date(from).toISOString().slice(0, 10))
+        || data.rows.find((row) => ["Message", "Transcript"].includes(row.field))?.day
+        || data.rows[0]?.day || new Date().toISOString().slice(0, 10);
+      const waiting = !data.enabled && data.preview.rows.some((row) => row.waiting > 0);
       content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${data.counted} of ${data.recordings} recordings counted, ${data.failures} failed. Waiting for the viewer worker.`)] : []),
         h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
+        ...(waiting ? [note("Meaning indexing is off. Eligible passages are waiting for vectors.")] : []),
+        ...(replica ? [vectorIndex(replica)] : []),
+        hourly(hourDay, (value) => { hourDay = value; }, ctx.signal),
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${new Date(data.as_of).toISOString()}. Speech changes can take a worker pass to appear.`)] : []),
-        table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading),
-        ...(data.replica ? [h("section", { class: "card" }, h("h2", {}, "Shared vector index"),
-          h("p", {}, "Indexing and typed queries share one budget with the listener."),
-          data.replica.as_of && h("small", { class: "quiet" }, data.replica.as_of === "pending" ? "Waiting for the viewer worker." : `Counted ${new Date(data.replica.as_of).toISOString()}.`),
-          data.replica.models.map((model) => h("p", {}, `${model.name} (${model.dimensions} dimensions): ${model.texts ?? "Pending"} texts`)))] : []));
+        table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading));
     } catch (error) {
       if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
     } finally {

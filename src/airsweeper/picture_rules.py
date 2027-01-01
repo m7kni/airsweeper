@@ -8,6 +8,9 @@ SATELLITE_VARIANTS = {
 }
 SATELLITE_CHECK = "CCSDS Reed-Solomon (255,223)"
 MIN_SATELLITE_FRAMES = 3
+AMATEUR_MEASURED = ("sstv", "wefax", "feldhell", "atv-625-am", "atv-625-fm")
+AMATEUR_CHECKED = tuple(f"datv-dvbs-{rate}" for rate in (125, 250, 333, 500, 1000, 2000))
+DATV_CHECK = "MPEG-TS PAT and PMT CRC-32"  # checks the programme tables, not the pixels
 PNG = re.compile(r"[a-f0-9]{64}\.png")
 PPM = re.compile(r"[0-9a-f]{64}\.ppm")
 
