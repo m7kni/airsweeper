@@ -143,7 +143,7 @@ class InmarsatC:
     OCCUPIED_HALF_HZ = 1_000
     TILE_HZ = 1_600_000
     TILE_RATE = 2_000_000
-    TILES_PER_PASS = 2
+    TILES_PER_PASS = 3  # up to 672 MB of retained complex64 samples
 
     def wants(self, candidate: Candidate) -> bool:
         inside = self.BAND_HZ[0] <= candidate.centre_hz <= self.BAND_HZ[1]
@@ -237,7 +237,7 @@ class InmarsatC:
             return  # The wide overlap-save bank uses an integer millisecond grid.
 
         # Keep the long transforms small on a wide capture. Each pass shares its short
-        # input transforms between two adjacent tiles, then each tile shares one long FFT.
+        # input transforms across adjacent tiles, then each tile shares one long FFT.
         count = round(seconds * rate)
 
         def chunks() -> Iterator[NDArray[np.complex64]]:
@@ -296,7 +296,8 @@ class InmarsatC:
         elif duration < 3 * seconds:
             starts = (0.0, duration - seconds)
         else:
-            starts = (0.0, (duration - seconds) / 2, duration - seconds)
+            # Check the end before spending the remaining deadline on the middle.
+            starts = (0.0, duration - seconds, (duration - seconds) / 2)
         # Charge every core and interstitial tuning, even if it yields no carrier
         # estimate, and every window, whether overlapping or not. One carrier estimate
         # per cut feeds the word test. The union bound does not require independent cuts.
