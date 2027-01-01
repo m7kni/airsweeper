@@ -210,6 +210,7 @@ export default {
     const choices = { names: h("datalist", { id: "device-names" }), units: h("datalist", { id: "device-units" }) };
     const part = region(scoped, {
       label: filterLabel,
+      removeTogether: unattributed ? [["protocol", "freq_hz"]] : [],
       load: (signal) => get("/devices", { ...filters, tab, after: ctx.filters.after?.[0] }, signal),
       show(data) {
         const readings = unattributed ? data.channels.flatMap((row) => row.metrics) : data.devices;
