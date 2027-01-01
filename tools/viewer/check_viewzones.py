@@ -3,7 +3,7 @@
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from tests.viewer.test_viewzones import RADIO, SUMMER, fixture
 from tools.viewer.check_calls import load
@@ -26,8 +26,11 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
 
     def change(to: str) -> None:
         if keys:
-            clock.focus()
-            page.keyboard.press("ArrowDown" if to == "UTC" else "ArrowUp")
+            viewer.tab_to(page, clock)
+            page.keyboard.press("Space")
+            page.keyboard.press("Home")
+            if to == "UTC":
+                page.keyboard.press("ArrowDown")
             page.keyboard.press("Enter")
         else:
             clock.select_option(to)
@@ -67,16 +70,58 @@ def _shift(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(page.get_by_label("Recording date", exact=False)).to_have_value("2025-07-06")
     expect(hour).to_contain_text("23:00:00 UTC")
 
+    follow = page.request.post(
+        viewer.url + "api/v1/follows",
+        headers={"Origin": viewer.url.rstrip("/")},
+        data={
+            "name": "Example clock",
+            "filter": {
+                "identities": [{"id": RADIO}],
+                "from": "2025-07-06T23:29:00Z",
+                "to": "2025-07-07T00:00:00Z",
+            },
+        },
+    )
+    assert follow.status == 201, follow.text()
+    visit(page, viewer, "#/following?id=" + follow.json()["id"])
+    expect(page.get_by_role("heading", name="Last seven days (UTC)")).to_be_visible()
+    expect(page.get_by_text("23:30:00 UTC", exact=False).first).to_be_visible()
+    change("Europe/London")
+    expect(page.get_by_role("heading", name="Last seven days (London)")).to_be_visible()
+    expect(page.get_by_text("00:30:00 BST", exact=False).first).to_be_visible()
+
     visit(page, viewer, "#/home")
+    expect(page.get_by_role("link", name="Daily summary")).to_be_visible()
+    change("UTC")
     rows = [{"activity": "call", "t": "2025-07-06T23:30:00.500Z", "freq_hz": 450_000_000}]
     timeline = mount(page, rows)
     instant = timeline.locator("time").first
     expect(instant).to_contain_text("23:30:00.500 UTC")
+    pointer = _slice(page)
+    expect(pointer).to_contain_text("2025-07-06T23:30:00.000Z")
+    expect(pointer).not_to_contain_text("BST")
     change("Europe/London")
     timeline = mount(page, rows)
     instant = timeline.locator("time").first
     expect(instant).to_contain_text("00:30:00.500 BST")
     expect(instant).to_have_attribute("datetime", "2025-07-06T23:30:00.500Z")
+    pointer = _slice(page)
+    expect(pointer).to_contain_text("00:30:00 BST · 2025-07-06T23:30:00.000Z")
+
+
+def _slice(page: Page) -> Locator:
+    page.evaluate("""async () => {
+      const { spectrumSlice } = await import('/core/spectrum-slice.js');
+      const slice = spectrumSlice('2025-07-06T23:30:00Z');
+      const about = { low_hz: 450000000, bin_hz: 10, first_row_second: 0,
+        row_seconds: 1, level_low: -100, level_step: 1, rows: 1, columns: 1 };
+      slice.draw({ f0: 449999995, f1: 450000005, t0: 0, t1: 1 },
+        [{ bytes: new Uint8Array([10]), about }],
+        { palette: 'Grey', floor: -100, ceiling: -30, contrast: 1 });
+      slice.point(500, 0);
+      document.querySelector('#view > div').replaceChildren(slice.element);
+    }""")
+    return page.get_by_role("group", name="Pointer reading")
 
 
 def check(page: Page, viewer: Viewer) -> None:
