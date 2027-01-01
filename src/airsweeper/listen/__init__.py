@@ -979,6 +979,12 @@ def decode_channel(
                     else [(call, {}) for call in decoded]
                 )
                 for call, metadata in parts:
+                    if call.encrypted:
+                        metadata = {
+                            k: v
+                            for k, v in metadata.items()
+                            if k not in ("protection", "key_source", "default_key")
+                        }
                     if not database:
                         metadata = {
                             k: v for k, v in metadata.items() if k in FIELDS or k == "_link_run"
@@ -1062,12 +1068,16 @@ def decode_channel(
                             **metadata,
                             **(
                                 {"protection": call.protection}
-                                if call.protection and "protection" not in metadata
+                                if call.protection
+                                and not call.encrypted
+                                and "protection" not in metadata
                                 else {}
                             ),
                             **(
                                 {"key_source": call.key_source}
-                                if call.key_source and "key_source" not in metadata
+                                if call.key_source
+                                and not call.encrypted
+                                and "key_source" not in metadata
                                 else {}
                             ),
                             "headers": call.headers,

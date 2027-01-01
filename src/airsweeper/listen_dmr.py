@@ -2294,6 +2294,11 @@ def _hidden_link(link):
     )
 
 
+def _strong_link(link):
+    """An explicit unknown-key indication, not a generic protected service-options bit."""
+    return link.get("protection") == "encrypted"
+
+
 def _can_take_link(call, sample, link):
     if not _near(call, sample):
         return False
@@ -2338,7 +2343,11 @@ def _voice_metadata(call, links):
     colour = call.code.removeprefix("CC ")
     extra = {"colour": int(colour) if colour.isdecimal() else None, "group": None}
     weak = next((link for link in links if _weak_protection(link) is not None), None)
-    protected = next((link for link in links if _hidden_link(link)), None)
+    hidden = [link for link in links if _hidden_link(link)]
+    if weak is not None:
+        # A recognised weak PI overrides a generic protected LC or EMB indication on the same call.
+        hidden = [link for link in hidden if _strong_link(link)]
+    protected = hidden[0] if hidden else None
     if weak is not None and protected is None and not call.encrypted:
         extra["protection"] = _weak_protection(weak)
         for name in ("key_source", "default_key", "access_restricted", "algorithm", "key_id"):
@@ -2348,7 +2357,9 @@ def _voice_metadata(call, links):
         call = replace(call, encrypted=False)
     if call.encrypted or protected:
         extra["privacy_evidence"] = _privacy_evidence(protected) if protected else "decoder event"
-        call = replace(call, encrypted=True, wav=None)
+        for name in ("protection", "key_source", "default_key"):
+            extra.pop(name, None)
+        call = replace(call, encrypted=True, wav=None, protection=None, key_source=None)
     matches = {
         (
             call.slot or link["slot"],
@@ -2378,7 +2389,7 @@ def _voice_metadata(call, links):
         one.get("access_restricted") is True for one in links
     ):
         extra["access_restricted"] = True
-    if not call.encrypted and link.get("service_options") is not None:
+    if not call.encrypted and link.get("service_options") is not None and "protection" not in extra:
         extra["privacy_evidence"] = _privacy_evidence(link)
         call = replace(call, encrypted=False)
     return replace(

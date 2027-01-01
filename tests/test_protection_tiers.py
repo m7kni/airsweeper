@@ -75,3 +75,89 @@ def test_dpmr_scrambler_is_scrambled_and_keeps_frame_hex():
     )
     clear = [fields for _, fields in dpmr.frames(receive(narrow_voice.dpmr()))]
     assert clear and all("protection" not in fields for fields in clear)
+
+
+def _weak_pi_burst():
+    raw = bytes([0, 104, 1, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    bits = np.unpackbits(np.frombuffer(raw, np.uint8))
+    check = f.crc(bits, 0x1021, 16) ^ 0xFFFF ^ 0x6969
+    return f.dmr_data(0, np.r_[bits, f.bits_of(check, 16)], f.BS_DATA)
+
+
+def test_dmr_weak_pi_overrides_generic_protected_voice_lc(tmp_path):
+    rng = np.random.default_rng(12)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    header = f.dmr_header(f.LC_HEADER, f.BS_DATA, 0x40)
+    first = [idle, header, _weak_pi_burst(), idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    rows, _ = listen_dmr.read(iq, 48000)
+    assert any(link.get("protected") and link["type"] == "voice link header" for _, _, link in rows)
+    assert any(link.get("protection") == "obfuscated" for _, _, link in rows)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        round(rows[0][0] * 48000),
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["privacy_evidence"] == "PI header"
+
+
+def test_dmr_weak_pi_overrides_generic_protected_emb_indication(tmp_path):
+    rng = np.random.default_rng(13)
+    idle = f.dmr_data(f.DATA_IDLE, f.IDLE, f.BS_DATA)
+    bursts = f.dmr_superframe(rng, f.BS_VOICE, 0)
+    bursts[2][116:148] ^= 1
+    pi_word = f.by_rows(f.bits_of(f.COLOUR << 3 | 4 | 2, 7), f.RESIDUE_16_7, 9)
+    bursts[4][108:116], bursts[4][148:156] = pi_word[:8], pi_word[8:]
+    bursts = [*bursts, *bursts]
+    first = [idle, _weak_pi_burst(), *bursts, idle]
+    iq = f.dmr_iq(f.dmr_downlink(rng, first, [idle] * len(first)))
+    privacy = []
+    rows, _ = listen_dmr.read(iq, 48000, privacy=privacy)
+    assert privacy and privacy[0][1]["type"] == "privacy header"
+    assert privacy[0][1]["protected"] is True and "protection" not in privacy[0][1]
+    assert any(link.get("protection") == "obfuscated" for _, _, link in rows)
+    tx = Transmission(0, len(iq), 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        round(min(rows[0][0], privacy[0][0]) * 48000),
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx, privacy)
+    assert voice.wav == audio and voice.encrypted is False
+    assert fields["protection"] == "obfuscated" and fields["privacy_evidence"] == "PI header"
+
+
+def test_checked_strong_pi_clears_decoder_weak_marker(tmp_path):
+    raw = bytes([0, 16, 0x11, 9, 0, 0, 0, *f.TALKGROUP.to_bytes(3)])
+    rows, _ = listen_dmr.read(signalling(np.random.default_rng(9), [(0, raw)]), 48000)
+    tx = Transmission(0, 48000, 0, "dmr")
+    audio = tmp_path / "voice.wav"
+    call = Call(
+        audio,
+        0,
+        0.2,
+        slot=1,
+        source=str(f.SOURCE),
+        talkgroup=str(f.TALKGROUP),
+        code="CC 05",
+        protection="obfuscated",
+        key_source="default",
+        encrypted=False,
+    )
+    [(voice, fields)] = listen_dmr.voice_calls([call], rows, tx)
+    assert voice.encrypted is True and voice.wav is None
+    assert voice.protection is None and voice.key_source is None
+    assert "protection" not in fields and "key_source" not in fields

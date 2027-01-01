@@ -350,6 +350,7 @@ ENCRYPTED_EVENT = re.compile(r"(?:^|;)\s*ENC;")
 SCRAMBLER_EVENT = re.compile(r"\bScrambler Enc;", re.IGNORECASE)
 ALGORITHM = re.compile(r"\bALG: *([0-9A-Fa-f]+)")
 BP_LOG = re.compile(r"\b(?:Moto BP|Hytera BP|Basic Privacy)\b", re.IGNORECASE)
+BP_SLOT = re.compile(r"\b(?:Slot|SLOT|VCH) ([12])\b")
 EVENT_SLOT = re.compile(r";\s*Slot ([12]);\s*$")
 PAIR = re.compile(r"TGT[:=] *([^; ]+).*?SRC[:=] *([^; ]+)")
 CODE = re.compile(r"\b(CC|CAN|NAC|RAN): *([0-9A-F]+)")
@@ -396,6 +397,13 @@ class Dsd:
         weak: dict[tuple[tuple[str, str], int, str], str] = {}
         codes = {}
         dmr_events = defaultdict(set)
+        bp_slots = set()
+        slot_hint = None
+        for line in log.splitlines():
+            if bp_slot := BP_SLOT.search(line):
+                slot_hint = int(bp_slot[1])
+            if slot_hint is not None and BP_LOG.search(line):
+                bp_slots.add(slot_hint)
         for line in log.splitlines():
             if slot := SLOT.search(line):
                 pair = (_id(slot[3]), _id(slot[4]))
@@ -426,7 +434,8 @@ class Dsd:
                     alg = int(algorithm[1], 16) if algorithm else None
                     protection = None
                     if tx.mode == "dmr" and (
-                        alg in (0x00, 0x68) or (alg is None and BP_LOG.search(log))
+                        alg in (0x00, 0x68)
+                        or (alg is None and event_slot and event_slot in bp_slots)
                     ):
                         protection = "obfuscated"
                     elif tx.mode in ("nxdn48", "nxdn96") and alg == 1:
@@ -525,7 +534,13 @@ class Dsd:
                 for i in indices:
                     if calls[i].wav is not None:
                         calls[i].wav.unlink()
-                    calls[i] = replace(calls[i], wav=None, encrypted=True)
+                    calls[i] = replace(
+                        calls[i],
+                        wav=None,
+                        encrypted=True,
+                        protection=None,
+                        key_source=None,
+                    )
                 continue
             calls.append(
                 Call(
