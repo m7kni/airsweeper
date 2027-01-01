@@ -10,6 +10,7 @@ from starlette.routing import Route
 
 from airsweeper.viewer import export, jobs, operations, redecode
 from airsweeper.viewer.api.changes import tables
+from airsweeper.viewer.refresh import existing
 
 
 async def newest(request: Request) -> JSONResponse:
@@ -18,6 +19,9 @@ async def newest(request: Request) -> JSONResponse:
     details = request.query_params.get("controls") == "1"
     writable = bool(settings.edit_dsn)
     async with tables(request.app.state.db.read()) as conn:
+        # Search-only copies can serve Operations without installing the viewer's job store.
+        if details and not await existing(conn, "viewer.job"):
+            return JSONResponse({"jobs": [], "available": False, "writable": False, "actions": []})
         rows = await jobs.newest(conn, include_cancel=details and writable)
         if not details:
             return JSONResponse({"jobs": rows})
