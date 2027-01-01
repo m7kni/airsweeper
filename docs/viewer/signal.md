@@ -22,13 +22,19 @@ Choose **Survey groups** to see groups from the latest [saved survey](sweep.md).
 
 For an existing harvest, run `python -m airsweeper.harvest.cluster NODE.json indexes` as the loader to build the time index for faint energy. Replace `NODE.json` with your node configuration. Stop the old viewer and worker before running `airsweeper viewer migrate`. The migration releases the space used by the old copy of faint bursts and keeps clear signals and membership changes. Start the updated viewer and worker together.
 
-Clear signals and faint energy run newest first. Filters apply to a bounded page. Follow `after` even for an empty page until it is null.
+In **Groups**, sort all groups by their matching readings. Frequency and bandwidth use the lowest matching value in each group. **Clear signals** and **Faint energy** page newest first. **Sort this page** changes the order on the page without changing which readings it contains. A short or empty page can still lead to more results. In the API, follow `after` with the same filters and sort until it is null.
+
+Use the start and before times in the viewer's chosen time zone. The start is included and the end is not. The receiver name is an exact match; the list suggests names from the current result page. **Repeating only** uses the group evidence on **Groups** and a measured repeat interval on **Clear signals**. Faint energy can have measured periodicity, but it has no repeat interval filter.
+
+Open a row's time to see its details, then choose **See the signal** to open Workbench. A faint burst has measurements and a place in the recording, but no search item to tag.
 
 Occupied width (`occupied_hz`) measures energy within the channel. It is not the channel width. Spectral line spacing (`line_hz`) measures the separation between lines; it does not identify a signal. Both take a value in Hz or an inclusive range, including a single bound such as `100..` or `..500`. Faint energy also accepts `levels` (a number or range) and `has_periodicity=1` or `0` (measured periodicity present or absent). Its `detail` contains only recognised periodicity and unverified fragment facts, not the full loader record.
 
-Existing indexed clear signals gain these fields when their recording next refreshes. The upgrade does not rewrite the existing index or queue a backfill. To refresh a chosen recording sooner, stop the viewer and its worker, then as the normal viewer edit role mark that recording's `unknown` step stale: set `stamp`, `failed` and `retry` to `NULL` in `viewer_derived.loaded` for that recording UUID and `step='unknown'`. Start the matching viewer and worker together. This keeps saved membership changes and does not change the search copy.
+For spectral line spacing, use a range around the value you expect, such as `450..550`. In the filter form, enter its ends in Min and Max. A single API value matches exactly.
 
-The list leaves out readings that a known signal, a clock or other lines explain. Add `explained=1`, or select **Show explained**, to see them. Each has an `overlap` with a `reason`. When a signal explains the reading, `recording` and `key` identify it, `protocol` gives its type and `offset_hz` says how far the reading lies above it. The last three reasons name no signal, so these four fields are `null`.
+Existing indexed clear signals gain these fields when their recording next refreshes. The upgrade does not reset old rows or queue a backfill. A full reset can be expensive on a large copy and is not automatic. Prefer to refresh only recordings whose measurements you need.
+
+The list leaves out readings that a known signal, a clock or other lines explain. Select **Show explained** to include all of them, or select a category to see only readings it explains. Its count is for the whole copy, not the current filters. In the API, use `explained=1` to include all explanations or pass a `category` from the response. Each explained reading has an `overlap` with a `reason`. When a signal explains the reading, `recording` and `key` identify it, `protocol` gives its type and `offset_hz` says how far the reading lies above it. The last three reasons name no signal, so these four fields are `null`.
 
 | Reason | What it means |
 | --- | --- |

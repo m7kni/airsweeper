@@ -35,11 +35,14 @@ _HOURS = {
 _LIMIT = I | {"minimum": 1, "default": 100, "description": "Capped at 1000 rows."}
 _HZ = I | {"minimum": 0, "maximum": 999_999_999_999_999}
 _WHO = S | {"description": "Public identity in scheme::value form. Leave the network empty."}
+_OFFSET = I | {"minimum": 0, "maximum": 2_147_483_647, "default": 0}
 _PEOPLE = {
     **_HOURS,
-    "identity": _WHO,
+    "identity": S
+    | {"description": "Identity as scheme:network:value; omit the network to combine networks."},
     "days": S | {"description": "Group by local day in this time zone, such as Europe/London."},
     "limit": _LIMIT,
+    "offset": _OFFSET,
 }
 _WHEN = {"day": nullable(S | {"format": "date"}), "first": T, "last": T}
 _IDENTITY = ref("SummaryIdentity")
@@ -59,8 +62,22 @@ _COUNTS = obj(
         hours=arr(obj(hour=T, receiver=nullable(S), bursts=I, windows=I)),
     ),
 )
-_CHANNEL = obj(freq_hz=I, events=I, first=T, last=T, types=arr(obj(type=S, kind=S, events=I)))
-_IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, uses=arr(obj(role=S, kind=S, events=I)))
+_CHANNEL = obj(
+    freq_hz=I,
+    events=I,
+    first=T,
+    last=T,
+    types=arr(obj(type=S, kind=S, events=I)),
+    optional={
+        "low_hz": I,
+        "high_hz": I,
+        "seconds": nullable(N),
+        "recording": nullable(REC),
+        "key": nullable(KEY),
+    },
+)
+_IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, events=I, uses=arr(obj(role=S, kind=S, events=I)))
+_ENTITY_MEMBER = obj(id=S, scheme=S, value=S, name=nullable(S), network=nullable(S))
 _PAIR = obj(**_WHEN, **{"from": _IDENTITY, "to": _IDENTITY}, events=I, calls=I)
 
 _FIVE = {"minItems": 5, "maxItems": 5}
@@ -261,6 +278,8 @@ _OVERLAP = obj(
     clock=nullable(S)
     | {"description": "The clock that a steady line fits. It may still have another source."},
 )
+_BURST = _MEASURED | {"uid": REC}
+_ENERGY = _SHAPE | {"noise": obj(above_window_db=N), "levels": nullable(I), "detail": _FAINT_DETAIL}
 _REVIEW = {"explained": B, "membership": S}
 _OMIT = arr(either(obj(key=_FULL, recording=REC), _MEMBER)) | {"maxItems": 10_000}
 _UNKNOWN = obj(
@@ -268,7 +287,7 @@ _UNKNOWN = obj(
     after=nullable(S),
     through=nullable(T),
     writable=B,
-    explained=arr(obj(protocol=nullable(S), title=S, count=I)),
+    explained=arr(obj(protocol=nullable(S), title=S, count=I, category=S)),
     hidden=nullable(I)
     | {
         "description": "Matching rows that this page of faint energy left out as likely noise. "
@@ -279,6 +298,7 @@ _UNKNOWN = obj(
         "membership": S,
         "waveforms": arr(obj(recording=REC, key=_FULL)),
         "waveform_error": S,
+        "receivers": arr(S) | {"description": "Receiver labels on this page, for suggestions."},
         "spectra": arr(REC)
         | {
             "description": "Recordings on this page with stored spectra, when clips are configured."
@@ -310,16 +330,7 @@ _UNKNOWN = obj(
                 repeating=B,
                 optional=_SHAPE | {"overlap": _OVERLAP},
             ),
-            obj(
-                **_MEASURED,
-                uid=REC,
-                optional=_SHAPE
-                | {
-                    "noise": obj(above_window_db=N),
-                    "levels": nullable(I),
-                    "detail": _FAINT_DETAIL,
-                },
-            ),
+            obj(**_BURST, optional=_ENERGY),
             obj(key=_FULL, recording=REC, t=T, group=UUID, joined=B),
         )
     ),
@@ -422,7 +433,7 @@ SCHEMAS = {
         receptions_per_hour=nullable(N),
         transmissions_per_hour=nullable(N),
     ),
-    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S)),
+    "SummaryIdentity": obj(id=S, scheme=S, value=S, name=nullable(S), optional={"network": S}),
     "TrunkedPerson": obj(id=S, value=S, name=nullable(S)),
     "TrunkedAffiliation": obj(unit=_PERSON, talkgroup=_PERSON, last=T)
     | {
@@ -589,14 +600,43 @@ OPERATIONS = {
     ),
     "GET /summary/counts": op(_COUNTS, query=_HOURS),
     "GET /summary/channels": op(
-        obj(**_STATE, channels=arr(_CHANNEL), more=B),
-        query={"low": _HZ, "high": _HZ, "limit": _LIMIT},
-        description="Include low and exclude high. If more is true, the limit cut the list short.",
+        obj(
+            **_STATE,
+            channels=arr(_CHANNEL),
+            more=B,
+            optional={"activity_mhz": arr(obj(freq_mhz=I, type=S, seconds=N))},
+        ),
+        query={
+            "low": _HZ,
+            "high": _HZ,
+            "limit": _LIMIT,
+            "offset": _OFFSET,
+            "order": enum("frequency", "events", "airtime", "first", "last"),
+            "directory": enum("no", "yes"),
+            "raster": enum("0", "6250", "12500"),
+        },
+        description="Include low and exclude high, before rounding to a raster. Directory mode adds "
+        "recorded examples, exact-frequency airtime where available and separate whole-MHz totals. "
+        "If more is true, the limit cut the list short.",
     ),
     "GET /summary/identities": op(
-        obj(**_STATE, identities=arr(_IDENTITY_USE), more=B), query=_PEOPLE
+        obj(**_STATE, identities=arr(_IDENTITY_USE), more=B, writable=B),
+        query={
+            **_PEOPLE,
+            "scheme": S,
+            "role": S,
+            "named": enum("yes", "no"),
+            "q": S,
+            "order": enum("events", "first", "last"),
+        },
     ),
-    "GET /summary/pairs": op(obj(**_STATE, pairs=arr(_PAIR), more=B), query=_PEOPLE),
+    "GET /summary/pairs": op(
+        obj(**_STATE, pairs=arr(_PAIR), more=B),
+        query={**_PEOPLE, "order": enum("events", "calls", "first", "last")},
+    ),
+    "GET /identities/entities": op(
+        obj(entities=arr(obj(name=S, members=arr(_ENTITY_MEMBER))), writable=B)
+    ),
     "GET /trunked/sites": op(
         obj(**_PAGE, sites=arr(_TRUNKED_SITE)),
         query={**_TRUNKED, "after": AFTER, "marker": MARKER},
@@ -660,6 +700,24 @@ OPERATIONS = {
             "explained": enum("1")
             | {"description": "Include readings that a known signal or a clock explains."},
             "noise": enum("1") | {"description": "Include likely noise in faint energy, marked."},
+            "category": S
+            | {
+                "description": "Only this explained category from the response. Groups and clear list only."
+            },
+            "from": T | {"description": "First included time. Groups and clear or faint lists."},
+            "to": T | {"description": "First excluded time. Groups and clear or faint lists."},
+            "receiver": S
+            | {"description": "Exact receiver label. Groups and clear or faint lists."},
+            "repeating": enum("1")
+            | {
+                "description": "Repeating groups or clear readings with a measured repeat interval."
+            },
+            "sort": enum("members", "peak", "newest", "frequency", "bandwidth")
+            | {
+                "description": "Sort all matching groups; frequency and bandwidth use the lowest matching measurement. "
+                "For clear and faint lists, peak, frequency and bandwidth only reorder each chronological page. "
+                "The defaults are ranked groups and newest readings."
+            },
             "after": AFTER,
             "modulation": S | {"description": "Exact match ignoring case."},
             "levels": S | {"description": "Faint only. Number or inclusive range such as 2..4."},
@@ -678,8 +736,20 @@ OPERATIONS = {
             },
         },
         description="Groups rank all matching members. Clear and faint apply measurement filters "
-        "before paging. Faint checks up to 1,000 matching rows for likely noise to show up to 50. "
+        "before paging. Receiver and category filters, the repeating filter on clear readings, and "
+        "likely noise checks can yield a short or empty page: follow after until null. "
         "The moves view ignores measurements.",
+    ),
+    "GET /unknown/faint/{uid}": op(
+        obj(
+            **_BURST,
+            receiver=nullable(S),
+            range=obj(optional={"first": I, "samples": I, "low": I, "high": I}),
+            optional=_ENERGY,
+        ),
+        query={"recording": required(REC), "at": required(T)},
+        description="Measurements for one faint burst, without an editable item key. "
+        "The Workbench sample range is empty when not known.",
     ),
     "GET /unknown/survey": op(
         obj(

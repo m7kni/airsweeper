@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
-from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT, TEXT_REJECTED
+from airsweeper.listen.transcript_queue import VERSION_REJECTED
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content, refresh
 from airsweeper.viewer.files import ANALOGUE, AUDIBLE
@@ -92,16 +93,6 @@ async def archive(conn: AsyncConnection) -> Projection | None:
         totals=tuple(tuple(entry) for entry in payload["totals"]),
     )
 
-
-# Same all-registered-versions test as transcript_queue's version-scoped rejection.
-# Legacy attempts have only a failure and a version, and a single registered
-# backend can still keep its version in the version column rather than settings.
-_REJECTED = """coalesce(t.settings->'rejected_versions',
-    CASE WHEN t.failure=%(text_rejected)s THEN jsonb_build_array(t.version) ELSE '[]'::jsonb END)
-    ?& coalesce(nullif(array_remove(ARRAY[
-        CASE WHEN m.source='openvino' THEN m.version ELSE m.settings->>'openvino' END,
-        CASE WHEN m.source='nvidia' THEN m.version ELSE m.settings->>'nvidia' END],NULL),ARRAY[]::text[]),
-        ARRAY[t.version])"""
 
 # Both the live probe and the indexed duplicate-key lookup protect the same inputs.
 _PROTECTED = f"""{content.ENCRYPTED} OR c.restricted OR (c.historical_reason IS NOT NULL AND (
@@ -196,7 +187,7 @@ def _units(linked: str, models: str) -> str:
         SELECT a.*,t.state,t.digest,t.settings->>'copy_of' AS parent,t.settings->>'source_digest' AS source_digest,
             coalesce(t.state IN ('done','no speech'),false) AS success,
             CASE WHEN t.state='failed' AND t.failure<>%(text_rejected)s THEN t.attempts ELSE 0 END AS attempts,
-            coalesce(t.state='failed' AND (t.failure=ANY(%(permanent)s) OR {_REJECTED}),false) AS rejected
+            coalesce(t.state='failed' AND (t.failure=ANY(%(permanent)s) OR {VERSION_REJECTED}),false) AS rejected
         FROM routed a LEFT JOIN LATERAL (SELECT state,digest,settings,attempts,failure,version FROM radio.transcript
             WHERE event_key=a.key AND model=a.model AND a.allowed AND
             (settings->>'audio' IS NULL OR settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))
@@ -229,7 +220,8 @@ def _params() -> dict[str, Any]:
         "routes": ["atc-whisper", *MODELS],
         "attempts": MAX_ATTEMPTS,
         "permanent": list(PERMANENT),
-        "text_rejected": "rejected_text",
+        "text_rejected": TEXT_REJECTED,
+        "versions": None,
     }
 
 

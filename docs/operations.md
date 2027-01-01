@@ -330,10 +330,13 @@ readers. The harvest excludes broadcast FM audio by design. Use
 Use `packet-navtex` on a narrow channel centred on 490 or 518 kHz. The reader
 looks ahead across a cut to finish a checked bulletin but dates it by its
 heading. Without `--retain`, harvest counts bulletins without storing their
-text, station, subject or serial. `packet-mains-energy` checks the RF frame at
-200 kS/s or more and charges the full recording for its check budget. It saves
-only documented measurements and device fields, not guesses about clamp
-readings.
+text, station, subject or serial.
+
+Use `packet-mains-energy` for myenergi at a channel sample rate of at least
+200 kS/s. The reader uses the full recording to decide whether it can report
+a frame as checked. Use `--retain` to keep the [checked frames and documented
+fields](#private-output-and-replay) in private results. Without it, harvest
+keeps summaries only.
 
 Use `dvbt2-l1` on a centred DVB-T2 multiplex with its full passband. It checks
 P1 and L1-pre before reporting transmission parameters. Physical layer pipe
@@ -457,9 +460,24 @@ one-second boundary. A quiet gap separates nearby transmissions.
 
 For `packet-paired-2400` a valid sum and plausible temperatures suggest
 a room thermostat. The measurements are room temperature, setback and
-active setpoint in °C. The `mains-energy` reader recognises the myenergi
-link. It reports plausible voltage and frequency where the layout is
-known. The power fields remain uncertain.
+active setpoint in °C.
+
+For myenergi, `packet-mains-energy` with `--retain` keeps frames with a valid
+CRC-16 at all five supported lengths: 30, 34, 38, 56 and 61 bytes. The length
+counts the payload bytes. `decoded.frame_hex` keeps the length byte and
+payload as received, without the preamble, sync word or CRC. Keep these
+bytes private. They can be read again if a layout is published.
+
+- A 30-byte frame can report one plausible voltage. A matching Eddi type
+  word is required to report plausible frequency, and the frame must also
+  contain a valid serial to report the Eddi device type and serial.
+- A 61-byte frame can report up to three plausible voltages and a plausible
+  frequency. It does not identify a device.
+- The 34-, 38- and 56-byte frames supply no device or measurement fields.
+
+No frame yields current transformer (CT) power or CT current. The reader
+leaves unsupported device mappings unset. The retention and field mappings
+were tested on synthetic recordings only, without received material.
 
 Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
 A checked reply gives the light's position from 1 to 8 within its set,

@@ -96,7 +96,7 @@ def three_ways_in(page: Page, viewer: Viewer) -> None:
     expect(total(page)).to_have_text(SUM)
     assert page.url == first, "an item leads to another address than the search"
     # From the names.
-    visit(page, viewer, "#/identity")
+    visit(page, viewer, "#/identity?tab=named")
     expect(page.get_by_text("No names yet")).to_be_visible()
     viewer.pg.execute(  # the server of these checks has no way to edit
         "INSERT INTO viewer.edit(kind,subject,source,value) VALUES('name',%s,'owner','\"Bus depot\"')",

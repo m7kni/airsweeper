@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from airsweeper import listen_automatic, listen_transcripts
-from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT
+from airsweeper.listen.speech_backend import MAX_ATTEMPTS, PERMANENT, TEXT_REJECTED
 from airsweeper.listen_automatic import Automatic
 from airsweeper.listen_cohere import MODELS
 from airsweeper.viewer import content
@@ -21,7 +21,19 @@ _PARAMS = {
     "general": Automatic.model,
     "attempts": MAX_ATTEMPTS,
     "permanent": list(PERMANENT),
+    "text_rejected": TEXT_REJECTED,
 }
+
+# Per-input history lives beside the attempt, not in the failure code. Check one
+# version when selecting for a worker, and all registered versions for shared totals.
+# The version column also covers registrations made by the earlier single-backend worker.
+_REJECTED_VERSIONS = """coalesce(t.settings->'rejected_versions',
+    CASE WHEN t.failure=%(text_rejected)s THEN jsonb_build_array(t.version) ELSE '[]'::jsonb END)"""
+VERSION_REJECTED = f"""{_REJECTED_VERSIONS} ?& coalesce(%(versions)s::text[],
+    nullif(array_remove(ARRAY[
+        CASE WHEN m.source='openvino' THEN m.version ELSE m.settings->>'openvino' END,
+        CASE WHEN m.source='nvidia' THEN m.version ELSE m.settings->>'nvidia' END],NULL),ARRAY[]::text[]),
+    ARRAY[t.version])"""
 
 
 @dataclass(frozen=True)
@@ -40,6 +52,7 @@ class Job:
     missing: list[int] = field(default_factory=list, compare=False, repr=False)
     locks: tuple[int, ...] = field(default=(), repr=False)
     historical: bool = False
+    version: str | None = None
 
 
 def register(pg, version: str, general: str = Automatic.model, backend: str = "openvino"):
@@ -140,11 +153,12 @@ def _queue(pg, *, single=False):
     held AS (
         SELECT a.id,a.key,a.model,a.unit,a.preferred,a.historical,t.digest,t.settings->>'copy_of' AS parent,
             t.settings->>'source_digest' AS source_digest,coalesce(t.state<>'failed',false) AS success,
-            CASE WHEN t.state='failed' THEN t.attempts ELSE 0 END AS attempts,
-            coalesce(t.state='failed' AND t.failure=ANY(%(permanent)s),false) AS rejected
+            CASE WHEN t.state='failed' AND t.failure<>%(text_rejected)s THEN t.attempts ELSE 0 END AS attempts,
+            coalesce(t.state='failed' AND (t.failure=ANY(%(permanent)s) OR {VERSION_REJECTED}),false) AS rejected
         FROM eligible a LEFT JOIN transcript t ON t.event_key=a.key AND t.model=a.model
             AND (t.settings->>'audio' IS NULL OR
-                 t.settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))),
+                 t.settings->>'audio'=encode(sha256(convert_to(a.mp3,'UTF8')),'hex'))
+        LEFT JOIN transcript_model m ON m.model=a.model),
     readings AS (
         -- A set, not a self-join: PostgreSQL expects one held row, so it would compare every pair.
         SELECT h.*,h.success AND (h.parent IS NULL OR coalesce((h.unit,h.model,h.parent,h.source_digest)
@@ -168,11 +182,11 @@ def count(pg, general: str = Automatic.model) -> tuple[int, int, int]:
         + """SELECT count(*) FILTER (WHERE missing IS NULL),
         count(*) FILTER (WHERE missing IS NOT NULL AND (reuse OR NOT exhausted)),
         count(*) FILTER (WHERE NOT reuse AND exhausted) FROM work""",
-        {**_PARAMS, "model": None, "general": general},
+        {**_PARAMS, "model": None, "general": general, "versions": None},
     ).fetchone()
 
 
-def _jobs(pg, model, limit, check, event=None):
+def _jobs(pg, model, limit, check, event=None, version=None):
     where = "reuse" if check else "missing IS NOT NULL AND (reuse OR NOT exhausted)"
     if event is not None:
         where += " AND leader=%(event)s"
@@ -189,7 +203,14 @@ def _jobs(pg, model, limit, check, event=None):
         LEFT JOIN transcript t ON t.event_key=e.event_key AND t.model=w.model
         ORDER BY w.historical,w.leader"""
     )
-    params = {**_PARAMS, "model": model, "limit": limit, "check": check, "event": event}
+    params = {
+        **_PARAMS,
+        "model": model,
+        "limit": limit,
+        "check": check,
+        "event": event,
+        "versions": [version] if version is not None else None,
+    }
     if model in MODELS:
         params["general"] = model
     return [
@@ -206,6 +227,7 @@ def _jobs(pg, model, limit, check, event=None):
             missing or [],
             tuple(locks),
             historical,
+            version,
         )
         for key, model, mp3, protocol, ref, reuse, recording, leader, tries, missing, locks, historical in pg.execute(
             sql, params
@@ -213,9 +235,14 @@ def _jobs(pg, model, limit, check, event=None):
     ]
 
 
-def pending(pg, model: str, limit: int, *, check: bool = False) -> list[Job]:
-    """Return a batch for one model. A check reads existing answers without queuing copies."""
-    return _jobs(pg, model, limit, check)
+def pending(
+    pg, model: str, limit: int, *, check: bool = False, version: str | None = None
+) -> list[Job]:
+    """Return work for one version, or any registered version by default.
+
+    A check reads existing answers without queuing copies.
+    """
+    return _jobs(pg, model, limit, check, version=version)
 
 
 @contextmanager
@@ -241,7 +268,9 @@ def claim(pg, job: Job, seconds: int):
             if ok
         ]
         # The candidate list can predate another worker's commit or a regroup.
-        yield len(acquired) == len(job.locks) and _jobs(pg, job.model, 1, False, job.event) == [job]
+        yield len(acquired) == len(job.locks) and _jobs(
+            pg, job.model, 1, False, job.event, job.version
+        ) == [job]
     finally:
         if not pg.closed:
             pg.execute(
@@ -263,13 +292,31 @@ def save(
     """Commit only a still-current answer. A job marked reuse needs no model output."""
     with pg.transaction():
         pg.execute("SELECT pg_advisory_xact_lock(119323301)")
-        current = _jobs(pg, job.model, 1, False, job.event)
+        current = _jobs(pg, job.model, 1, False, job.event, job.version)
         if not current or current[0] != job:
             return False
         # The same transaction writes the original and each searchable copy. Only
         # the source records a failure so a replacement starts with a fresh budget.
         if not job.reuse:
             audio = hashlib.sha256(job.mp3.encode()).hexdigest()
+            settings: dict[str, str | list[str]] = {"audio": audio, "backend": backend}
+            if failure is not None:
+                prior = pg.execute(
+                    f"""SELECT {_REJECTED_VERSIONS} FROM transcript t
+                    WHERE t.event_key=%(key)s AND t.model=%(model)s AND t.state='failed'
+                        AND t.settings->>'audio'=%(audio)s""",
+                    {
+                        "key": job.key,
+                        "model": job.model,
+                        "audio": audio,
+                        "text_rejected": TEXT_REJECTED,
+                    },
+                ).fetchone()
+                rejected: set[str] = set(prior[0] if prior else ())
+                if failure == TEXT_REJECTED:
+                    rejected.add(version)
+                if rejected:
+                    settings["rejected_versions"] = sorted(rejected)
             text, lang, parts, score = listen_automatic._result(text, segments, "en")
             row = listen_transcripts.reading(
                 job.key,
@@ -282,7 +329,7 @@ def save(
                 failure,
                 job.attempts + 1,
                 int(job.model in MODELS),
-                {"audio": audio, "backend": backend},
+                settings,
                 datetime.now(UTC),
                 backend,
             )
