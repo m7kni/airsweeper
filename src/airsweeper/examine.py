@@ -645,7 +645,19 @@ class Examiner:
         known = tuple(
             o.candidate for o in observations if o.named.type == detector.name and not o.inside
         )
-        subject = SliceSubject(made, known, self.reader)
+        reported = time.monotonic()
+
+        def checkpoint() -> bool:
+            nonlocal reported
+            now = time.monotonic()
+            if now >= self.deadline:
+                return False
+            if now - reported >= 1:
+                self.step(f"detector:{detector.name}")
+                reported = now
+            return True
+
+        subject = SliceSubject(made, known, self.reader, checkpoint=checkpoint)
         number = max((o.candidate.id for o in observations), default=-1) + 1
         for finding in self.ask(detector, subject):
             item = finding.evidence
