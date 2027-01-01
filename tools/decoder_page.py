@@ -826,10 +826,20 @@ that a reader can extract content. A recording or weak signal can fail to decode
 
 The **Default image** column describes the build recipe for Linux amd64 and arm64. The default build
 includes the 23-program decoder bundle alongside audio-only FFmpeg, Python and the MeshCore and ACARS
-application helpers. Its bundled rtl_433 replaces Debian's program. All 23 bundle entries were checked
-in a local arm64 build as its normal user, with no network or mounts. That does not establish
-publication, amd64 results or reception for every mode. Run `airsweeper decoder-programs` inside
-an image to check the registered programs it finds and the versions it knows.
+application helpers. Its bundled `rtl_433` replaces Debian's program.
+
+CI passed all 23 invented-sample checks on Linux amd64 and arm64 as the image's normal user, with
+no network access or host mounts. All 23 checks also passed on the public arm64 digest of a
+signed `:main` build.
+
+A maintainer compared the signed amd64 image with the existing worker on 559 saved samples across
+75 readers, offline and read-only. Without extra decoders, 555 samples matched. The four differences
+were short Yaesu System Fusion samples: the image does not include `dsd-neo`. All 559 matched after
+mounting [`dsd-neo` and its libraries](extra-decoders.md#build-dsd-neo-for-local-use) read-only.
+The saved-sample comparison did not cover arm64. These checks do not prove reception for every mode.
+
+Run `airsweeper decoder-programs` inside an image to check the registered programs it finds and the
+versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
 helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
