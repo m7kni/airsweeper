@@ -327,6 +327,7 @@ def signalling(data, mode):
         parser = StdcParser()
         for start in range(0, len(data) - 640 + 1, 640):
             yield from parser.parse_frame(data[start : start + 640])
+        yield from parser.flush()
         return
     for start in range(0, len(data) - 600 + 1, 600):
         frame = data[start : start + 600]

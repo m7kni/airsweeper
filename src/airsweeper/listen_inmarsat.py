@@ -489,7 +489,66 @@ class StdcParser:
             row["les_id"] = self.les_id
         return row
 
-    def _egc(self, packet: bytes, header_size: int, kind: int) -> dict | None:
+    def _egc_row(
+        self,
+        assembly: dict[str, Any],
+        *,
+        header_size: int,
+        packet_number: int,
+        continuation: bool,
+        incomplete: bool = False,
+    ) -> dict:
+        service = assembly["service"]
+        message_sequence = assembly["message_sequence"]
+        payload = b"".join(assembly["parts"][key_] for key_ in sorted(assembly["parts"]))
+        raw = [assembly["raw"][key_][1] for key_ in sorted(assembly["raw"])]
+        first_descriptor = assembly["raw"][min(assembly["raw"])][0]
+        service_name, variant = _EGC_SERVICES.get(service, ("Unknown", "egc"))
+        row = {
+            "type": "inmarsat-c",
+            "variant": variant,
+            "descriptor": f"0x{first_descriptor:02X}",
+            "header_size": header_size,
+            "service": service,
+            "service_name": service_name,
+            "priority": assembly["priority"],
+            "repetition": assembly["repetition"],
+            "sequence": message_sequence,
+            "message_sequence_number": message_sequence,
+            "packet_number": packet_number,
+            "packet_numbers": sorted({key_ // 2 for key_ in assembly["parts"]}),
+            "continuation": continuation,
+            "presentation": assembly["presentation"],
+            "address_hex": assembly["address"].hex(),
+            "frame_hex": b"".join(raw).hex(),
+        }
+        if incomplete:
+            row.update(
+                incomplete=True,
+                payload_state="incomplete",
+                payload_reason=(
+                    "missing continuation"
+                    if assembly["last_continuation"]
+                    else "missing EGC fragment"
+                ),
+            )
+        area, shape, position = _egc_area(service, assembly["address"])
+        row["shape"] = shape
+        row["area"] = area
+        row.update(position)
+        text, extra = _decode_text(assembly["presentation"], payload)
+        if text is not None:
+            row["text"] = text
+        row.update(extra)
+        if self.satellite is not None:
+            row["satellite"] = self.satellite
+        if self.les_id is not None:
+            row["les_id"] = self.les_id
+        return row
+
+    def _egc(
+        self, packet: bytes, header_size: int, kind: int, delay: float | None = None
+    ) -> dict | None:
         offset = header_size
         if len(packet) < offset + 6 + 2:
             return None
@@ -513,6 +572,7 @@ class StdcParser:
         if assembly is None:
             assembly = {
                 "service": service,
+                "message_sequence": message_sequence,
                 "priority": priority,
                 "repetition": repetition,
                 "presentation": presentation,
@@ -520,6 +580,10 @@ class StdcParser:
                 "parts": {},
                 "raw": {},
                 "double": False,
+                "delay": delay,
+                "last_header_size": header_size,
+                "last_packet_number": packet_number,
+                "last_continuation": continuation,
             }
             self.egc[key] = assembly
         part_key = packet_number * 2 + (1 if part == 2 else 0)
@@ -530,44 +594,43 @@ class StdcParser:
         assembly["repetition"] = repetition
         assembly["presentation"] = presentation
         assembly["address"] = address
+        assembly["last_header_size"] = header_size
+        assembly["last_packet_number"] = packet_number
+        assembly["last_continuation"] = continuation
+        if assembly["delay"] is None and delay is not None:
+            assembly["delay"] = delay
         if continuation or part == 1:
             return None
         del self.egc[key]
-        payload = b"".join(assembly["parts"][key_] for key_ in sorted(assembly["parts"]))
-        raw = [assembly["raw"][key_][1] for key_ in sorted(assembly["raw"])]
-        first_descriptor = assembly["raw"][min(assembly["raw"])][0]
-        service_name, variant = _EGC_SERVICES.get(service, ("Unknown", "egc"))
-        row = {
-            "type": "inmarsat-c",
-            "variant": variant,
-            "descriptor": f"0x{first_descriptor:02X}",
-            "header_size": header_size,
-            "service": service,
-            "service_name": service_name,
-            "priority": priority,
-            "repetition": repetition,
-            "sequence": message_sequence,
-            "message_sequence_number": message_sequence,
-            "packet_number": packet_number,
-            "packet_numbers": sorted({key_ // 2 for key_ in assembly["parts"]}),
-            "continuation": continuation,
-            "presentation": presentation,
-            "address_hex": address.hex(),
-            "frame_hex": b"".join(raw).hex(),
-        }
-        area, shape, position = _egc_area(service, address)
-        row["shape"] = shape
-        row["area"] = area
-        row.update(position)
-        text, extra = _decode_text(presentation, payload)
-        if text is not None:
-            row["text"] = text
-        row.update(extra)
-        if self.satellite is not None:
-            row["satellite"] = self.satellite
-        if self.les_id is not None:
-            row["les_id"] = self.les_id
-        return row
+        return self._egc_row(
+            assembly,
+            header_size=header_size,
+            packet_number=packet_number,
+            continuation=continuation,
+        )
+
+    def flush_timed(self) -> list[tuple[float, dict]]:
+        """Drain checked EGC fragments that never completed, retaining their evidence."""
+        pending: list[tuple[float, dict]] = []
+        for key in sorted(self.egc):
+            assembly = self.egc[key]
+            pending.append(
+                (
+                    assembly["delay"] or 0.0,
+                    self._egc_row(
+                        assembly,
+                        header_size=assembly["last_header_size"],
+                        packet_number=assembly["last_packet_number"],
+                        continuation=assembly["last_continuation"],
+                        incomplete=True,
+                    ),
+                )
+            )
+        self.egc.clear()
+        return pending
+
+    def flush(self) -> list[dict]:
+        return [row for _, row in self.flush_timed()]
 
     def _bulletin(self, packet: bytes, header_size: int) -> dict | None:
         body = packet[header_size:-2]
@@ -764,7 +827,7 @@ class StdcParser:
         )
         return row
 
-    def parse_frame(self, frame: bytes) -> list[dict]:
+    def parse_frame(self, frame: bytes, delay: float | None = None) -> list[dict]:
         rows: list[dict] = []
         bulletin_row: dict | None = None
         egc_rows: list[dict] = []
@@ -793,7 +856,7 @@ class StdcParser:
                 continue
             row: dict | None = None
             if kind in (0x30, 0x31, 0x32) and header_size in (2, 3):
-                row = self._egc(packet, header_size, kind)
+                row = self._egc(packet, header_size, kind, delay)
                 if row is not None:
                     egc_rows.append(row)
             elif kind == 0x07 and header_size == 1:
@@ -832,7 +895,8 @@ def _safetynet(frame: bytes, at: int = 0):
     source = frame
     if at and not (frame[:1] == b"\x7d" and len(frame) >= 14 and _checked(frame[:14])):
         source = frame[at:]
-    for row in parser.parse_frame(source):
+    rows = [*parser.parse_frame(source), *parser.flush()]
+    for row in rows:
         if row.get("service") is not None and row.get("variant") in (
             "SafetyNET",
             "FleetNET",
@@ -842,7 +906,9 @@ def _safetynet(frame: bytes, at: int = 0):
             yield row
 
 
-def _public(frame: bytes, parser: StdcParser | None = None) -> list[dict] | None:
+def _public(
+    frame: bytes, parser: StdcParser | None = None, delay: float | None = None
+) -> list[dict] | None:
     # Anchor a frame to a checked bulletin board before looking at later data. Once
     # anchored, a later frame may carry only the continuation of an EGC message.
     if len(frame) < 14:
@@ -851,10 +917,10 @@ def _public(frame: bytes, parser: StdcParser | None = None) -> list[dict] | None
     if frame[0] == 0x7D and _checked(frame[:14]):
         if int.from_bytes(frame[2:4], "big") >= 10000:
             return None
-        rows = parser.parse_frame(frame)
+        rows = parser.parse_frame(frame, delay)
         return rows or None
     if parser.anchored:
-        rows = parser.parse_frame(frame)
+        rows = parser.parse_frame(frame, delay)
         return rows or None
     return None
 
@@ -891,7 +957,7 @@ def read(iq, rate):
             delay = start / rate + stamps[index]
             if not begin / rate <= delay < (begin + step) / rate:
                 continue
-            rows = _public(_frame(soft[index : index + _SYMBOLS]), parser)
+            rows = _public(_frame(soft[index : index + _SYMBOLS]), parser, delay)
             if not rows:
                 continue
             for row in rows:
@@ -905,3 +971,14 @@ def read(iq, rate):
                         duration_s=_FRAME_S,
                     ),
                 )
+    for delay, row in parser.flush_timed():
+        yield (
+            delay,
+            "Fletcher-16",
+            dict(
+                row,
+                timing="window",
+                time_window_s=_FRAME_S,
+                duration_s=_FRAME_S,
+            ),
+        )

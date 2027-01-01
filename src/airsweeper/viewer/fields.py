@@ -100,6 +100,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         priority repetition sequence message_sequence_number packet_number packet_sequence_number
         packet_numbers
         continuation presentation address_hex shape area text text_encoding
+        incomplete payload_state payload_reason
         latitude longitude uplink_mhz tdm_slots mes_id mes_id_hex downlink_mhz direction
         logical_channel message_reference_number sub_address number_of_packets last_count les
         station_start station_count stations services_start satellite_name les_name"""

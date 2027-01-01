@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from airsweeper import listen_space
+from airsweeper import listen_inmarsat, listen_space
 from airsweeper.synth.base import rrc_taps, shape
 from tests.test_listen import _tool
 
@@ -396,6 +396,90 @@ def test_egc_multipart_and_ita2():
     assert egc[0]["packet_numbers"] == [1, 2]
     assert egc[0]["frame_hex"] == (first + second).hex()
     assert egc[1]["text_encoding"] == "ita2"
+    assert all(
+        "incomplete" not in row and "payload_state" not in row and "payload_reason" not in row
+        for row in egc
+    )
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "continuation", "text"),
+    [(0xB1, False, "B1 FRAGMENT"), (0xB0, True, "CONTINUED")],
+)
+def test_incomplete_egc_fragment_is_retained_by_signalling(descriptor, continuation, text):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        text.encode(),
+        descriptor=descriptor,
+        sequence=20,
+        packet_number=1,
+        continuation=continuation,
+    )
+    rows = list(listen_space.signalling((_bulletin() + fragment).ljust(640, b"\0"), "inmarsat-c"))
+    egc = [row for row in rows if row["variant"] == "SafetyNET"]
+    assert len(egc) == 1
+    row = egc[0]
+    assert row["descriptor"] == f"0x{descriptor:02X}"
+    assert row["text"] == text
+    assert row["frame_hex"] == fragment.hex()
+    assert row["continuation"] is continuation
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "continuation", "text"),
+    [(0xB1, False, "B1 FRAGMENT"), (0xB0, True, "CONTINUED")],
+)
+def test_incomplete_egc_fragment_is_retained_by_native_read(descriptor, continuation, text):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        text.encode(),
+        descriptor=descriptor,
+        sequence=20,
+        packet_number=1,
+        continuation=continuation,
+    )
+    rows = list(listen_inmarsat.read(_iq(2, _bulletin() + fragment), RATE))
+    assert len(rows) == 2
+    (_, bulletin_check, bulletin), (delay, check, row) = rows
+    assert bulletin_check == check == "Fletcher-16"
+    assert bulletin["variant"] == "bulletin"
+    assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
+    assert row["descriptor"] == f"0x{descriptor:02X}"
+    assert row["text"] == text
+    assert row["frame_hex"] == fragment.hex()
+    assert row["continuation"] is continuation
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
+
+
+def test_satdump_incomplete_egc_fragment_is_retained(tmp_path, monkeypatch):
+    fragment = _egc_packet(
+        0x31,
+        bytes((0x31, 12, 0, 0)),
+        b"SATDUMP B1",
+        descriptor=0xB1,
+        sequence=20,
+        packet_number=1,
+    )
+    frame = (_bulletin() + fragment).ljust(640, b"\0")
+    _satdump(tmp_path, monkeypatch, frame)
+    rows = list(listen_space.read(_iq(2, _bulletin()), RATE, MODE))
+    assert len(rows) == 2
+    (_, _, bulletin), (_, check, row) = rows
+    assert bulletin["variant"] == "bulletin"
+    assert check == "Fletcher-16"
+    assert row["variant"] == "SafetyNET"
+    assert row["text"] == "SATDUMP B1"
+    assert row["frame_hex"] == fragment.hex()
+    assert row["incomplete"] is True
+    assert row["payload_state"] == "incomplete"
+    assert row["payload_reason"]
 
 
 def test_inmarsat_non_egc_packets():
