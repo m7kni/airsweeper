@@ -1,6 +1,6 @@
 // Keep the keyboard's place when a redraw replaces the control that had it.
 //
-// A control is found again by its id, or by its data-name inside the row with the same data-key.
+// A control is found again by its id, or by its data-name inside the same row and recording.
 // button() sets data-name. If rows are still loading, the place waits until a later redraw.
 import { $, $$ } from "./dom.js";
 
@@ -12,18 +12,21 @@ const same = (query, attribute, value, from) => $$(query, from).find((el) => el.
 
 export function mark(el = document.activeElement) {
   if (!el || el === document.body) return null;
+  const row = el.closest("[data-key]");
   return {
     el,
     id: el.id,
     name: el.getAttribute("data-name"),
-    key: el.closest("[data-key]")?.getAttribute("data-key"),
+    key: row?.getAttribute("data-key"),
+    rec: row && $("[data-open]", row)?.getAttribute("data-open-recording"),
   };
 }
 
-function find({ el, id, name, key }) {
+function find({ el, id, name, key, rec }) {
   if (el.isConnected) return el;
   if (id) return document.getElementById(id);
-  const row = key && same("[data-key]", "data-key", key);
+  const row = key && $$("[data-key]").find((one) =>
+    one.getAttribute("data-key") === key && (!rec || $("[data-open]", one)?.getAttribute("data-open-recording") === rec));
   if (key && !row) return null;
   return (name && same("[data-name]", "data-name", name, row || document)) || (row && $("[data-open]", row));
 }

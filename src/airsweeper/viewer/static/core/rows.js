@@ -1,21 +1,36 @@
 // Lists of items: the approved two-line row, and a table. Both open the item in the side panel,
 // mark the open one and work with the shortcuts for next and previous.
 import { change, link } from "./address.js";
-import { h } from "./dom.js";
+import { $, h } from "./dom.js";
 import { icon } from "./icons.js";
-import { address, isOpen, openItem } from "./router.js";
+import { address, openItem } from "./router.js";
 
 /** Store the exact destination separately from what activation does to the control. */
 export const detailTarget = ({ key, rec }) => ({ "data-open": key, "data-open-recording": rec });
 
+export const resultAddress = ({ dataset: { open: key, openRecording: rec } }) => ({ key, rec });
+
 /** Follow a result's detail address without activating its button or disclosure. */
 export function openResult(control) {
-  const { open: key, openRecording: rec } = control.dataset;
-  openItem({ key, rec });
+  openItem(resultAddress(control));
+}
+
+const membersOf = new WeakMap();
+const matches = (one, item) => one.key === item.key && (!one.rec || !item.rec || one.rec === item.rec);
+
+/** A row represents its own destination and may also cover other hearings. */
+export function holdsResult(row, item, control = $("[data-open]", row)) {
+  return Boolean(item && control && (matches(resultAddress(control), item) || membersOf.get(row)?.some((one) => matches(one, item))));
+}
+
+/** Mark a row built after its item has already opened, as on a reload of a direct link. */
+export function resultRow(row, members) {
+  if (members?.length) membersOf.set(row, members);
+  row.classList.toggle("open", holdsResult(row, address().item));
+  return row;
 }
 
 const opener = (item) => ({ type: "button", ...detailTarget(item), on: { click: ({ currentTarget }) => openResult(currentTarget) } });
-const row = ({ key }, cls = "", keys = [key]) => ({ class: `${cls.trim()} ${keys.some(isOpen) ? "open" : ""}`.trim() || undefined, "data-key": key });
 
 const bar = (strength) => {
   const text = `${strength} dB above the noise`;
@@ -30,16 +45,16 @@ const bar = (strength) => {
  * item: {key, rec}. icon: a name from icons.js. dashed: true for an unknown signal. sub: short texts
  * or elements. time and day: what to show at the end. strength: dB above the noise. before and
  * after: elements beside the row, such as a tick box and a Play button. more: elements under the rest.
- * keys: the row also stands for these items, so it is marked while one of them is open.
+ * members: the other item addresses the row represents.
  */
-export const itemRow = ({ item, icon: picture, dashed, title, sub = [], time, day, strength, before, after, more, cls = "", keys }) =>
-  h("li", { ...row(item, `row ${cls}`, keys), "data-keys": keys?.join(" ") }, before,
+export const itemRow = ({ item, icon: picture, dashed, title, sub = [], time, day, strength, before, after, more, cls = "", members }) =>
+  resultRow(h("li", { class: `row ${cls}`.trim(), "data-key": item.key }, before,
     h("button", { class: "row-main", ...opener(item) },
       h("span", { class: dashed ? "fi dashed" : "fi" }, icon(picture)),
       h("span", { class: "row-text" }, h("span", { class: "row-title" }, title),
         h("span", { class: "row-sub" }, sub.map((part) => (typeof part === "string" ? h("span", {}, part) : part))), more),
       h("span", { class: "row-end" }, h("time", {}, time), h("small", {}, day), Number.isFinite(strength) && bar(strength))),
-    after);
+    after), members);
 
 export const itemList = (rows) => h("ul", { class: "rows" }, rows);
 
@@ -55,11 +70,12 @@ function sorter({ label, name }) {
 
 /** A row for a shared table, optionally with a button to open its item in the first cell. */
 export function tableRow(r, columns, item) {
-  return h("tr", item ? row(item) : {}, columns.map((column, i) => {
+  const row = h("tr", { "data-key": item?.key }, columns.map((column, i) => {
     const cls = [column.num && "num", column.cls].filter(Boolean).join(" ") || undefined;
     const value = column.cell(r);
     return h("td", { class: cls }, item && i === 0 ? h("button", { class: "btn link", ...opener(item) }, value) : value);
   }));
+  return item ? resultRow(row) : row;
 }
 
 /**

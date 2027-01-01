@@ -6,7 +6,7 @@ import { h } from "./dom.js";
 import { count, mhz } from "./format.js";
 import { anchor, button, note } from "./parts.js";
 import { question } from "./results.js";
-import { detailTarget, openResult } from "./rows.js";
+import { detailTarget, openResult, resultRow } from "./rows.js";
 import { full } from "./time.js";
 
 const usd = new Intl.NumberFormat("en-GB", { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8 });
@@ -56,7 +56,7 @@ function result(address, item, before) {
       h("li", {}, anchor(`${field === "Transcript" ? "Call" : "Message"} · ${full(t)} · ${mhz(freq_hz)} · ${type}`,
         link("search", { ...address, item: { key, rec: recording } }), { cls: "" }))));
   });
-  return h("li", { class: "row", "data-key": item.key }, before, group);
+  return resultRow(h("li", { class: "row", "data-key": item.key }, before, group), item.hearings.map(addressOf));
 }
 
 function preview(reply) {

@@ -14,7 +14,7 @@ import { mark, redraw, restore } from "./focus.js";
 import { icon } from "./icons.js";
 import { button } from "./parts.js";
 import { address, openItem } from "./router.js";
-import { openResult } from "./rows.js";
+import { holdsResult, openResult, resultAddress } from "./rows.js";
 import { keep, settings } from "./settings.js";
 
 const unfolded = new Set();
@@ -77,12 +77,28 @@ function place([name, section], item, ctx) {
   return box;
 }
 
-const holds = (el, item) => (el.dataset.keys?.split(" ") || [el.dataset.key]).includes(item?.key);
+const results = () => $$("#view [data-open]").flatMap((control) => {
+  const row = control.closest("[data-key]");
+  return row ? { row, control, target: resultAddress(control) } : [];
+});
+
+function resultFor(list, item) {
+  if (!item) return;
+  // A direct row is more precise than a group containing that address.
+  return list.find(({ target }) => target.key === item.key && (!item.rec || target.rec === item.rec))
+    || list.find(({ row, control }) => holdsResult(row, item, control));
+}
+
+const placeOf = ({ target: { key, rec } }) => `${key} ${rec ?? ""}`;
 
 function neighbours() {
-  const rows = $$("#view [data-key]").filter((row) => !row.closest("[hidden]") && $("[data-open]", row));
-  const at = rows.findIndex((row) => holds(row, shown));
-  return at < 0 ? [] : [rows[at - 1], rows[at + 1]];
+  const list = results().filter(({ row }) => !row.closest("[hidden]"));
+  const current = resultFor(list, shown);
+  if (!current) return [];
+  // Different meaning passages can open the same hearing. Visit each detail address once.
+  const distinct = [...Map.groupBy(list, placeOf).values()].map(([first]) => first);
+  const at = distinct.findIndex((one) => placeOf(one) === placeOf(current));
+  return [distinct[at - 1]?.control, distinct[at + 1]?.control];
 }
 
 function syncList() {
@@ -105,9 +121,9 @@ function syncList() {
 }
 
 function step(i) {
-  const row = neighbours()[i];
-  if (!row) return;
-  openResult($("[data-open]", row));
+  const control = neighbours()[i];
+  if (!control) return;
+  openResult(control);
   $(i ? "#panel-next" : "#panel-prev").focus({ preventScroll: true });
 }
 
@@ -252,8 +268,8 @@ const focusDetails = (box) => {
 /** Follow the address. opened: the owner did this just now, so the focus moves too. */
 export function showPanel({ item }, { opened, again } = {}) {
   const box = $("#panel");
-  const rows = $$("#view [data-key]");
-  for (const el of rows) el.classList.toggle("open", holds(el, item));
+  const list = results();
+  for (const { row, control } of list) row.classList.toggle("open", holdsResult(row, item, control));
   const before = shown;
   const same = item?.key === before?.key && item?.rec === before?.rec;
   if (same && !again) {
@@ -287,7 +303,7 @@ export function showPanel({ item }, { opened, again } = {}) {
     restore(place);
     if (document.activeElement === place.el) return;
   }
-  const opener = rows.map((el) => holds(el, before) && $("[data-open]", el)).find(Boolean);
+  const opener = resultFor(list.filter(({ row }) => !row.closest("[hidden]")), before)?.control;
   if (opener) opener.focus({ preventScroll: true });
   else if (place) restore(place);
   else $("#view h1")?.focus({ preventScroll: true });
