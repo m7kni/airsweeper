@@ -141,7 +141,11 @@ def _lrrp(pdu: bytes) -> Fix | None:
 
 
 def _ysf(data: bytes) -> Fix | None:
-    """Short and long GPS reports in YSF V/D channels, with the report checksum."""
+    """Short and long GPS reports in YSF V/D channels, with the report checksum.
+
+    RadioFoundry's `docs/spec/ysf-app.md` section 3 identifies bytes 14 to 16
+    as APRS 1.01 chapter 10 speed/course. It does not define an altitude field.
+    """
     end = data.rfind(b"\x03")
     if end < 14 or end + 1 >= len(data) or sum(data[: end + 1]) % 256 != data[end + 1]:
         return None
@@ -164,7 +168,19 @@ def _ysf(data: bytes) -> Fix | None:
         degree = data[11] - 28
     mins = (data[12] - 28) % 60
     lon = (degree + mins / 60 + (data[13] - 28) / 6000) * (-1 if data[10] & 64 else 1)
-    return Fix("ysf", lat, lon)
+    speed_kmh: float | None = None
+    course_deg: int | None = None
+    if end >= 17 and all(28 <= byte <= 127 for byte in data[14:17]):
+        tens, shared, course_raw = (byte - 28 for byte in data[14:17])
+        heading = shared % 10 * 100 + course_raw
+        if heading >= 400:
+            heading -= 400
+        if heading <= 360:
+            speed_knots = (tens * 10 + shared // 10) % 800
+            speed_kmh = speed_knots * 1.852
+            if heading:
+                course_deg = heading % 360
+    return Fix("ysf", lat, lon, speed_kmh=speed_kmh, course_deg=course_deg)
 
 
 def checked(mode: str, log: str) -> Iterator[Fix]:

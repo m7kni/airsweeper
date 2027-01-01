@@ -229,6 +229,10 @@ def _reader_revision(mode: str) -> int | str | None:
         from airsweeper.listen.tetra import VERSION
 
         return VERSION
+    if mode == "fusion-data":
+        from airsweeper.listen.fusion import VERSION
+
+        return VERSION
     if mode in ("dstar", "dstar-data"):
         from airsweeper.listen.dstar import VERSION
 

@@ -143,7 +143,9 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version,prior",
     [
-        pytest.param("tetra-bsch", "10", None, id="tetra-bsch-10"),
+        pytest.param("tetra-bsch", "11", None, id="tetra-bsch-11-from-unversioned"),
+        pytest.param("tetra-bsch", "11", 10, id="tetra-bsch-11-from-v10"),
+        pytest.param("fusion-data", "3", None, id="fusion-data-3-from-unversioned"),
         pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
         pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
         pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
@@ -157,6 +159,10 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     monkeypatch.setenv("HOME", str(tmp_path))
     if mode == "tetra-bsch":
         iq = _tetra()
+    elif mode == "fusion-data":
+        from tests.test_listen_fusion import _motion_iq
+
+        iq = _motion_iq()
     elif mode == "aprs":
         iq = _aprs(b"!0100.00S/00200.00W-090/010/A=001000")
     elif mode == "dstar-data":
@@ -172,7 +178,7 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
         head, rest = _motorola(17, LRRP_FIX)
         iq = packet(np.random.default_rng(8), 7, service=(None, rest, False), extended=head)
     # Seed a completed window under the older stamp, without changing the reader under test.
-    prior_version = "old" if prior is None else str(prior)
+    prior_version = "2" if mode == "fusion-data" else ("old" if prior is None else str(prior))
     with monkeypatch.context() as old:
         old.setattr(listen, "_reader_revision", lambda _: prior, raising=False)
         path = _cli_database(tmp_path, iq, mode)

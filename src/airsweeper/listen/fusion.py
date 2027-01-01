@@ -12,6 +12,8 @@ from airsweeper.listen.positions import _ysf
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 
+VERSION = 3
+
 PN = bytes.fromhex("93d751219c2f6cd0ef0ff83df1732094ed1e7cd8")
 KINDS = ("header", "communication", "terminator", "test")
 MODES = ("vd1", "data-fr", "vd2", "voice-fr")
@@ -225,6 +227,10 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                     fields.update(
                         latitude=fix.latitude, longitude=fix.longitude, gps_hex=parts.hex()
                     )
+                    if fix.speed_kmh is not None:
+                        fields.update(speed_kmh=fix.speed_kmh, certainty="measured")
+                    if fix.course_deg is not None:
+                        fields["course_deg"] = fix.course_deg
             else:
                 parts = b""
             last = sample, fields, checked or adjacent
@@ -278,15 +284,21 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "ysf",
-            "decoder_version": "2",
+            "decoder_version": str(VERSION),
         }
         if "latitude" in fields:
+            motion = {
+                key: fields[key]
+                for key in ("speed_kmh", "course_deg", "certainty")
+                if key in fields
+            }
             batch.positions.append(
                 dict(
                     row,
                     format="ysf",
                     latitude=fields["latitude"],
                     longitude=fields["longitude"],
+                    **motion,
                     **(header | names),
                 )
             )
