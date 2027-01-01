@@ -9,6 +9,7 @@ import { redraw } from "../core/focus.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, button, check, chip, field } from "../core/parts.js";
 import { describe, question } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { message } from "../core/states.js";
 import { full } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -71,6 +72,7 @@ function editor(ctx, rule) {
     chips, check("Apply this rule", { name: "enabled", checked: rule?.enabled ?? true }),
     h("div", { class: "acts" }, button("Preview", preview), save, anchor("Cancel", listing)), status);
   const form = h("form", { class: "card rule-editor", on: { input: clear, change: clear, submit: (e) => { e.preventDefault(); preview(); } } }, inputs);
+  completeQuery(form.elements.q, ctx.signal);
   let generation = 0;
   let approved;
   function clear() {
