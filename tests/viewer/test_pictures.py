@@ -411,7 +411,7 @@ def test_harvest_wefax_picture_served(tmp_path: Path) -> None:
         assert not db.execute("SELECT 1 FROM messages WHERE protocol='wefax'").fetchone()
     assert sample / rate == pytest.approx(63, abs=0.002)
     row = json.loads(text)
-    assert row["decoder"] == "listen_amateur" and row["check"] is None
+    assert row["decoder"] == "listen-wefax" and row["check"] is None
     fields = row["decoded"]
     assert fields["certainty"] == "measured" and fields["complete"]
     [target] = (tmp_path / "audio").glob("*.ppm")
@@ -490,6 +490,7 @@ def test_gallery_admits_amateur_previews(tmp_path: Path) -> None:
             {},
         ),
         ("observations", measured[2], "example", {"certainty": "measured"}, {}),
+        ("observations", measured[2], "listen-wefax", {"certainty": "measured"}, {}),
         ("observations", checked[0], "listen_amateur", {"certainty": "measured"}, {}),
         ("messages", checked[1], "listen_amateur", {}, {"passed": False, "check": check}),
         (
