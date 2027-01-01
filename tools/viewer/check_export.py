@@ -129,7 +129,7 @@ def check(page: Page, viewer: Viewer) -> None:
     settled(page)
     expect(page.locator(f'#view .rows [data-key="{wanted[0]}"]')).to_have_count(1)
     calls(page, viewer)
-    refused(page, viewer)
+    redacted(page, viewer)
     interrupted(page, viewer)
     for broken in BROKEN:
         unsaved(page, viewer, broken)
@@ -148,25 +148,67 @@ def calls(page: Page, viewer: Viewer) -> None:
     expect(page.locator("#exports")).to_have_count(0)
 
 
-def refused(page: Page, viewer: Viewer) -> None:
-    """The page says why a file is not given out, and a new export works."""
+def redacted_row(format_: str, row: dict[str, Any], original: dict[str, Any]) -> None:
+    """The changed row keeps its key and metadata but loses every piece of content."""
+    if format_ == "json":
+        assert row["encrypted"] is True
+        assert row["texts"] == {} and row["transcripts"] == {}
+        assert row["raw_hex"] is None
+        assert row["links"]["audio"] is None and row["links"]["clips"] is None
+        text, raw = original["texts"]["message"], original["raw_hex"]
+    else:
+        assert row["encrypted"] == "true"
+        assert not any(value for name, value in row.items() if name.startswith("texts."))
+        assert not any(value for name, value in row.items() if name.startswith("transcripts."))
+        assert not row.get("raw_hex")
+        assert not row.get("links.audio") and not row.get("links.clips")
+        text, raw = original["texts.message"], original["raw_hex"]
+    assert text and raw
+    written = json.dumps(row)
+    assert text not in written and raw not in written
+
+
+def redacted(page: Page, viewer: Viewer) -> None:
+    """A download redacts a row that turns out encrypted, keeps the rest and a new export works."""
     visit(page, viewer, "#/search?type=pocsag&check=failed")
     settled(page)
-    first = read(fetch(page, "Export 15 matches", "json"))
-    viewer.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (first[4]["key"],))
-    number = card(page).get_attribute("data-id")
-    viewer.expected.add(f"410 for /api/v1/exports/{number}/check")
-    card(page).get_by_role("button", name="Download").click()
-    said = card(page).get_by_role("status")
-    expect(said).to_contain_text("has turned out to be encrypted since it was written")
-    expect(said).to_contain_text("Export the items again.")
-    expect(card(page).get_by_role("button", name="Download")).to_have_count(0)
-    expect(card(page).get_by_role("button", name="Dismiss")).to_be_focused()
+    wanted = stored(viewer, FAILED)
+    assert len(wanted) == 15
+    key = wanted[4]
+    # Give the row bytes that the download must remove, even if the fixture has none.
+    viewer.pg.execute("UPDATE event SET raw=decode('5ec2e7','hex') WHERE event_key=%s", (key,))
+    original = {
+        format_: read(fetch(page, "Export 15 matches", format_)) for format_ in ("json", "csv")
+    }
+    expect(card(page)).to_have_count(2)
+    for before in original.values():
+        assert [row["key"] for row in before] == wanted
+    target = original["json"][4]
+    assert target["texts"] and target["raw_hex"] == "5ec2e7"
+    assert target["links"]["clips"]
+    assert original["csv"][4]["texts.message"] and original["csv"][4]["raw_hex"] == "5ec2e7"
+
+    viewer.pg.execute("UPDATE event SET encrypted=true WHERE event_key=%s", (key,))
+    for format_, before in original.items():
+        one = card(page, f"15 items as {format_.upper()}")
+        with page.expect_download(timeout=20_000) as waiting:
+            one.get_by_role("button", name="Download").click()
+        after = read(waiting.value)
+        assert [row["key"] for row in after] == wanted
+        redacted_row(format_, after[4], before[4])
+        assert all(after[i] == before[i] for i in range(len(wanted)) if i != 4)
+        expect(one.get_by_role("status")).to_contain_text(
+            "The file has 15 rows. It is kept for a day."
+        )
+        expect(one.get_by_role("button", name="Download")).to_be_enabled()
+
     again = read(fetch(page, "Export 15 matches", "json"))
-    assert [row["key"] for row in again] == [row["key"] for row in first]
-    assert first[4]["texts"] and not again[4]["texts"]
+    assert [row["key"] for row in again] == wanted
+    redacted_row("json", again[4], original["json"][4])
+    assert all(again[i] == original["json"][i] for i in range(len(wanted)) if i != 4)
     while card(page).count():
         card(page).first.get_by_role("button", name="Dismiss").click()
+    expect(page.locator("#exports")).to_have_count(0)
 
 
 def interrupted(page: Page, viewer: Viewer) -> None:
