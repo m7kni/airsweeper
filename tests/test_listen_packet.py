@@ -71,7 +71,7 @@ def test_packet_cli(tmp_path, capsys, mode):
             )
     assert outputs[0] and outputs[0] == outputs[1]
     # AX.25 combines checked APRS fields with 9600-baud link callsigns.
-    versions = {"ax25": 6, "il2p": 4, "fx25": 4, "pocsag-512-batch": 2}
+    versions = {"ax25": 6, "il2p": 4, "fx25": 4, "pocsag-512-batch": 3}
     for fields, raw in outputs[0]:
         row = json.loads(fields)
         assert row["decoder_version"] == versions[mode]

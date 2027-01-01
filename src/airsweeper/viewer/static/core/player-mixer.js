@@ -16,7 +16,7 @@ export function mixer(audio) {
   let unavailable = !window.AudioContext;
   let dialog;
   const barVolume = volumeField();
-  const mute = button("Mute", toggleMute, { cls: "small", pressed: settings.mute });
+  const mute = button("Mute", toggleMute, { cls: "small", pressed: Boolean(settings.mute) });
   const node = h("div", { class: "player-volume" }, barVolume, mute);
 
   function save(changes) {

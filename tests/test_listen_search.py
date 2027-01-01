@@ -12,9 +12,20 @@ import numpy as np
 import pytest
 
 from airsweeper import cli, listen_embed, listen_search, listen_store
-from airsweeper.synth import lora, scene, srd, vdlreader
+from airsweeper.synth import (
+    fusion,
+    listen_modes,
+    lora,
+    modes,
+    narrow_voice,
+    scene,
+    srd,
+    uat,
+    vdlreader,
+)
 from airsweeper.synth.scene import write_scene
 from tests.mobile_broadcast import wide_lte
+from tests.test_calling_sensor_metadata import _bidcos_ack
 from tests.test_listen_service_telemetry import (
     MARKERS,
     assert_no_payload,
@@ -439,6 +450,33 @@ def _clear_frame_capture(mode):
                 bytes.fromhex("a5 10203040 01020304 00 4f"),
             ],
         )
+    if mode == "mode-s":
+        all_call = modes._acquisition(modes.AIRCRAFT[0])
+        # A non-zero PI overlay yields metadata only. A bad direct CRC yields no row.
+        pi_reply = modes._frame(all_call[:32], 17)
+        bad = listen_modes.squitter(19 << 51, damaged=True)
+        wave = listen_modes.traffic(all_call, pi_reply, bad)
+        return 4_000_000, 2_600_000, [wave], [np.packbits(all_call).tobytes(), None]
+    if mode == "uat":
+        # Store corrected state vector bytes, without parity. An uplink keeps metadata only.
+        waves = [uat.aircraft(fix=False, errors=5), uat.ground(errors=4), uat.aircraft(errors=10)]
+        return uat.RATE, 2_500_000, waves, [b"\0\x01\x02\x03" + bytes(14), None]
+    if mode == "e9ca":
+        # Use only the classified, ordinary BidCoS ACK, not a generic E9CA frame.
+        waves = [_bidcos_ack(), _bidcos_ack(bad=True)]
+        return 240_000, 120_000, waves, [bytes.fromhex("0a 75d1af8bcd8864fbe580 d80a")]
+    if mode == "nxdn-data":
+        service = bytes.fromhex("19 000102 0380 04700b")  # outbound CAC service information
+        waves = [narrow_voice.cac([service], 2400, damage=bad) for bad in (False, True)]
+        # RAN and service info, then reserved zeros, CRC and octet padding.
+        return 48_000, 20_000, waves, [b"\x07" + service.ljust(18, b"\0") + bytes.fromhex("04ffe0")]
+    if mode == "fusion-data":
+        # VD2 frame 1 carries the invented source name. An isolated FICH without a
+        # checked DCH is not enough. The retained DCH includes whitening and CRC.
+        waves = [
+            fusion.channel(fusion.frame(1, b"TEST      ", damage=bad)) for bad in (False, True)
+        ]
+        return 48_000, 20_000, waves, [bytes.fromhex("600f0200ec7e c7920275bc0f4cf0cf2fa9cd")]
     assert mode == "lora"
     aprs = b"<\xff\x01TEST>APRS:!0015.00S/00030.00E>invented"
     # SF5 does not identify a sync word; its PHY CRC still passes.
@@ -449,15 +487,37 @@ def _clear_frame_capture(mode):
     return 250000, 160000, waves, [aprs, None]
 
 
-@pytest.mark.parametrize("mode", ["knx-rf", "zigbee-subghz", "vdl2", "enocean", "lora"])
-def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "knx-rf",
+        "zigbee-subghz",
+        "vdl2",
+        "enocean",
+        "lora",
+        "mode-s",
+        "uat",
+        "e9ca",
+        "nxdn-data",
+        "fusion-data",
+    ],
+)
+def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch, capsys):
     pg, dsn = postgres
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     rate, width, waves, expected = _clear_frame_capture(mode)
-    iq = np.concatenate([np.pad(w / (2 * np.abs(w).max()), rate // 20) for w in waves])
+    aviation = mode in ("mode-s", "uat")
+    pad = rate // (1000 if aviation else 20)
+    iq = np.concatenate([np.pad(w / (2 * np.abs(w).max()), pad) for w in waves])
+    if aviation:
+        # Keep the bursts short with a quiet floor so filter ringing in empty
+        # samples does not look like additional preambles.
+        iq += 0.001
     hz = 100_000_000
     scene.write_scene(tmp_path, "invented", iq.astype("c8"), hz, rate)
+    voice = mode in ("nxdn-data", "fusion-data")
+    reader = f"listen-{mode}" if voice else f"packet-{mode}"
     path = tmp_path / "results" / "harvest.db"
     args = [
         "--jobs",
@@ -465,20 +525,24 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
         "--worker-timeout",
         "20",
         "--channel",
-        f"{hz}:{width}:packet-{mode}",
+        f"{hz}:{width}:{reader}",
         str(tmp_path / "invented.sigmf-meta"),
     ]
-    assert cli.main(["harvest", "--data", str(path.parent), *args, "--retain"]) == 0
-    if mode == "vdl2":
-        # Without the opt-in, harvest still checks frames but saves only counts.
-        summary = tmp_path / "summary"
-        assert cli.main(["harvest", "--data", str(summary), *args]) == 0
+    summary = tmp_path / "summary"
+    summary_cmd = ["harvest", "--data", str(summary), *args]
+    if voice:
+        assert cli.main(summary_cmd) == cli.USAGE
+        assert "private channel output requires --retain" in capsys.readouterr().err
+        assert not (summary / "harvest.db").exists()
+    elif mode in ("vdl2", "mode-s", "uat", "e9ca"):
+        assert cli.main(summary_cmd) == 0
         with closing(sqlite3.connect(summary / "harvest.db")) as db:
-            assert db.execute("SELECT sum(passed), sum(failed) FROM packet_checks").fetchone() == (
-                len(expected),
-                1,
-            )
             assert not db.execute("SELECT 1 FROM messages").fetchone()
+            # The Mode S overlay yields a row but is not an independent check.
+            if mode != "e9ca":
+                checks = db.execute("SELECT sum(passed), sum(failed) FROM packet_checks").fetchone()
+                assert checks == (1 if mode == "mode-s" else len(expected), 1)
+    assert cli.main(["harvest", "--data", str(path.parent), *args, "--retain"]) == 0
     with closing(sqlite3.connect(path)) as db:
         local = db.execute(
             "SELECT passed, raw, json_extract(fields, '$.decoded.frame_hex') FROM messages ORDER BY utc"

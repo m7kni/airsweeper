@@ -27,6 +27,7 @@ from airsweeper.synth.scene import write_scene
 
 CALL_HZ = 440_000_000
 RATE = 48_000
+MDC_TAIL = bytes.fromhex("8015002a")
 
 
 def _harvest(output, source, *channels, retain=True):
@@ -96,6 +97,88 @@ def test_retained_fm_calling(tmp_path):
     _harvest(default, source, f"{CALL_HZ}:15000:calling", retain=False)
     assert not _messages(default)
     assert not list(default.glob("audio/*"))
+
+
+def test_double_mdc_cli_retained(tmp_path):
+    iq = np.zeros(61 * RATE, np.complex64)
+    for at, opcode, damaged in ((1.0, 0x35, False), (2.0, 0x55, True), (59.80, 0x55, False)):
+        wave = calling.burst(calling.mdc_double(opcode, 31, MDC_TAIL, damage_second=damaged))
+        first = round(at * RATE)
+        iq[first : first + len(wave)] = wave
+    meta = write_scene(tmp_path, "double", iq, CALL_HZ, RATE)
+    kept = tmp_path / "kept"
+    _harvest(kept, tmp_path / "double.sigmf-meta", f"{CALL_HZ}:15000:listen-fm-signalling")
+
+    # The 0x55 second block crosses 60 s. Keep one checked event at its
+    # original onset, not a duplicate or a row for the earlier damaged copy.
+    rows = _messages(kept)
+    assert [fields["decoded"]["opcode"] for _, _, _, fields, _ in rows] == [0x35, 0x55], (
+        "retained harvest lost, split or repeated a checked double MDC burst"
+    )
+    for (mode, ok, check, fields, raw), start in zip(rows, (1.0, 59.80), strict=True):
+        assert (mode, ok, check) == ("mdc1200", 1, "CRC16 and convolutional parity")
+        decoded = fields["decoded"]
+        assert (decoded["argument"], decoded["unit"], decoded["frame_bits"]) == (0x80, 31, 112)
+        assert "parties" not in fields and "parties" not in decoded
+        assert raw is None and "frame_hex" not in decoded
+        at = fields["sample_offset"] / RATE
+        assert at == pytest.approx(start + 64 / 1200, abs=0.003)
+        assert (
+            datetime.fromisoformat(fields["utc"]) - datetime.fromisoformat(meta.start)
+        ).total_seconds() == pytest.approx(at, abs=1e-6)
+    with closing(sqlite3.connect(kept / "harvest.db")) as db:
+        assert not db.execute("SELECT 1 FROM calls").fetchone()
+        assert not db.execute("SELECT 1 FROM positions").fetchone()
+    assert not list(kept.glob("audio/*"))
+
+
+@pytest.mark.parametrize(
+    ("opcode", "first_block"), [(0x35, "3580001fc03900"), (0x55, "5580001f24a000")]
+)
+def test_double_mdc_cli_summary_and_listen(tmp_path, opcode, first_block):
+    captures = tmp_path / "recordings"
+    captures.mkdir()
+    for name, damaged, start in (
+        ("checked", False, "2000-01-01T00:00:00Z"),
+        ("damaged", True, "2000-01-01T00:00:02Z"),
+    ):
+        wave = calling.burst(calling.mdc_double(opcode, 31, MDC_TAIL, damage_second=damaged))
+        write_scene(captures, name, np.pad(wave, RATE // 5), CALL_HZ, RATE, start=start)
+
+    summary = tmp_path / "summary"
+    _harvest(summary, captures, f"{CALL_HZ}:15000:calling", retain=False)
+    with closing(sqlite3.connect(summary / "harvest.db")) as db:
+        rows = db.execute(
+            "SELECT visits>0,protocol,certainty,frames FROM harvest ORDER BY path"
+        ).fetchall()
+        assert rows == [(1, "mdc1200", "decoded", 1), (1, "", "unknown", 0)], (
+            "summary harvest must count only the complete checked double MDC burst"
+        )
+        assert not db.execute("SELECT 1 FROM messages").fetchone()
+        assert not db.execute("SELECT 1 FROM calls").fetchone()
+        assert not db.execute("SELECT 1 FROM intervals").fetchone()
+    assert not list(summary.glob("audio/*"))
+
+    # Unlike harvest, explicit listen data retention allows both checked blocks.
+    out = tmp_path / "listen"
+    db_path = out / "listen.db"
+    args = [
+        "listen",
+        "440",
+        "--mode",
+        "nfm",
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(out),
+        "--database",
+        str(db_path),
+        "--save-data",
+    ]
+    assert cli.main(args) == 0
+    with closing(sqlite3.connect(db_path)) as db:
+        [(mode, ok, raw)] = db.execute("SELECT protocol,passed,raw FROM messages")
+    assert (mode, ok, raw) == ("mdc1200", 1, bytes.fromhex(first_block + "8015002ae1e000"))
 
 
 @pytest.mark.parametrize("mode", ["dtmf", "zvei", "ccir", "eea"])

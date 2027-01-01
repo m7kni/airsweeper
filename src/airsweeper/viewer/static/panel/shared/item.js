@@ -89,6 +89,47 @@ export function show(part, brief) {
 
 export const line = (label, ...value) => h("div", {}, h("dt", {}, label), h("dd", {}, value));
 
+const CALL_FIELDS = {
+  ctcss_hz: { label: "CTCSS tone" },
+  dcs_code: { label: "DCS code" },
+  audio_peak_dbfs: { label: "Audio peak", as: "dbfs" },
+  privacy_evidence: { label: "DMR privacy evidence" },
+};
+
+/** Move matching item parts into the summary, retaining their values and search actions. */
+export function callParts({ kind, call_metadata: metadata, fields, readings }) {
+  if (kind !== "call" || !metadata) return { facts: [], fields, readings };
+  const parts = [...fields, ...readings];
+  const moved = new Set();
+  const facts = [];
+  for (const [name, format] of Object.entries(CALL_FIELDS)) {
+    if (!Object.hasOwn(metadata, name)) continue;
+    const part = parts.find((one) => one.name === name && one.value === metadata[name] && !one.hidden);
+    if (!part) continue;
+    moved.add(part);
+    facts.push({ ...part, ...format, label: part.label.includes(" of ") ? part.label : format.label });
+  }
+  return { facts, fields: fields.filter((one) => !moved.has(one)), readings: readings.filter((one) => !moved.has(one)) };
+}
+
+/** Describe only observations present in the reply, never infer them from current availability. */
+export function callObservationParts(seen) {
+  if (!seen) return [];
+  const parts = [];
+  if (seen.observed_available != null) parts.push({
+    name: "observed_available", label: "Audio observation",
+    value: seen.observed_available ? "Audio available when observed" : "Audio unavailable when observed",
+  });
+  if (seen.observed_encrypted != null) parts.push({
+    name: "observed_encrypted", label: "Encryption observed", value: seen.observed_encrypted ? "Yes" : "No",
+  });
+  if (seen.restricted) parts.push({ name: "restricted", label: "Restriction", value: "Restricted" });
+  if (seen.historical_reason === "accepted_without_observations") parts.push({
+    name: "historical_reason", label: "Observation history", value: "Imported without call observations",
+  });
+  return parts;
+}
+
 /** Keep the exact values behind a disclosure and in the original search filters. */
 export function lines(parts, explain, exact = []) {
   const made = [];

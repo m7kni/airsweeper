@@ -5,10 +5,12 @@ listen_readers checks availability before publishing narrow modes to listen and 
 
 from dataclasses import dataclass, field
 
+SONDE_IQ_RATE = 48_000
+
 
 @dataclass(frozen=True)
 class PacketProtocol:
-    """One built-in packet mode. A device rate selects the listen_<family> device path."""
+    """One packet mode, with separate device and offline IQ paths."""
 
     mode: str
     family: str
@@ -18,6 +20,7 @@ class PacketProtocol:
     ax25_routes: bool = False
     measured: bool = False
     packet_view: bool = True
+    offline_rate: int | None = None
 
 
 def _device(
@@ -41,7 +44,22 @@ def _device(
     )
 
 
+_CLEAR_BROADCASTS = (
+    _device("ble-adv", "ble", 4_000_000, "channel pdu_type manufacturer_id tx_power_dbm"),
+    _device("ieee802154", "802154", 4_000_000, "mac.frame_type mac.sequence mac.source_pan"),
+    _device(
+        "dect",
+        "dect",
+        4_608_000,
+        "ari_class emc physical_mac_capabilities higher_layer_capabilities multiframe_number",
+    ),
+    _device("ermes", "ermes", 50_000, "country_code operator_code paging_area zone batch"),
+)
+CLEAR_BROADCAST_RATES = {item.mode: item.device_rate for item in _CLEAR_BROADCASTS}
+
+
 PROTOCOLS = (
+    *_CLEAR_BROADCASTS,
     PacketProtocol(
         "pocsag",
         "paging",
@@ -88,6 +106,10 @@ PROTOCOLS = (
     ),
     _device("sigfox", "sigfox", 250000),
     *(_device(mode, "sondes", 48000, packet_view=False) for mode in ("rs41", "dfm", "m10", "m20")),
+    *(
+        PacketProtocol(mode, "sonde_cli", False, packet_view=False, offline_rate=SONDE_IQ_RATE)
+        for mode in ("imet4", "imet54", "lms6", "meisei")
+    ),
     _device("lrpt", "space", 1000000, packet_view=False),
     _device("hrpt", "space", 6000000, packet_view=False),
     _device("orbcomm", "space", 48000, packet_view=False),
@@ -163,11 +185,20 @@ PROTOCOLS = (
     _device("ads-b", "modes", 4_000_000, packet_view=False),
     _device("mode-s", "modes", 4_000_000, packet_view=False),
     _device("uat", "uat", 2_500_000, packet_view=False),
+    _device(
+        "mains-energy",
+        "mains",
+        500000,
+        "device_type frame_type frame_length voltage_v voltage_1_v voltage_2_v voltage_3_v frequency_hz",
+    ),
     _device("ramses2", "home", 500000, "opcode symbol_rate variant"),
     _device("zwave", "home", 250000),
     _device("x3d", "home", 500000, "action id model network subtype"),
     PacketProtocol("dsc-vhf", "dsc", narrow=True, packet_view=False),
     PacketProtocol("dsc-mf", "dsc", narrow=True, packet_view=False),
+    PacketProtocol(
+        "navtex", "navtex", narrow=True, named_fields=("b1_station", "b2_subject", "serial")
+    ),
     PacketProtocol("acars", "acars", narrow=True, packet_view=False),
     PacketProtocol("vdl2", "vdlreader", narrow=True, packet_view=False),
 )
@@ -180,6 +211,7 @@ class PacketRegistration:
     readers: dict[str, str] = field(default_factory=dict)
     narrow_modes: list[str] = field(default_factory=list)
     device_families: dict[str, dict[str, int]] = field(default_factory=dict)
+    offline_rates: dict[str, int] = field(default_factory=dict)
     cli_groups: dict[str, list[str]] = field(default_factory=dict)
     harvest_packets: set[str] = field(default_factory=set)
     decoder_labels: set[str] = field(default_factory=set)
@@ -207,7 +239,12 @@ def registration(protocols: tuple[PacketProtocol, ...] | None = None) -> PacketR
         result.readers[mode] = f"listen_{protocol.family}"
         if protocol.narrow:
             result.narrow_modes.append(mode)
-        if protocol.device_rate is not None:
+        if protocol.offline_rate is not None:
+            if protocol.offline_rate <= 0 or protocol.device_rate is not None or protocol.narrow:
+                raise ValueError(f"invalid offline path for {mode}")
+            group = "offline decoders"
+            result.offline_rates[mode] = protocol.offline_rate
+        elif protocol.device_rate is not None:
             if protocol.device_rate <= 0:
                 raise ValueError(f"invalid device rate for {mode}")
             group = protocol.family

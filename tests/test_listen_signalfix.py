@@ -143,7 +143,7 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version,prior",
     [
-        pytest.param("tetra-bsch", "9", None, id="tetra-bsch-9"),
+        pytest.param("tetra-bsch", "10", None, id="tetra-bsch-10"),
         pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
         pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
         pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),

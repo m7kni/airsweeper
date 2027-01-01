@@ -22,7 +22,8 @@ from starlette.routing import Route
 
 from airsweeper import listen_conversations
 from airsweeper.viewer import content, files, ids, receptions, refresh
-from airsweeper.viewer.api import during, voices
+from airsweeper.viewer.api import call_speech, during, voices
+from airsweeper.viewer.api.changes import body
 from airsweeper.viewer.api.items import transcript_barred, transcript_metadata
 from airsweeper.viewer.api.search import _filter, _limit, frozen
 from airsweeper.viewer.api.summary import _open, _public
@@ -434,6 +435,8 @@ async def show_page(request: Request) -> JSONResponse:
     checked message hit per conversation instead of cards. Pass "next" as "offset" to continue.
     """
     params = request.query_params
+    if "speech" in params:
+        return await call_speech.page(request)
     given, read = _filter(params)
     if "messages" in params:
         raise Problem("bad_filter", "Use messages on an individual conversation, not the list.")
@@ -463,6 +466,8 @@ async def show_page(request: Request) -> JSONResponse:
 
 async def show_count(request: Request) -> JSONResponse:
     """Count the conversations with a call that fits. With "marker", as they were for that page."""
+    if "speech" in request.query_params:
+        return await call_speech.count(request)
     given, _ = _filter(request.query_params)
     async with _open(request) as conn:
         asked = request.query_params
@@ -474,6 +479,8 @@ async def show_count(request: Request) -> JSONResponse:
 
 async def show_arrivals(request: Request) -> JSONResponse:
     """Count the conversations that got a call that fits since a page. Give its "marker"."""
+    if "speech" in request.query_params:
+        return await call_speech.count(request, arrivals=True)
     given, _ = _filter(request.query_params)
     async with _open(request) as conn:
         asked = request.query_params.get("marker", "")
@@ -482,6 +489,9 @@ async def show_arrivals(request: Request) -> JSONResponse:
 
 async def freeze(request: Request) -> JSONResponse:
     """Freeze every call of the conversations that fit into a fixed list, without the copies."""
+    asked = await body(request)
+    if "speech" in asked:
+        return await call_speech.freeze(request, asked)
     return await frozen(request, conversations.freeze)
 
 

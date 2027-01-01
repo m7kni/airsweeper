@@ -3,7 +3,7 @@ import { get, send } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count } from "../core/format.js";
 import { anchor, button, check, field, note } from "../core/parts.js";
-import { full, zone } from "../core/time.js";
+import { dateOf, full, zone, zoneLabel } from "../core/time.js";
 import { orderedTable } from "./recordings/ordered_table.js";
 
 const usd = (maximumFractionDigits) => new Intl.NumberFormat("en-GB", {
@@ -12,7 +12,7 @@ const usd = (maximumFractionDigits) => new Intl.NumberFormat("en-GB", {
 const cents = usd(2), fractions = usd(8);
 const money = (value) => (value > 0 && value < 0.01 ? fractions : cents).format(value);
 
-// This page shows both PostgreSQL's timestamp text and ISO instants. Dates alone are UTC buckets.
+// The archive-wide accounting tables have fixed UTC dates. The selected day's hours use the header zone.
 const instant = (value) => {
   const ms = value && Date.parse(value.replace(" ", "T").replace(/[+-]\d{2}$/, "$&:00"));
   return Number.isFinite(ms) ? ms : null;
@@ -115,23 +115,22 @@ function hourly(day, select, signal) {
   const result = h("div", { class: "scroll" });
   let request = 0;
   async function show(value) {
-    select(value);
     const id = ++request;
     const current = () => !signal.aborted && id === request;
     status.textContent = "Checking recording hours…";
     result.replaceChildren();
     try {
-      const data = await get("/coverage/gaps", { day: value }, signal);
+      const data = await get("/coverage/gaps", { day: value, zone: zone() }, signal);
       if (!current()) return;
       status.textContent = data.loading ? "Waiting for the viewer worker. Refresh coverage to check again."
         : !data.rows ? "Hourly coverage is not available from this viewer."
-        : !data.rows.length ? "No messages or calls counted on this UTC date." : "";
+        : !data.rows.length ? "No messages or calls counted on this date." : "";
       if (data.rows?.length) result.append(h("table", { "aria-label": title },
-        h("thead", {}, h("tr", {}, ["Recording hour (UTC)", "Ready", "Unready"].map((label) => h("th", { scope: "col" }, label)))),
+        h("thead", {}, h("tr", {}, [`Recording hour (${zoneLabel()})`, "Ready", "Unready"].map((label) => h("th", { scope: "col" }, label)))),
         h("tbody", {}, data.rows.map(({ start, end, ready, unready }) => h("tr", {},
-          h("th", { scope: "row" }, anchor(`${start.slice(0, 16).replace("T", " ")} UTC`,
-            link("search", { filters: { from: start, to: end, kind: ["message", "call"] } }), { cls: "" }),
-          zone() !== "UTC" && h("small", { class: "quiet" }, " · ", stamp(start))),
+          h("th", { scope: "row" }, h("time", { datetime: start },
+            anchor(zone() === "UTC" ? start.replace("T", " ").replace(/Z$/, " UTC") : stamp(start),
+              link("search", { filters: { from: start, to: end, kind: ["message", "call"] } }), { cls: "" }))),
           h("td", {}, count(ready)), h("td", {}, count(unready)))))));
     } catch (error) {
       if (current()) status.textContent = error.message;
@@ -139,9 +138,11 @@ function hourly(day, select, signal) {
   }
   const form = h("form", { class: "controls", on: { submit: (event) => {
     event.preventDefault();
-    show(new FormData(event.currentTarget).get("day"));
+    const value = new FormData(event.currentTarget).get("day");
+    select(value);
+    show(value);
   } } },
-    field("Recording date (UTC)", { type: "date", name: "day", value: day, required: true }),
+    field(`Recording date (${zoneLabel()})`, { type: "date", name: "day", value: day, required: true }),
     h("button", { class: "btn" }, "Show hours"));
   show(day);
   return h("section", { class: "card" }, h("h2", {}, title),
@@ -153,7 +154,7 @@ function render(view, ctx) {
   const content = h("div");
   const refresh = button("Refresh coverage", () => run());
   const warning = h("div", { role: "status" });
-  let batch, draft, hourDay;
+  let batch, draft, hourDay = ctx.place?.hourDay;
   function changed(event) {
     draft = event.currentTarget;
     batch.querySelector("button").disabled = true;
@@ -180,15 +181,15 @@ function render(view, ctx) {
       batch = summary(data, run, ctx.address.filters);
       if (draft) batch.querySelector("button").disabled = true;
       const from = Date.parse(ctx.address.filters.from?.[0]);
-      hourDay ??= (Number.isFinite(from) && new Date(from).toISOString().slice(0, 10))
+      hourDay ??= (Number.isFinite(from) && dateOf(from))
         || data.rows.find((row) => ["Message", "Transcript"].includes(row.field))?.day
-        || data.rows[0]?.day || new Date().toISOString().slice(0, 10);
+        || data.rows[0]?.day || dateOf(Date.now());
       const waiting = !data.enabled && data.preview.rows.some((row) => row.waiting > 0);
       content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${count(data.counted)} of ${count(data.recordings)} recordings counted, ${count(data.failures)} failed. Waiting for the viewer worker.`)] : []),
         h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
         ...(waiting ? [note("Meaning indexing is off. Eligible passages are waiting for vectors.")] : []),
         ...(replica ? [vectorIndex(replica)] : []),
-        hourly(hourDay, (value) => { hourDay = value; }, ctx.signal),
+        hourly(hourDay, (value) => { hourDay = value; ctx.remember({ hourDay }); }, ctx.signal),
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${stamp(data.as_of)}. Speech changes can take a worker pass to appear.`)] : []),
         table("Exact and fuzzy search", data.rows, data.loading), table("Meaning search", data.preview.rows, data.loading));
     } catch (error) {

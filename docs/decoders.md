@@ -30,13 +30,14 @@ Run `airsweeper decoder-programs` inside an image to check the registered progra
 versions it knows.
 
 For local installs, **Built in** means no separate decoder program. Other rows name required
-helpers or explicitly marked alternatives. An explicit adapter does not replace the ordinary mode
-or join a harvest when you install it. If a required tool is missing, voice exports and explicit
-adapters can refuse to start; other reads can report a failed or retriable window. Harvest can
-also report unavailable readers. A missing tool is not evidence of silence. Radiosonde readers look on `PATH` first,
-then in the configured `AUTORX_DIR`. If the DATV preview step fails, the checked programme tables
-can still be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower
-setting in the same tool. It does not switch to another decoder.
+helpers or explicitly marked alternatives. Installing a tool does not replace the ordinary mode
+or change a saved plan. A missing tool can stop a selected adapter or leave a harvest read
+retryable. It is not evidence of silence. Radiosonde readers look on `PATH` first, then in the
+configured `AUTORX_DIR`. A scan names both iMet waveforms `imet`, so the planner lists both readers.
+Use `cluster-plan --reader` to keep only a known variant. The preview reports unavailable tools
+without changing the plan. If the DATV preview step fails, the checked programme tables can still
+be saved. Satellite telemetry retries an empty 1200 baud USP result with a narrower setting in the
+same tool. It does not switch to another decoder.
 
 `packet-meshcore` runs without `meshcore-phy`. If the worker can use the helper, record its verified
 version under `packet-meshcore` in the [release inventory](operations.md#check-the-two-releases).
@@ -106,6 +107,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | LJ1200 beacon and reply signalling | `lj1200` | `packet-lj1200` | Built-in FSK and BCH checks | None | Built in | Checked frame fields | Real and synthetic |
 | M17 data | `m17-data` | `listen-m17-data` | Built-in setup and packet checks | None | Built in | Checked setup, messages and positions; no speech | Synthetic |
 | MPT 1327 control channel | `mpt` | `mpt` | Built-in sync and word check | None | Built in | System, access and assignment fields; no speech | Synthetic |
+| NAVTEX maritime bulletins | `navtex` | `packet-navtex` | Built-in SITOR-B time diversity and complete bulletin envelope checks | None | Built in | Station, subject, serial and bulletin text only with data retention enabled | Synthetic |
 | NXDN control and link data | `nxdn-data` | `listen-nxdn-data` | Built-in checked control and link fields | None | Built in | Signalling; no speech | Synthetic |
 | Project 25 signalling | `p25-data` | `listen-p25-data` | Built-in checked signalling blocks | None | Built in | Control, link and grant fields; no speech | Synthetic |
 | POCSAG paging | `pocsag` | `packet-pocsag` | Built-in discriminator, BCH and parity | None | Built in | Checked pages and timing; a marked recipient-only row when the page check fails | Real and synthetic |
@@ -160,6 +162,30 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | THROB keyboard modem | `throb1`, `throb2`, `throb4` (48 kS/s) | `listen-throb1`, `listen-throb2`, `listen-throb4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | THROBX keyboard modem | `throbx1`, `throbx2`, `throbx4` (48 kS/s) | `listen-throbx1`, `listen-throbx2`, `listen-throbx4` | Built-in audio input; external benchmark modem; no accepted message checksum | `fldigi-benchmark` | Yes | Text, profile, printable fraction and contrast observations | No confirmed positive recording here |
 | Weak Signal Propagation Reporter | `wspr` (48 kS/s) | `listen-wspr` | Built-in USB audio and slot extraction; external weak-signal decoder; output is an observation here | `wsprd` | Yes | Slot, text, offsets, power and drift | No confirmed positive recording here |
+
+### Bluetooth LE
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bluetooth LE primary advertisements | `ble-adv` (4000 kS/s) | `packet-ble-adv` | Built-in LE 1M sync, dewhitening and CRC-24 on channels 37 to 39 | None | Built in | Advertisement type and service fields; no advertiser address, name or frame bytes | Synthetic |
+
+### IEEE 802.15.4
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| IEEE 802.15.4 2.4 GHz beacons | `ieee802154` (4000 kS/s) | `packet-ieee802154` | Built-in O-QPSK symbol recovery and FCS on clear legacy beacons | None | Built in | Frame type, sequence and PAN; no device addresses or frame bytes | Synthetic |
+
+### DECT
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DECT fixed part broadcast | `dect` (4608 kS/s) | `packet-dect` | Built-in short-slot sync and A-field R-CRC; no B-field | None | Built in | Class, manufacturer, capabilities and multiframe timing; no fixed part identity or voice | Synthetic |
+
+### ERMES
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ERMES system information | `ermes` (50 kS/s) | `packet-ermes` | Built-in four-level FSK and BCH checks on public system words | None | Built in | Network and batch data; no pager addresses or messages | Synthetic |
 
 ### Sondes
 
@@ -302,6 +328,12 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Universal Access Transceiver flight broadcasts | `uat` (2500 kS/s) | `packet-uat` | Built-in Reed-Solomon and frame checks | None | Built in | Checked frame fields and positions | Synthetic |
 
+### Mains
+
+| Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| myenergi mains energy link | `mains-energy` (500 kS/s) | `packet-mains-energy` | Built-in FSK framing and CRC-16 | None | Built in | Checked RF frames and documented voltage, frequency and short Eddi identity; no CT layout inferred | Synthetic |
+
 ### Home
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
@@ -342,12 +374,12 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | Digital Audio Broadcasting service count | `dab-cli` | None | External ensemble reader; no programme selected | `welle-cli` | No; supply missing tools | Service count only | Synthetic or stand-in; not an installed decoder check |
 | FreeDV RADE V2 modem | `freedv-rade` | None | Built-in input preparation; external modem; no speech or message checks | `rade_rx_iq` | No; supply missing tools | Valid modem output counts, no features or speech | Synthetic or stand-in; not an installed decoder check |
 | FT8 / FT4 via ft8_lib | `ft4-lib`, `ft8-lib` | None | Built-in USB audio and slot extraction; external synchronisation, correction and CRC | `decode_ft8` | No; supply missing tools | Checked slots; sync score is not signal-to-noise ratio | Synthetic or stand-in; not an installed decoder check |
-| IMET4 weather radiosonde (IQ adapter) | `imet4` | None | External IQ decoder and its frame checks | `imet4iq` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
-| IMET54 weather radiosonde (IQ adapter) | `imet54` | None | External IQ decoder and its frame checks | `imet54mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| IMET4 weather radiosonde (IQ adapter) | `imet4` | `packet-imet4` | External IQ decoder and its frame checks | `imet4iq` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| IMET54 weather radiosonde (IQ adapter) | `imet54` | `packet-imet54` | External IQ decoder and its frame checks | `imet54mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | Inmarsat SafetyNET headers (explicit sniffer) | `inmarsat-sniffer` | None | External demodulation; no checksum evidence in this output | `inmarsat-sniffer` | No; supply missing tools | Public service and priority measurements only | Synthetic or stand-in; not an installed decoder check |
 | Iridium broadcast (explicit sniffer) | `iridium-sniffer` | None | External burst extraction and parser with built-in signalling filters; no voice | `iridium-parser.py`, `python3`, `iridium-sniffer` | No; supply missing tools | Broadcast timing and signalling fields | Synthetic or stand-in; not an installed decoder check |
-| LMS6 weather radiosonde (IQ adapter) | `lms6` | None | External IQ decoder and its frame checks | `lms6Xmod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
-| MEISEI weather radiosonde (IQ adapter) | `meisei` | None | External IQ decoder and its frame checks | `meisei100mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| LMS6 weather radiosonde (IQ adapter) | `lms6` | `packet-lms6` | External IQ decoder and its frame checks | `lms6Xmod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
+| MEISEI weather radiosonde (IQ adapter) | `meisei` | `packet-meisei` | External IQ decoder and its frame checks | `meisei100mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | MeshCore with soft decisions | `meshcore-soft` | None | Built-in burst and symbol detection; external soft decisions; built-in payload CRC | `meshcore-phy` | Yes | Checked SF8 frame measurements | Synthetic through the image helper check |
 | Extended Radio Data System | `rds2` | None | Built-in FM multiplex extraction; external group decoder | `redsea` | No; supply missing tools | Group, stream, programme code and transfer size, not audio, text or files | Synthetic or stand-in; not an installed decoder check |
 
@@ -383,6 +415,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | DSC on medium and short wave | None | `dsc-mf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | DSC on VHF | None | `dsc-vhf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | DTMF tones | None | `dtmf` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
+| DVB-T2 L1 signalling | None | `dvbt2-l1` | Built-in P1 and L1 checks (CRC, BCH and LDPC) | None | Built in | Transmission and checked physical layer pipe parameters; no programmes or retained IQ | Synthetic |
 | ERMES pager | None | `ermes` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | Repeated 76.8 kbaud FSK header | None | `fast-pair` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
 | FLEX pager | None | `flex` | Sweep recognition and detector checks, not a private listen export | None | Built in | Detector findings and evidence | [Recognition tests](detectors.md) |
