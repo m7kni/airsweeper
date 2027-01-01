@@ -10,15 +10,30 @@ from airsweeper.synth.trunking import mpt_checks
 RATE = 48_000
 
 
-def mdc(unit, damage=False):
-    """Make a single MDC word with optional bad CRC and intact convolutional parity."""
-    info = np.unpackbits(np.frombuffer(b"\x01\x80" + unit.to_bytes(2), np.uint8), bitorder="little")
+def _mdc_block(payload, damage=False):
+    info = np.unpackbits(np.frombuffer(payload, np.uint8), bitorder="little")
     check = crc(info, 0x1021, 16) ^ 65535 ^ int(damage)
     word = np.concatenate([info, bits_of(check, 16), np.zeros(8, np.uint8)])
     parity = np.convolve(word, [1, 0, 1, 0, 0, 1, 1])[:56] % 2
-    block = np.concatenate([word, parity]).reshape(16, 7).T.ravel()
-    packet = np.concatenate([bits_of(0x07092A446F, 40), block])
+    return np.concatenate([word, parity]).reshape(16, 7).T.ravel()
+
+
+def _mdc_symbols(*blocks):
+    packet = np.concatenate([bits_of(0x07092A446F, 40), *blocks])
     return np.r_[1, packet[1:] == packet[:-1]]
+
+
+def mdc(unit, damage=False):
+    """Make a single MDC word with optional bad CRC and intact convolutional parity."""
+    return _mdc_symbols(_mdc_block(b"\x01\x80" + unit.to_bytes(2), damage))
+
+
+def mdc_double(opcode, unit, extra, *, damage_second=False):
+    """Make a double MDC word; omit the tail with None or damage only its CRC."""
+    first = _mdc_block(bytes([opcode, 0x80]) + unit.to_bytes(2))
+    if extra is None:
+        return _mdc_symbols(first)
+    return _mdc_symbols(first, _mdc_block(extra, damage_second))
 
 
 def fleet(unit, damage=False):

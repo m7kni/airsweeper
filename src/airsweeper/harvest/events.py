@@ -21,8 +21,10 @@ from airsweeper.channel import Channel, percentile
 from airsweeper.listen import fragments, periodicity
 from airsweeper.listen.decoder import Decoder
 from airsweeper.listen_devices import DEVICES, PACKET_LEAD_DIVISOR, PACKET_LOOKAHEAD
+from airsweeper.listen_devices import packets as device_packets
 from airsweeper.listen_metadata import partial_event
 from airsweeper.model import Certainty, Evidence
+from airsweeper.packet_protocols import CLEAR_BROADCAST_RATES
 from airsweeper.picture_rules import AMATEUR_MEASURED, PNG, PPM, SATELLITE_VARIANTS
 from airsweeper.sigmf import Meta
 
@@ -454,7 +456,14 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if mode in listen_fields.MEASUREMENT_READERS:
+    if mode in CLEAR_BROADCAST_RATES:
+        raw = (
+            (delay, check, fields)
+            for delay, check, fields, _, _ in device_packets(
+                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
+            )
+        )
+    elif mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -467,10 +476,13 @@ def _packets(
             else resample_poly(channel.iq, target // common, channel.rate_hz // common)
         )
         read = import_module("airsweeper." + MODULES[mode]).read
+        tuning = {"centre_hz": channel.candidate.centre_hz} if mode == "nav-ident" else {}
         if history is None:
-            raw = read(samples, target, mode)
+            raw = read(samples, target, mode, **tuning)
         else:
-            raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
+            raw = read(
+                samples, target, mode, history=history, origin=channel.times[0].start, **tuning
+            )
     elif mode == "iridium":
         raw = listen_fields.packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
@@ -626,6 +638,9 @@ def packet_events(meta, channel, decoder, retain, raw) -> list[Event]:
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
+        if mode in CLEAR_BROADCAST_RATES:
+            # A wire check does not establish the detector's recording-level certainty.
+            item["certainty"] = "measured"
         if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
@@ -987,9 +1002,9 @@ def _voice(
 
     from airsweeper import listen, listen_store
     from airsweeper.listen.bank import RATE
-    from airsweeper.listen_devices import DEVICES
+    from airsweeper.listen_devices import LISTEN_DEVICES
 
-    family, registered = DEVICES.get(mode, ("", RATE))
+    family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
     rate = registered if family == "amateur" else RATE
     if mode == "broadcast-fm":
         raise ValueError("broadcast FM is metadata only")

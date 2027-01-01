@@ -112,9 +112,9 @@ export async function load({ url, app, tracing, replay, sessionTracking }, scree
     await script("instrumentation-replay");
     instrumentations.push(new window.GrafanaFaroInstrumentationReplay.ReplayInstrumentation({
       ...replay,
-      // Exclude radio data, details, messages, audio and all forms except the header search.
-      blockSelector: "head, body > :not(#top, #side, #bottom), input:not(#topq[type=search]), textarea, select, [contenteditable]",
-      ignoreSelector: "input:not(#topq[type=search]), textarea, select",
+      // The header may include ordinary typing; catalogue controls can opt out in either mode.
+      blockSelector: "head, body > :not(#top, #side, #bottom), input:not(#topq[type=search]), textarea, select, [contenteditable], [data-replay-exclude]",
+      ignoreSelector: "input:not(#topq[type=search]), textarea, select, [data-replay-exclude]",
       beforeSend: replayFilter(replay.maskAllInputs),
     }));
   }

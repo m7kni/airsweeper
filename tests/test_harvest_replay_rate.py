@@ -21,6 +21,7 @@ from tests.helpers import record
 CENTRE = 600_000_000
 GEN2_RATE = 2_000_000
 WIDTH = 400_000
+GEN2_FACTS = {"queries": 100, "query_parameters": [{"dr": "8", "m": 1, "q": 0, "count": 100}]}
 
 
 def _direct(folder, path, reader, width, *, cache=False, shared=()):
@@ -182,7 +183,7 @@ def test_original_gen2_keeps_query_rate(tmp_path: Path) -> None:
     work, direct = _direct(tmp_path, path, "gen2-query", WIDTH)
     (cut,) = direct.cuts
     assert cut["index_only"] and cut["rate"] == GEN2_RATE
-    expected = ("gen2", {"queries": 100}, GEN2_RATE, 0)
+    expected = ("gen2", GEN2_FACTS, GEN2_RATE, 0)
     assert _query_result(direct) == expected
 
     replay = _replay(work, "gen2-query", WIDTH, _args("gen2-query", "original"))
@@ -265,7 +266,7 @@ def test_original_narrow_reader_keeps_cut_rate(tmp_path: Path, shared, expected_
 def test_low_rate_slice_leaves_checked_result_retryable(tmp_path: Path, capsys) -> None:
     path, meta, iq = _gen2(tmp_path)
     _, direct = _direct(tmp_path, path, "gen2-query", WIDTH)
-    assert _query_result(direct) == ("gen2", {"queries": 100}, GEN2_RATE, 0)
+    assert _query_result(direct) == ("gen2", GEN2_FACTS, GEN2_RATE, 0)
     root = tmp_path / "slices"
     digest = hashlib.sha256((tmp_path / meta.file).read_bytes()).hexdigest()
 

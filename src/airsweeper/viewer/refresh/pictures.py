@@ -66,7 +66,8 @@ async def rebuild(conn: AsyncConnection, recording: UUID) -> None:
         LEFT JOIN call c ON c.event_id=e.id
         WHERE e.recording_id=(SELECT id FROM recording WHERE uid=%s) AND NOT {content.ENCRYPTED}
           AND ((e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s) AND e.fields->'decoded' ? 'image')
-            OR (d.name='listen_amateur' AND e.fields->'decoded' ? 'file'
+            OR ((d.name='listen_amateur' OR (d.name='listen-wefax' AND p.name='wefax'))
+              AND e.fields->'decoded' ? 'file'
               AND ((e.kind='signal' AND p.name=ANY(%s))
                 OR (e.kind='frame' AND e.checked='passed' AND p.name=ANY(%s)))))
           AND octet_length((e.fields->'decoded')::text)<=65536""",

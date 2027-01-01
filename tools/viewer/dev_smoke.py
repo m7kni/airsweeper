@@ -41,10 +41,7 @@ def exercise(port: int, radio: str) -> None:
         assert health["files"]["copies"]["state"] == "available"
         saved = page.get_by_role("combobox", name="Search everything")
         saved.fill("ty")
-        until(
-            page,
-            "document.querySelector('#topq').list.querySelector('option[value=\"type:\"]') !== null",
-        )
+        expect(page.get_by_role("option", name="type:", exact=True)).to_be_visible()
         saved.fill("type:pocsag")
         saved.press("Enter")
         expect(rows(page).first).to_contain_text("POCSAG pager")

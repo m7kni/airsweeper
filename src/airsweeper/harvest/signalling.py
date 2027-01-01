@@ -1,5 +1,6 @@
 """Observation-only readers. No payload, calls or device data."""
 
+from collections import Counter
 from dataclasses import asdict
 
 import numpy as np
@@ -39,8 +40,17 @@ def measure(name: str, channel: Channel, history: KeyHistory | None) -> tuple[di
     if name == "gen2-query":
         if rate < 2_000_000:
             return {"insufficient_rate": True}, 0
-        hits = gen2.queries(channel.iq, rate)
-        return {"queries": len(hits)}, len(hits)
+        hits = gen2.query_details(channel.iq, rate)
+        facts = {"queries": len(hits)}
+        if hits:
+            # These are reader command settings, not tag data. Count distinct
+            # combinations so repeated inventory rounds do not grow the row.
+            counts = Counter((hit.dr, hit.m, hit.q) for hit in hits)
+            facts["query_parameters"] = [
+                {"dr": dr, "m": m, "q": q, "count": count}
+                for (dr, m, q), count in sorted(counts.items())
+            ]
+        return facts, len(hits)
     if name == "carrier-keying":
         fast = keying.read(channel.envelope, rate)
         if history is None:

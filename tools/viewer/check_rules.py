@@ -23,7 +23,7 @@ def exercise(page: Page, viewer: Viewer, keys: bool) -> None:
         return page.get_by_role("button", name=label, exact=True)
 
     def type_in(label: str, value: str) -> None:
-        box = page.get_by_role("textbox", name=label)
+        box = page.get_by_label(label, exact=True)
         box.wait_for()
         if keys:
             viewer.tab_to(page, box)

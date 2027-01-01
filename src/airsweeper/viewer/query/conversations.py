@@ -332,6 +332,7 @@ def _card(
         "matching": row["matching"],
         "transcribed": row["transcribed"],
         "matched": call["matched"],
+        **({"call_metadata": call["call_metadata"]} if "call_metadata" in call else {}),
         "tags": call["tags"],
         "speakers": list(speakers.values())[:_SPEAKERS],
         "more_speakers": max(0, len(speakers) - _SPEAKERS),

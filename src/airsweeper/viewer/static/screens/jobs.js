@@ -49,13 +49,14 @@ function row(job, offer, control, signal) {
 }
 
 /** Show all offered actions. Operations can fall back to its queue response if the job list is unavailable. */
-export function showJobs({ jobs: rows = [], actions, error }, control, signal, queue = []) {
+export function showJobs({ jobs: rows = [], actions, available, error }, control, signal, queue = []) {
   const offered = actions ?? queue;
   const controls = new Map(offered.map((action) => [action.id, action]));
   const listed = new Set(rows.map((job) => job.id));
   const older = offered.filter(({ id }) => !listed.has(id));
   return h("div", { "data-key": "viewer-jobs" },
     error ? h("p", { role: "status" }, "Recent jobs could not be loaded. ", error)
+      : available === false ? h("p", { role: "status" }, "Background jobs are not installed in this search copy.")
       : rows.length ? h("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Recent background jobs" },
         h("table", { "aria-label": "Background jobs" },
           h("thead", {}, h("tr", {}, ["Job", "State", "Progress", "Created", "Started", "Finished", "Actions"].map((name) => h("th", { scope: "col" }, name)))),

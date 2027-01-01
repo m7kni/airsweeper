@@ -57,6 +57,126 @@ def test_search_v2_http_exclusion(language_world: World) -> None:
     assert get(client, "search/count", filter=found["filter"], marker=found["marker"])["count"] == 1
 
 
+def test_call_metadata_http(language_world: World) -> None:
+    rec = Recording("call-metadata", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    for at in (1, 4):
+        rec.add(
+            "calls",
+            "nfm",
+            at,
+            channel=at,
+            seconds=2,
+            status="audio",
+            ctcss_hz=88.5,
+            dcs_code="023",
+            audio_peak_dbfs=-24,
+            file="ex-tone.mp3",
+        )
+    rec.add(
+        "calls",
+        "nfm",
+        2,
+        channel=2,
+        seconds=2,
+        status="audio",
+        ctcss_hz=88.5,
+        dcs_code="023",
+        audio_peak_dbfs=-36,
+    )
+    rec.add(
+        "calls",
+        "dmr",
+        3,
+        channel=3,
+        seconds=2,
+        status="audio",
+        encrypted=False,
+        privacy_evidence="embedded LC",
+    )
+    rec.add(
+        "calls",
+        "dmr",
+        5,
+        channel=5,
+        seconds=2,
+        status="encrypted-skip",
+        encrypted=True,
+        privacy_evidence="PI header",
+        audio_peak_dbfs=-12,
+    )
+    rec.add("calls", "nfm", 6, channel=6, seconds=2, status="audio")
+    load(language_world, rec)
+    language_world.pg.execute(
+        """UPDATE radio.call SET observed_encrypted=NULL, observed_available=NULL,
+            historical_reason='accepted_without_observations'
+        FROM radio.event e WHERE e.id=event_id AND e.t=%s""",
+        (rec.rows[-1][1]["utc"],),
+    )
+    catch_up(language_world)
+    client = language_world.browser()
+    registry = get(client, "search/fields")
+    assert {"ctcss_hz", "dcs_code", "audio_peak_dbfs", "privacy_evidence"} <= set(
+        registry["exact"]
+    ), "Call metadata filters are not advertised"
+
+    params = {"q": "kind:call ctcss_hz:88.5 dcs_code:023 audio_peak_dbfs>=-24", "limit": 1}
+    expected = {"ctcss_hz": 88.5, "dcs_code": "023", "audio_peak_dbfs": -24}
+    for endpoint in ("search", "calls/conversations"):
+        first = get(client, endpoint, **params)
+        [newest] = first["items"]
+        assert newest["freq_hz"] == 100_050_000 and newest["call_metadata"] == expected
+        assert first["after"]
+        second = get(client, endpoint, filter=first["filter"], limit=1, after=first["after"])
+        [oldest] = second["items"]
+        assert oldest["freq_hz"] == 100_012_500 and oldest["call_metadata"] == expected
+        assert not second["after"]
+        assert (
+            get(client, f"{endpoint}/count", filter=first["filter"], marker=first["marker"])[
+                "count"
+            ]
+            == 2
+        )
+        [digital] = get(client, endpoint, q='kind:call privacy_evidence:"embedded LC"')["items"]
+        assert digital["freq_hz"] == 100_037_500
+        assert digital["call_metadata"] == {"privacy_evidence": "embedded LC"}
+        assert get(client, endpoint, q='kind:call privacy_evidence:"PI header"')["items"] == []
+        assert get(client, endpoint, q="kind:call audio_peak_dbfs>=-12")["items"] == []
+
+    default = get(client, "search", q="kind:call")
+    by_time = {datetime.fromisoformat(row["t"]).second: row for row in default["items"]}
+
+    def detail(at: int) -> dict:
+        row = by_time[at]
+        return get(client, f"items/{row['key']}", recording=row["recording"])
+
+    clear = detail(4)
+    assert clear["call_metadata"] == expected
+    assert clear["call_observation"] == {
+        "observed_encrypted": False,
+        "observed_available": True,
+        "restricted": False,
+        "historical_reason": None,
+    }
+    protected = detail(5)
+    assert protected["encrypted"] and protected["raw"] is None
+    assert protected["texts"] == protected["transcripts"] == []
+    assert "call_metadata" not in protected and "call_metadata" not in by_time[5]
+    assert protected["call_observation"] == {
+        "observed_encrypted": True,
+        "observed_available": False,
+        "restricted": True,
+        "historical_reason": None,
+    }
+    historical = detail(6)
+    assert "call_metadata" not in historical
+    assert historical["call_observation"] == {
+        "observed_encrypted": None,
+        "observed_available": None,
+        "restricted": False,
+        "historical_reason": "accepted_without_observations",
+    }
+
+
 def post(client: TestClient, endpoint: str, body: dict, status: int = 200) -> dict:
     reply = client.post(f"/api/v1/{endpoint}", json=body)
     assert reply.status_code == status, reply.text

@@ -41,7 +41,22 @@ def _device(
     )
 
 
+_CLEAR_BROADCASTS = (
+    _device("ble-adv", "ble", 4_000_000, "channel pdu_type manufacturer_id tx_power_dbm"),
+    _device("ieee802154", "802154", 4_000_000, "mac.frame_type mac.sequence mac.source_pan"),
+    _device(
+        "dect",
+        "dect",
+        4_608_000,
+        "ari_class emc physical_mac_capabilities higher_layer_capabilities multiframe_number",
+    ),
+    _device("ermes", "ermes", 50_000, "country_code operator_code paging_area zone batch"),
+)
+CLEAR_BROADCAST_RATES = {item.mode: item.device_rate for item in _CLEAR_BROADCASTS}
+
+
 PROTOCOLS = (
+    *_CLEAR_BROADCASTS,
     PacketProtocol(
         "pocsag",
         "paging",

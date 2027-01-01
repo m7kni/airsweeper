@@ -364,6 +364,8 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
     }
     if row["transcript"] is None:
         del row["transcript"]
+    if row["kind"] == "call" and (metadata := content.call_metadata(row, row["type"])):
+        row["call_metadata"] = metadata
     if unconfirmed_sensor(row["type"], row["fields"]):
         row["unconfirmed"] = True
     for name in ("path", "mp3", "fields"):
