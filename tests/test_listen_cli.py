@@ -60,7 +60,9 @@ def test_listen_mode_parity(capsys):
     voice = listen.FLAGS.keys()
     data = set(listen.DATA_MODES)
     aviation = {"acarsdec", "dumpvdl2", "dumphfdl", "readsb"}
+    harvest_sondes = {"imet4", "imet54", "lms6", "meisei"}
     offline = {
+        *harvest_sondes,
         "ft4-lib",
         "ft8-lib",
         "freedv-rade",
@@ -68,10 +70,6 @@ def test_listen_mode_parity(capsys):
         "meshcore-soft",
         "acars-apps",
         "dab-cli",
-        "imet4",
-        "imet54",
-        "lms6",
-        "meisei",
         "iridium-sniffer",
         "inmarsat-sniffer",
     }
@@ -115,13 +113,19 @@ def test_listen_mode_parity(capsys):
     assert packet_names <= decode.PACKETS
     listen_names = {f"listen-{mode}" for mode in decode.AUDIO | amateur.AMATEUR | decode.SIGNALLING}
     assert listen_names | packet_names <= decode.EXTRA
-    for name in aviation | offline:
-        assert {f"listen-{name}", f"packet-{name}"}.isdisjoint(decode.EXTRA)
-        assert name not in data
+    # Only the four supplied sondes have a harvest route, and only as packets.
+    adapters = aviation | offline
+    assert adapters.isdisjoint(data)
+    assert {f"listen-{name}" for name in adapters}.isdisjoint(decode.EXTRA)
+    sonde_packets = {f"packet-{name}" for name in harvest_sondes}
+    assert {f"packet-{name}" for name in adapters} & decode.EXTRA == sonde_packets
+    assert sonde_packets <= decode.PACKETS
     assert {"listen-broadcast-fm", "listen-wefax", "packet-wefax"}.isdisjoint(decode.EXTRA)
 
     assert cli.main(["listen", "modes"]) == 0
     listing = capsys.readouterr().out
+    offline_section = re.search(r"^offline decoders:\n((?:  .+\n)+)", listing, re.MULTILINE)
+    assert offline_section and Counter(offline_section[1].split()) == Counter(offline)
     printed = (
         mode for line in listing.splitlines() if not line.endswith(":") for mode in line.split()
     )
