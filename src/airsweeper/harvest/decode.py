@@ -127,10 +127,12 @@ class ReaderContext:
 
 
 def reader_context(name: str) -> ReaderContext:
+    if name in {"listen-nfm", f"listen-{events.FM_SIGNALLING}"}:
+        from airsweeper.listen.tones import DTMF_LOOKAHEAD
+
+        return ReaderContext(amateur.HISTORY["nfm"], DTMF_LOOKAHEAD, adjacent=True)
     if name.startswith("listen-"):
         mode = name[7:]
-        if mode == events.FM_SIGNALLING:
-            return reader_context("listen-nfm")
         return ReaderContext(
             amateur.HISTORY.get(mode, 0),
             amateur.RIGHT.get(mode, 0),

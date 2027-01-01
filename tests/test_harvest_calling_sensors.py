@@ -11,8 +11,14 @@ import pytest
 
 from airsweeper import cli
 from airsweeper.catalogue import Catalogue
+from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context
 from airsweeper.examine import Examiner
+from airsweeper.harvest import amateur, events
+from airsweeper.harvest.calls import Calls
+from airsweeper.harvest.decode import reader_context
+from airsweeper.harvest.stream import Tuning
+from airsweeper.model import Candidate, Span
 from airsweeper.sigmf import Reader
 from airsweeper.storage import Folder
 from airsweeper.synth import calling, pulses, srd, tones
@@ -164,6 +170,42 @@ def test_dtmf_sequence_across_minute(tmp_path, reader):
         default = tmp_path / "default"
         _harvest(default, source, f"{CALL_HZ}:15000:dtmf", retain=False)
         assert not _messages(default)
+
+
+def test_dtmf_does_not_join_missing_samples(tmp_path):
+    # A missing saved cut must not be treated as a pause between digits, even
+    # when the gap would be short enough to join had it actually been sampled.
+    rng = np.random.default_rng(19)
+    tune = Tuning(CALL_HZ, 15000)
+    windows = []
+    first = 0
+    for digits in ("751", "296"):
+        iq = fm(tones._dial(rng, digits) * 2000, RATE)
+        stop = first + len(iq)
+        times = (Span(first / RATE, stop / RATE),)
+        candidate = Candidate(0, CALL_HZ - 7500, CALL_HZ + 7500, CALL_HZ, 10, 10, 1, times)
+        windows.append((0, tune, Channel(candidate, RATE, iq, times, 0), stop))
+        first = stop + RATE // 10
+    meta = write_scene(tmp_path, "gap", np.zeros(stop, np.complex64), CALL_HZ, RATE)
+    req = reader_context("listen-fm-signalling")
+    history = amateur.FrameHistory(req.before, adjacent=req.adjacent)
+    calls = Calls(meta, tmp_path)
+    heard = []
+    for (_, _, core, stop), extra in amateur.extended(windows, {tune: req.ahead}, {tune}):
+        owner, merged = history.feed(core, extra)
+        rows = events.call_window(
+            calls,
+            meta,
+            core,
+            merged,
+            "fm-signalling",
+            tmp_path,
+            tmp_path / "gap.sigmf-meta",
+            round(owner * RATE),
+            stop,
+        )
+        heard.extend(row["decoded"]["digits"] for _, row in rows if row["mode"] == "dtmf")
+    assert heard == ["751", "296"]
 
 
 def test_calling_plan_does_not_add_audio(tmp_path, capsys):
