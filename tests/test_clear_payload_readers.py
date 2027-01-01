@@ -509,6 +509,34 @@ def test_ermes_checked_address_and_message_framing():
     assert "messages" not in row_empty
 
 
+@pytest.mark.parametrize(
+    ("word", "keeps_addresses"), [(5, False), (12, True)], ids=["address", "message"]
+)
+def test_ermes_isolated_fades_keep_checked_partitions(word, keeps_addresses):
+    read = import_module("airsweeper.listen_ermes").read
+    iq, rate, _, _, _ = clear_broadcast_iq("ermes")
+    # This waveform has 320 lead-in samples, 16 samples per symbol and 15 symbols per word.
+    at = 320 + (word * 15 + 3) * 16
+
+    quiet = iq.copy()
+    quiet[at : at + 16] *= 0.01  # Sustained low power even though the phase is intact.
+    silent_tail = iq.copy()
+    silent_tail[at:] = 0
+    for stopped in (quiet, silent_tail, iq[:at]):
+        [(_, check, row)] = read(stopped, rate, "ermes")
+        assert (check, row["certainty"]) == ("ERMES BCH(30,18)", "measured")
+        assert row.get("addresses") == ([0x12345] if keeps_addresses else None)
+        assert "messages" not in row
+
+    iq[at] *= 0.01  # A single-sample dip must not discard intact phase data.
+    [(_, check, row)] = read(iq, rate, "ermes")
+    assert (check, row["certainty"]) == ("ERMES BCH(30,18)", "measured")
+    headers = [(msg["local_address"], msg["message_number"]) for msg in row.get("messages", [])]
+    assert (row.get("addresses"), headers) == ([0x12345], [(0x123458, 3)]), (
+        "isolated ERMES fade discarded checked partition fields"
+    )
+
+
 def test_ermes_rejects_uncorrectable_invalid_or_short_system_words():
     read = import_module("airsweeper.listen_ermes").read
     for iq in (_ermes_batch(3), _ermes_batch(country=127), _ermes_batch()[:1280]):
