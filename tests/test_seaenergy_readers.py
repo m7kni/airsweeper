@@ -317,11 +317,20 @@ def test_dvbt2_harvest_keeps_no_programmes_or_iq(tmp_path, damaged):
     )
     results, errors, _, _ = decode.scan(work, None)
     assert not errors
-    [(kind, item)] = [event for row in results.values() for event in row.output]
+    rows = {request.decoder: row for (request, _), row in results.items()}
+    # Metadata-only belongs to the signalling observation; the independent
+    # observer keeps its own cut and cached samples.
+    assert rows["dvbt2-l1"].cuts == []
+    assert len(rows["observe"].cuts) == 1
+    [(kind, item)] = rows["dvbt2-l1"].output
     assert kind == "observations" and item["metadata_only"] is True
-    assert not any(row.cuts for row in results.values())
-    assert not list(tmp_path.glob("intervals/*.sigmf-*"))
+    assert len(list(tmp_path.glob("intervals/*.sigmf-data.zst"))) == 1
     assert item["decoder"] == "dvbt2-l1" and "raw" not in item and "text" not in item
+    assert all(
+        "raw" not in event and "text" not in event
+        for row in results.values()
+        for _, event in row.output
+    )
     facts = item["facts"]
     if damaged:
         assert item["mode"] == "unknown" and facts == {"blocks": 0}

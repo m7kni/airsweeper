@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from airsweeper import listen_search, listen_store
+from airsweeper import cli, listen_search, listen_store
 from airsweeper.harvest import leases, replica
 from airsweeper.listen_replace import replace_sources
 from tests.test_call_state import put, reading
@@ -44,20 +44,90 @@ def test_call_digest(postgres, tmp_path):
     pg, _ = postgres
     path = tmp_path / "example.db"
     _ordinary(pg, path)
+    audio = str(tmp_path / "placeholder.mp3")
     with closing(sqlite3.connect(path)) as db, db:
         db.execute(listen_store.WITHHOLD)
         db.execute("UPDATE call_observations SET restricted=1")
     assert listen_search.sync(pg, path) == [1, 1, 0]
-    assert _calls(pg) == [(False, True, False, None, True, None)]
+    assert _calls(pg) == [(False, True, False, None, False, audio)]
     assert listen_search.sync(pg, path) == [1, 0, 0]
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE call_observations SET available=0")
     assert listen_search.sync(pg, path) == [1, 1, 0]
-    assert _calls(pg) == [(False, False, False, None, True, None)]
+    assert _calls(pg) == [(False, False, False, None, False, audio)]
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE call_observations SET encrypted=1")
     assert listen_search.sync(pg, path) == [1, 1, 0]
     assert _calls(pg) == [(True, False, True, None, True, None)]
+
+
+@pytest.mark.parametrize("loader", ["ordinary", "replace"])
+def test_withheld_clear_audio_survives_load_and_regroup(postgres, tmp_path, loader):
+    """A cross-copy restriction from SQLite keeps the clear reference for regroup."""
+    pg, dsn = postgres
+    path = tmp_path / "listen.db"
+    stored_audio = str(tmp_path / "placeholder.mp3")
+    expected = str(
+        tmp_path / ("placeholder.mp3" if loader == "ordinary" else "audio/placeholder.mp3")
+    )
+    meta = {
+        "centre_hz": 440000000,
+        "sample_rate": 48000,
+        "recording_start": "2026-01-01T00:00:00Z",
+        "recording_samples": 96000,
+        "recording_seconds": 2,
+    }
+    rows = [
+        dict(reading(0, 0, 1), recording_uid="clear-recording", **meta),
+        dict(reading(1, 10, 1, True), recording_uid="encrypted-recording", **meta),
+    ]
+    with listen_store.run(path, {}) as (db, run):
+        put(db, run, tmp_path, rows)
+    with closing(sqlite3.connect(path)) as db:
+        keys = dict(
+            db.execute(
+                """SELECT r.radio,c.event_key FROM calls c
+                JOIN recordings r ON r.id=c.recording"""
+            ).fetchall()
+        )
+        assert db.execute(
+            """SELECT c.encrypted,c.status,c.mp3,o.encrypted,o.available,o.restricted
+                FROM calls c JOIN call_observations o ON o.call=c.id
+                JOIN recordings r ON r.id=c.recording WHERE r.radio='receiver0'"""
+        ).fetchone() == (1, "encrypted-skip", stored_audio, 0, 1, 1)
+    clear_key, encrypted_key = keys["receiver0"], keys["receiver1"]
+    if loader == "ordinary":
+        listen_search.initialise(pg)
+        listen_search.sync(pg, path)
+    else:
+        pg.execute(leases.SCHEMA, prepare=False)
+        replica.initialise(pg)
+        replace_sources(pg, "example", "one", [(path, 1, ["dmr"], tmp_path)], {"dmr"}, {})
+    check = """SELECT e.encrypted,c.status,c.mp3,c.observed_encrypted,
+        c.observed_available,c.restricted FROM event e JOIN call c ON c.event_id=e.id
+        WHERE e.event_key=%s"""
+    assert pg.execute(check, (clear_key,)).fetchone() == (
+        True,
+        "encrypted-skip",
+        expected,
+        False,
+        True,
+        loader == "ordinary",
+    )
+    if loader == "ordinary":
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("DELETE FROM calls WHERE event_key=?", (encrypted_key,))
+        listen_search.sync(pg, path)
+    assert cli.main(["listen", "conversations", "--dsn-file", str(dsn)]) == 0
+    assert pg.execute(check, (clear_key,)).fetchone() == (
+        False,
+        "audio",
+        expected,
+        False,
+        True,
+        False,
+    )
 
 
 def _sealed(pg, root):

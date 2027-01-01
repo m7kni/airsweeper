@@ -159,5 +159,11 @@ def test_weak_r2():
     # The generator sends an S2 command and a clear acknowledgement.
     assert len(list(listen_home.frames(iq, rate, "zwave"))) == 2
     rows = list(listen_home.read(iq, rate, "zwave"))
-    assert len(rows) == 1 and rows[0][2]["frame_type"] == 3
+    assert len(rows) == 2
     assert all(check == "XOR-8" and data["variant"] == "R2" for _, check, data in rows)
+    s2 = next(data for _, _, data in rows if data["frame_type"] == 1)
+    assert s2["command_class"] == 0x9F and s2["encrypted"] is True
+    assert s2["header_only"] is True
+    assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & s2.keys()
+    ack = next(data for _, _, data in rows if data["frame_type"] == 3)
+    assert ack.get("encrypted") is None and "frame_hex" in ack

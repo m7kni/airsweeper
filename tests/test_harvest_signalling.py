@@ -61,9 +61,9 @@ def test_signalling_only(tmp_path, reader):
         else:
             assert result["facts"]["slow"]["morse"] >= 1
         assert result["measurements"][0]["name"] == "sample_rate"
-        assert db.execute("select count(*) from intervals").fetchone() == (
-            0 if reader == "dvbt-tps" else 1,
-        )
+        # A signalling-only reader keeps no cut; the independently requested
+        # observer on the same passband keeps its own interval.
+        assert db.execute("select count(*) from intervals").fetchone() == (1,)
         for table in ("calls", "messages"):
             assert db.execute(f"select count(*) from {table}").fetchone() == (0,)
 

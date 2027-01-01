@@ -943,11 +943,7 @@ def _sensor_active(channel: Channel) -> bool:
     return channel.seconds < 0.1 or channel.candidate.peak_db >= 3
 
 
-def _restricted(tune, protected):
-    return any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in protected)
-
-
-def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
+def _sensor_windows(stream, work, by_tune, pool, width, errors, job):
     """Run external readers ahead of the writer, preserving bank order."""
     eligible = {
         tune
@@ -965,11 +961,9 @@ def _sensor_windows(stream, work, by_tune, protected, pool, width, errors, job):
     pending = deque()
     for frame, extra in stream:
         minute, tune, channel, _ = frame
-        # A preceding wide classifier may just have restricted this band.
         if (
             tune not in eligible
             or by_tune[tune][0] in errors
-            or _restricted(tune, protected)
             or (
                 work.gate_sensors
                 and not _sensor_active(channel)
@@ -1067,46 +1061,20 @@ def _attempt(work: Work, parent: dict | None) -> tuple[Results, Errors, float, s
         for place in copies.clear_copies(readings, encrypted):
             calls[place].update(encrypted=False, privacy_evidence="clear copy")
         for place in encrypted:
-            calls[place].update(encrypted=True, status="encrypted-skip", file="")
-            if calls[place]["mode"] == "dmr":
-                calls[place]["privacy_evidence"] = "encrypted copy"
-            calls[place].setdefault("event_index", 0)  # the key that it has as a clear call
-        blocked = {(hz, width) for hz, width, _, _ in work.protected}
-        for (request, _), row in rows.items():
-            if row.restrictions:
-                blocked.add((request.tuning.centre, request.tuning.width))
-        for request in errors:
-            if recogniser(request.decoder):
-                blocked.add((request.tuning.centre, request.tuning.width))
+            # This is a derived publication restriction, not the observation's own verdict.
+            # Keep clear audio and fields so a later reload can reverse the decision.
+            calls[place]["privacy_evidence"] = "encrypted copy"
         private: dict[int, set[Tuning]] = defaultdict(set)
         for (request, minute), row in rows.items():
             for kind, item in row.output:
-                if kind == "calls" and (item.get("metadata_only") or item.get("encrypted")):
+                if kind == "calls" and item.get("encrypted"):
                     end = item["sample_offset"] + item.get("length_samples", 0)
                     for m in range(minute, 1 + end // (60 * work.meta.rate_hz)):
                         private[m].add(request.tuning)
         for (request, minute), row in rows.items():
             tune = request.tuning
-            if any(2 * abs(tune.centre - hz) < width + tune.width for hz, width in blocked):
-                row.cuts.clear()
-                row.output = [
-                    (kind, item)
-                    for kind, item in row.output
-                    if kind == "observations" and item.get("metadata_only")
-                ]
-                if not row.restrictions:
-                    row.state = "skipped"
-                    row.visits = row.frames = row.checked_words = 0
-                    row.certainty = Certainty.UNKNOWN
-                    row.protocol = ""
-                    row.failures = None
-                    row.rejections.clear()
-                    row.attempts = [
-                        (first, stop, None, "skipped") for first, stop, *_ in row.attempts
-                    ]
-                continue
             # A second reader on the same passband must not publish the
-            # sample cache for an encrypted or metadata-only call.
+            # sample cache for an encrypted call.
             if any(
                 2 * abs(tune.centre - other.centre) < tune.width + other.width
                 for other in private.get(minute, ())
@@ -1199,11 +1167,6 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
     elapsed = 0.0
     digest = source_digest = None
     covered: Counter[Tuning] = Counter()
-    declared = tuple(
-        (r.tuning.centre, r.tuning.width, 0, 2**63 - 1)
-        for r in work.requests
-        if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
-    )
     from . import pass_exchange
 
     scratch = PowerBuffer()
@@ -1214,7 +1177,6 @@ def _passes(groups, work, parent, staging, pool, width, neighbours, voice_decode
             work,
             requests=tuple(r for r in work.requests if r.tuning in group),
             observer=work.observer if index == 1 else None,
-            protected=work.protected + declared,
         )
         saved = checkpoint.load_pass(index, part, neighbours=neighbours)
         restored = saved
@@ -1327,12 +1289,6 @@ def _scan(
             checksum = json.loads(work.input_path.read_bytes())["global"].get("core:sha512")
         identify = work.retain and not work.saved and source_digest is None
         digest = hashlib.sha256() if identify and not checksum else None
-        protected = {(hz, width) for hz, width, _, _ in work.protected}
-        protected.update(
-            (r.tuning.centre, r.tuning.width)
-            for r in work.requests
-            if r.decoder in DECLARED or r.decoder in signalling.BROADCAST
-        )
         # Every retained pass must read the same bytes, even on a different node.
         disk = hashlib.sha256() if work.retain and not work.saved else None
         retained = {(c["hz"], c["width"], c["start"]): c for c in work.saved}
@@ -1483,7 +1439,7 @@ def _scan(
         }
         stream = amateur.extended(frames, needed, calls, staging, fax=faxes)
         for (minute, tune, channel, stop), extra, raw, task in _sensor_windows(
-            stream, work, by_tune, protected, pool, width, errors, job
+            stream, work, by_tune, pool, width, errors, job
         ):
             fax_extra = long_extra = extra
             if tune in faxes:
@@ -1537,17 +1493,22 @@ def _scan(
                 and work.cache_limit
                 and not work.saved
                 and (forced or passes or sampled(work, tune, minute))
-                and not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
+                and (
+                    not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
+                    or any(
+                        r.decoder not in signalling.BROADCAST and r.decoder not in DECLARED
+                        for r in by_tune[tune]
+                    )
+                )
             ):
                 encoded = slices.quantise(channel)
             reported = set()
             audit = sampled(work, tune, minute)
             context = Context(meta.centre_hz, meta.rate_hz, meta.seconds or elapsed)
-            # Identify services with no retention before running any audio or
-            # general observation reader on the same passband.
-            restricted = _restricted(tune, protected)
-            metadata_only = False
-            if work.retain and not restricted and active:
+            # Metadata-only evidence belongs to its own observation. It must not
+            # suppress another reader of the same passband.
+            metadata_only: set[Request] = set()
+            if work.retain and active:
                 neighbours.hear(tune, channel, first)
             fm = fm_owner.get(tune)
             fm_reading = None
@@ -1571,7 +1532,7 @@ def _scan(
                     mode = request.decoder.removeprefix("metadata-")
                     evidence = Evidence(mode, Certainty.MEASURED)
                     row.add(evidence)
-                    row.restrictions.append((0, 2**63 - 1))
+                    row.restrictions.append((first, stop))
                     row.visits += 1
                     name = request.decoder
                     if name in broadcast.READERS and saved and saved.get("warm_up"):
@@ -1628,18 +1589,13 @@ def _scan(
                         row.attempts.append((first, stop, None, "found"))
                     continue
                 if (
-                    (metadata_only and request.decoder not in signalling.BROADCAST)
-                    or (restricted and not recogniser(request.decoder))
-                    or (
-                        work.gate_sensors
-                        and request.decoder == SENSOR
-                        and not (audit or work.saved or _sensor_active(channel))
-                    )
-                    or (
-                        not (forced or audit)
-                        and request.decoder not in signalling.BROADCAST
-                        and request not in tracks
-                    )
+                    work.gate_sensors
+                    and request.decoder == SENSOR
+                    and not (audit or work.saved or _sensor_active(channel))
+                ) or (
+                    not (forced or audit)
+                    and request.decoder not in signalling.BROADCAST
+                    and request not in tracks
                 ):
                     sensor_history.pop(request, None)
                     if overlap := packet_overlaps.get(request):
@@ -1672,8 +1628,8 @@ def _scan(
                             out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
                             if name in signalling.BROADCAST:
-                                metadata_only = True
-                                row.restrictions.append((0, 2**63 - 1))
+                                metadata_only.add(request)
+                                row.restrictions.append((first, stop))
                             history = key_histories[tune] if name == "carrier-keying" else None
                             item, count = signalling.observation(meta, channel, name, history)
                             row.add(
@@ -1819,9 +1775,8 @@ def _scan(
                                 if best is None or evidence.certainty > best.certainty:
                                     best = evidence
                                 if evidence.type in events.METADATA:
-                                    metadata_only = True
-                                    row.restrictions.append((0, 2**63 - 1))
-                                    protected.add((tune.centre, tune.width))
+                                    metadata_only.add(request)
+                                    row.restrictions.append((first, stop))
                                     observation = events.metadata(meta, channel, name, evidence)
                                     if (
                                         evidence.type == "rds"
@@ -1837,7 +1792,7 @@ def _scan(
                                             blocks=evidence.facts["rds_blocks"],
                                         )
                                     out.append(observation)
-                                elif not restricted and not (
+                                elif not (
                                     item.facts.get("encrypted") or item.facts.get("protected")
                                 ):
                                     for kind, message in events.messages(
@@ -1935,14 +1890,14 @@ def _scan(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz
                         )
                         row.output.extend(accepted)
-                        if not restricted and (
+                        if (
                             active
                             or present
                             or best
                             or (request in tracks and passes)
                             or (name == "observe" and not work.gated)
                         ):
-                            if not work.saved and not metadata_only:
+                            if not work.saved and request not in metadata_only:
                                 cache = bool(
                                     {
                                         name,

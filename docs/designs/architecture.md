@@ -1852,8 +1852,22 @@ types have that check. The documentation states which detectors were tried on re
 ### Reference samples
 
 Ordinary tests stay synthetic and offline. Keep recordings private by default. The manual `just reference-iq`
-check uses a separate private manifest and cache. CI does not fetch recordings. A generated signal alone
-cannot show that a reader works on a received signal.
+check uses a separate private TOML manifest and cache outside the checkout. CI does not fetch recordings. A
+generated signal alone cannot show that a reader works on a received signal.
+
+The manifest keeps the existing `merbanan/rtl_433_tests` `.cu8` rows and adds local slices by path and
+sample SHA-256. A local row names any registered detector, `listen` reader or `harvest` reader, with an optional
+engine when the name is shared. Invariants are aggregate only: expected protocol or type names, minimum checked
+and measured counts, minimum certainty, expected field keys, and optional call or audio presence. The runner
+confines decoder output to a child process and prints only reader names and counts. Decoded text, identities,
+positions, coordinates and raw payload hex never cross that boundary. Manifests and slice folders inside the
+checkout are rejected.
+
+`just reference-iq-extract` writes narrowband `ci16_le` slices as SigMF metadata with one-second zstd frames and
+emits a matching manifest entry with the sample SHA-256 and baseline aggregate counts. It accepts a recording,
+frequency, sample offset, duration and bandwidth, or a local JSON export of those items. Receiver and capture
+metadata can be stripped. The format and command are documented in `docs/operations.md`; the source of truth
+for accepted keys is `tools/reference_iq.py`.
 
 The only exception for a committed recording is a small reference sample under `tests/real/`. Check the
 signal, everything it can decode to and all metadata. Reject speech, message text, call signs, addresses,

@@ -251,14 +251,18 @@ def test_reader_privacy(postgres, tmp_path):
         LEFT JOIN document d ON d.event_id=e.id"""
     for _ in range(2):
         folder = publish("example", "calls", [call])
-        assert pg.execute(check).fetchall() == [(True, "encrypted-skip", None, None)]
+        assert pg.execute(check).fetchall() == [
+            (True, "encrypted-skip", str(folder / "audio/example.mp3"), None)
+        ]
         assert pg.execute("SELECT event_key,mp3 FROM encrypted_copy").fetchall() == [
             (key, str(folder / "audio/example.mp3"))
         ]
     pg.execute("DROP TABLE encrypted_copy")
     with pytest.raises(ValueError, match="copy marks"):
         publish("example", "calls", [call])
-    assert pg.execute(check).fetchall() == [(True, "encrypted-skip", None, None)]
+    assert pg.execute(check).fetchall() == [
+        (True, "encrypted-skip", str(folder / "audio/example.mp3"), None)
+    ]
 
 
 def test_winner_scope_and_rollback(postgres, tmp_path):

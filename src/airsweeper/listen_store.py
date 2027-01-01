@@ -95,11 +95,21 @@ class MissingObservations(ValueError):
         super().__init__("missing call observations; reload results into a new listen database")
 
 
-# Never retain a second media reference. Withdrawal changes the current decision,
-# but cannot restore anything that was withheld from the published call.
-WITHHOLD = """UPDATE calls SET encrypted=1,mp3=NULL,status='encrypted-skip',
-    fields=json_set(json_remove(fields,'$.file','$.mp3'),'$.encrypted',json('true'),
-                    '$.status','encrypted-skip')"""
+# A cross-copy decision changes the current publication state, not the original
+# observation. Keep its audio reference and fields so a reload can restore them.
+WITHHOLD = """UPDATE calls SET encrypted=1,status='encrypted-skip'"""
+RESTORE = """UPDATE calls SET encrypted=o.encrypted,
+    status=coalesce(json_extract(calls.fields,'$.status'),
+        CASE WHEN o.available THEN 'audio' ELSE 'unknown' END)
+    FROM call_observations o WHERE o.call=calls.id AND NOT o.restricted
+    AND (calls.encrypted IS NOT o.encrypted OR calls.status='encrypted-skip')"""
+REPLACE_CALL = f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
+                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
+                UPDATE call_observations SET encrypted=new.encrypted,
+                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
+                    WHERE call=new.id;
+                END"""
 
 
 def require_observations(db, *, initialise=False):
@@ -118,13 +128,7 @@ def require_observations(db, *, initialise=False):
                     new.mp3 IS NOT NULL AND NOT new.encrypted,new.encrypted);
                 END""")
             # Only the source UPSERT assigns run. A regroup never fires this trigger.
-            db.execute(f"""CREATE TRIGGER replace_call AFTER UPDATE OF run ON calls BEGIN
-                {WITHHOLD} WHERE id=new.id AND old.encrypted AND new.mp3 IS NOT NULL
-                    AND EXISTS(SELECT 1 FROM call_observations WHERE call=new.id AND NOT encrypted);
-                UPDATE call_observations SET encrypted=new.encrypted,
-                    available=new.mp3 IS NOT NULL AND NOT new.encrypted,restricted=new.encrypted
-                    WHERE call=new.id;
-                END""")
+            db.execute(REPLACE_CALL)
         return
     if (
         not {"call", "encrypted", "available", "restricted"} <= columns
@@ -133,6 +137,22 @@ def require_observations(db, *, initialise=False):
             WHERE o.encrypted IS NULL OR o.available IS NULL LIMIT 1""").fetchone()
     ):
         raise MissingObservations
+    trigger = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='replace_call'"
+    ).fetchone()
+    if trigger is None or trigger[0] != REPLACE_CALL:
+        # Older stores carry the destructive WITHHOLD SQL in their persisted
+        # trigger. Upgrade it before accepting any replacement write.
+        def upgrade():
+            db.execute("DROP TRIGGER IF EXISTS replace_call")
+            db.execute(REPLACE_CALL)
+
+        if db.in_transaction:
+            upgrade()
+        else:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                upgrade()
 
 
 def _connect(
@@ -919,6 +939,22 @@ def reports(folder: Path, *, data: bool) -> Iterator[tuple[str, dict]]:
                     yield name, row
 
 
+def _call_fields(fields: str, encrypted: int, status: str | None) -> str:
+    """Overlay current publication columns without changing the stored fields."""
+    data = json.loads(fields)
+    if encrypted or status == "encrypted-skip":
+        data["encrypted"] = True
+        data["status"] = status if status is not None else "encrypted-skip"
+        data.pop("file", None)
+        data.pop("mp3", None)
+    else:
+        if data.get("encrypted") is not None:
+            data["encrypted"] = bool(encrypted)
+        if status is not None:
+            data["status"] = status
+    return json.dumps(data, ensure_ascii=False, allow_nan=False)
+
+
 def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> None:
     columns = "m.fields,m.text"
     conditions = []
@@ -935,7 +971,10 @@ def _query(db: sqlite3.Connection, args: argparse.Namespace, stream: TextIO) -> 
     if args.kind == "observations":
         query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM observations"
     if args.kind == "calls":
-        query = "SELECT utc,frequency_hz,protocol,fields,NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"
+        db.create_function("call_fields", 3, _call_fields)
+        query = """SELECT utc,frequency_hz,protocol,
+            call_fields(fields,encrypted,status) AS fields,
+            NULL AS text,NULL AS latitude,NULL AS longitude FROM calls"""
     if args.kind == "positions" or args.format == "geojson":
         conditions.append("latitude IS NOT NULL")
     if args.protocol:

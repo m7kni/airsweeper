@@ -105,6 +105,147 @@ def _toyota(bits):
         return key, None, partial(bits[:155], fields, "check_failed")
 
 
+# Delta Dore X3D header and register layouts follow rtl_433 deltadore_x3d.c
+# and the X3D protocol notes; CRC-16 is XMODEM with the length byte included.
+_X3D_SUBTYPES = {0: "Sensor", 1: "Standard", 2: "Pairing", 3: "Beacon"}
+_X3D_MODES = {0x00: "manual", 0x02: "freeze", 0x07: "auto", 0x08: "holiday_party"}
+
+
+def _decode_x3d(frame):
+    """Decode the clear Delta Dore X3D header and standard register fields."""
+    facts = {}
+    measurements = []
+    if len(frame) < 8:
+        return facts, measurements
+    length = frame[0]
+    msg_type = frame[3]
+    len_flag = frame[4]
+    header_flags = len_flag & 0xE0
+    no_payload = bool(header_flags & 0x20)
+    offset = 12
+    device = bytes(frame[5:8])
+    network = frame[8] if len(frame) > 8 else None
+    unknown2 = frame[10] if len(frame) > 10 else 0
+    unknown3 = frame[11] if len(frame) > 11 else 0
+    facts.update(
+        id=device[::-1].hex(),
+        device_id=device[::-1].hex(),
+        network=network,
+        subtype=_X3D_SUBTYPES.get(msg_type, "Unknown"),
+        msg_no=frame[2],
+        mic="CRC",
+    )
+    if unknown3 == 0x01:
+        offset += 1
+    elif unknown3 == 0x08 and len(frame) >= 15:
+        temp_type = frame[12]
+        temp = int.from_bytes(frame[13:15], "little", signed=True) / 100
+        facts.update(
+            temperature_C=temp,
+            temperature_type={0: "indoor", 1: "outdoor"}.get(temp_type, ""),
+        )
+        measurements.append({"name": "temperature_C", "unit": "°C", "value": temp})
+        offset += 3
+    msg_id_at = offset
+    if len(frame) < msg_id_at + 4:
+        return facts, measurements
+    facts["msg_id"] = int.from_bytes(frame[msg_id_at : msg_id_at + 2], "little")
+    payload_at = msg_id_at + 4
+    if no_payload:
+        # Window sensors put the state in the second header flag byte (frame[10]).
+        wnd = unknown2
+        if wnd in (0x01, 0x41):
+            opened = wnd == 0x41
+            facts.update(
+                wnd_stat="Opened" if opened else "Closed",
+                window_open=opened,
+                shutter="open" if opened else "closed",
+            )
+        return facts, measurements
+    if msg_type != 1 or len(frame) < payload_at + 12 + 2:
+        return facts, measurements
+    payload = frame[payload_at : payload_at + 12]
+    raw_msg = frame[payload_at + 12 : max(payload_at + 12, length - 2)]
+    facts.update(
+        retry=payload[0],
+        transfer=int.from_bytes(payload[1:3], "little"),
+        transfer_ack=int.from_bytes(payload[3:5], "little"),
+        target=int.from_bytes(payload[5:7], "little"),
+        action=payload[7],
+        register_high=payload[8],
+        register_low=payload[9],
+        target_ack=int.from_bytes(payload[10:12], "little"),
+        raw_msg=bytes(raw_msg).hex(),
+    )
+    reg = (payload[8], payload[9])
+    if reg in ((0x16, 0x11), (0x16, 0x31)) and len(raw_msg) >= 2:
+        setpoint = raw_msg[0] * 0.5
+        if reg == (0x16, 0x11):
+            status = raw_msg[1]
+            facts.update(
+                target_temperature_C=setpoint,
+                setpoint_C=setpoint,
+                status=status,
+                heater_on=bool(status & 0x10),
+                heater_disabled=bool(status & 0x20),
+                window_open=bool(status & 0x80),
+                defrost=bool(status & 0x02),
+                timed=bool(status & 0x08),
+            )
+            measurements.append({"name": "target_temperature_C", "unit": "°C", "value": setpoint})
+        else:
+            mode_code = raw_msg[1]
+            mode = _X3D_MODES.get(mode_code, f"0x{mode_code:02x}")
+            facts.update(setpoint_C=setpoint, mode_code=mode_code, mode=mode)
+            measurements.append({"name": "setpoint_C", "unit": "°C", "value": setpoint})
+    elif reg == (0x16, 0x41) and len(raw_msg) >= 2:
+        raw = int.from_bytes(raw_msg[:2], "little")
+        state = "on" if raw == 0x0739 else "off" if raw == 0x0738 else f"0x{raw:04x}"
+        shutter = "open" if raw == 0x0739 else "closed" if raw == 0x0738 else state
+        facts.update(state=state, shutter=shutter, shutter_state=shutter, raw_state=raw)
+    elif reg == (0x16, 0x61) and len(raw_msg) >= 2:
+        minutes = int.from_bytes(raw_msg[:2], "little")
+        facts.update(party_minutes=minutes, duration_min=minutes)
+    elif reg == (0x16, 0x81) and len(raw_msg) >= 1:
+        freeze = raw_msg[0] * 0.5
+        facts["freeze_temperature_C"] = freeze
+        measurements.append({"name": "freeze_temperature_C", "unit": "°C", "value": freeze})
+    elif reg == (0x16, 0x91) and len(raw_msg) >= 2:
+        night, day = raw_msg[0] * 0.5, raw_msg[1] * 0.5
+        facts.update(night_temperature_C=night, day_temperature_C=day)
+        measurements.extend(
+            [
+                {"name": "night_temperature_C", "unit": "°C", "value": night},
+                {"name": "day_temperature_C", "unit": "°C", "value": day},
+            ]
+        )
+    elif reg in ((0x15, 0x11), (0x15, 0x21)) and len(raw_msg) >= 2:
+        temp = int.from_bytes(raw_msg[:2], "little", signed=True) / 100
+        key = "room_temperature_C" if reg == (0x15, 0x11) else "outdoor_temperature_C"
+        facts[key] = temp
+        facts.setdefault("temperature_C", temp)
+        measurements.append({"name": key, "unit": "°C", "value": temp})
+    elif reg == (0x16, 0x21) and len(raw_msg) >= 2:
+        status = int.from_bytes(raw_msg[:2], "little")
+        facts.update(
+            sensor_status=status,
+            window_open=bool(status & 0x0002),
+            sensor_error=bool(status & 0x0100),
+            battery_low=bool(status & 0x1000),
+        )
+    elif reg == (0x18, 0x01) and len(raw_msg) >= 2:
+        facts.update(actor_flags=raw_msg[0], day_temperature_C=raw_msg[1] * 0.5)
+    elif reg == (0x19, 0x10) and len(raw_msg) >= 2:
+        facts["on_time_lsb_s"] = int.from_bytes(raw_msg[:2], "little")
+    elif reg == (0x19, 0x90) and len(raw_msg) >= 2:
+        facts["on_time_msb_s"] = int.from_bytes(raw_msg[:2], "little")
+    elif reg == (0x11, 0x51) and len(raw_msg) >= 1:
+        power = raw_msg[0] * 50
+        facts["power_W"] = power
+        measurements.append({"name": "power_W", "unit": "W", "value": power})
+    return facts, measurements
+
+
 def _x3d(bits):
     size = len(srd.SYNC_X3D)
     air = bits[size : size + 8 * srd.X3D_LONGEST]
@@ -116,6 +257,10 @@ def _x3d(bits):
     frame = next(srd._x3d(bits[: size + data[0] * 8]), None)
     if frame and frame.checked:
         fields = {"model": "DeltaDore-X3D", **fields, "frame_hex": data[: data[0]].hex()}
+        decoded, measurements = _decode_x3d(data[: data[0]])
+        fields.update(decoded)
+        if measurements:
+            fields["measurements"] = measurements
         # The address is the 24-bit little-endian device ID, not the
         # following header octet. Do not promote an absent device header.
         if 4 <= (data[4] & 31) <= data[0] - 7 and any(data[5:8]):

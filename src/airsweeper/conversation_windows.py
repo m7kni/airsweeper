@@ -124,17 +124,41 @@ def regroup(db, limits, version, query, groups):
         for window in _windows(db, limits, reset):
             _replace(db, window, limits, version, query, groups)
         # Decisions use original observations. Publishing can only withdraw audio.
-        db.execute("""UPDATE call c SET restricted=m.restricted FROM new_members m
-            WHERE c.event_id=m.call AND c.historical_reason IS NULL AND c.restricted<>m.restricted""")
-        changed = db.execute("""UPDATE event e SET encrypted=true,
-                fields=(e.fields-ARRAY['file','mp3']) || '{"encrypted":true,"status":"encrypted-skip"}'::jsonb
-                FROM new_members m WHERE m.restricted AND e.id=m.call AND e.kind='call' AND NOT e.encrypted
+        db.execute("""UPDATE call c SET restricted=(m.restricted OR EXISTS(
+                SELECT FROM encrypted_copy x JOIN recording r ON r.uid=x.recording
+                JOIN event e ON e.recording_id=r.id AND e.event_key=x.event_key WHERE e.id=m.call))
+            FROM new_members m WHERE c.event_id=m.call AND c.historical_reason IS NULL
+            AND c.restricted IS DISTINCT FROM (m.restricted OR EXISTS(
+                SELECT FROM encrypted_copy x JOIN recording r ON r.uid=x.recording
+                JOIN event e ON e.recording_id=r.id AND e.event_key=x.event_key WHERE e.id=m.call))""")
+        # Publication follows the current group, while observed_encrypted,
+        # observed_available, the source fields and the audio reference stay intact.
+        changed = db.execute("""UPDATE event e SET encrypted=(c.restricted OR c.observed_encrypted)
+                FROM new_members m JOIN call c ON c.event_id=m.call
+                WHERE e.id=m.call AND e.kind='call' AND c.historical_reason IS NULL
+                AND e.encrypted IS DISTINCT FROM (c.restricted OR c.observed_encrypted)
                 RETURNING e.recording_id""")
         _refresh_recordings(db, {rid for (rid,) in changed})
-        db.execute("""UPDATE call c SET mp3=NULL,
-                status=CASE WHEN c.observed_encrypted THEN c.status ELSE 'encrypted-skip' END
-                FROM new_members m WHERE c.event_id=m.call AND m.restricted AND c.historical_reason IS NULL
-                AND (c.mp3 IS NOT NULL OR (NOT c.observed_encrypted AND c.status<>'encrypted-skip'));
+        # Only write rows whose publication state really changes, so an unchanged
+        # regroup does not dirty the recording and rebuild its day pages.
+        db.execute("""WITH wanted AS MATERIALIZED (
+                SELECT c.event_id AS call,
+                    CASE
+                        WHEN c.observed_encrypted THEN c.status
+                        WHEN c.restricted THEN 'encrypted-skip'
+                        ELSE coalesce((SELECT e.fields->>'status' FROM event e WHERE e.id=c.event_id),
+                            CASE WHEN c.observed_available THEN 'audio' ELSE 'unknown' END)
+                    END AS want_status,
+                    CASE WHEN NOT c.observed_encrypted THEN coalesce(c.mp3,
+                        (SELECT x.mp3 FROM encrypted_copy x JOIN recording r ON r.uid=x.recording
+                        JOIN event e ON e.recording_id=r.id AND e.event_key=x.event_key
+                        WHERE e.id=c.event_id)) ELSE c.mp3 END AS want_mp3
+                FROM new_members m JOIN call c ON c.event_id=m.call
+                WHERE c.historical_reason IS NULL
+                AND (c.restricted OR c.status='encrypted-skip' OR c.mp3 IS NULL))
+            UPDATE call c SET status=w.want_status, mp3=w.want_mp3
+            FROM wanted w WHERE c.event_id=w.call
+            AND (c.status IS DISTINCT FROM w.want_status OR c.mp3 IS DISTINCT FROM w.want_mp3);
             ALTER TABLE new_members DROP COLUMN restricted""")
         # Compare both sides before replacing anything. Unchanged routes in the
         # same time window keep their rows. Delete old ordinals before inserting
