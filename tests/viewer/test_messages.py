@@ -164,3 +164,64 @@ def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) 
                 assert row["text"] is None and row["text_state"] == "hidden" and not detail["texts"]
                 assert (row["key"], row["recording"]) == (keys[9], recording)
                 assert row["identities"] == complete["identities"]
+
+
+def test_message_threads_follow_recipient_or_pair_and_redact(tmp_path: Path) -> None:
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        recording, keys = messages.load_threads(pg, tmp_path)
+        reader = servers.reader(pg, dsn)
+        with pg.transaction():
+            for group in migrate.SCHEMAS:
+                migrate.apply(pg, group)
+            migrate._let_read(pg, servers.READER)
+        with servers.viewer(tmp_path, reader) as url:
+
+            def thread(text: str, **params):
+                key = keys[text]
+                query = urlencode({"recording": recording, **params})
+                with urlopen(f"{url}api/v1/items/{key}/thread?{query}", timeout=5) as reply:
+                    return json.load(reply)
+
+            for protocol, texts in messages.THREAD_TEXTS.items():
+                first, second, third, _other = texts
+                found = thread(second)
+                assert found["several"] is False
+                assert found["thread"]["type"] == protocol
+                assert found["current"] == {"key": keys[second], "recording": recording}
+                assert [one["text"] for one in found["items"]] == [first, second, third], protocol
+                assert [one["key"] for one in found["items"]] == [
+                    keys[first],
+                    keys[second],
+                    keys[third],
+                ]
+                assert [one["current"] for one in found["items"]] == [False, True, False]
+                assert found["items"][1]["text_state"] == "available"
+                assert found["items"][1]["identities"]
+                assert found["items"][1]["meta"], protocol
+
+            pager = thread(messages.THREAD_TEXTS["pocsag"][1])["items"][1]
+            assert (pager["meta"]["function"], pager["meta"]["speed"]) == (1, 1200)
+            dmr = thread(messages.THREAD_TEXTS["dmr-data"][1])["items"][1]
+            assert dmr["payload_state"] == "complete" and dmr["meta"]["blocks"] == 3
+            mesh = thread(messages.THREAD_TEXTS["meshtastic"][1])["items"][1]
+            assert mesh["meta"]["hop_limit"] == 2
+            tetra = thread(messages.THREAD_TEXTS["tetra"][1])["items"][1]
+            assert tetra["meta"]["pdu_type"] == "SDS"
+
+            # One item bounded to itself still reports the thread around it.
+            alone = thread(messages.THREAD_TEXTS["pocsag"][1], limit=1)
+            assert [one["key"] for one in alone["items"]] == [
+                keys[messages.THREAD_TEXTS["pocsag"][1]]
+            ]
+
+            # A later encrypted verdict hides the payload and raw bytes in the same thread.
+            secret = keys[messages.THREAD_TEXTS["pocsag"][1]]
+            pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (secret,))
+            hidden = thread(messages.THREAD_TEXTS["pocsag"][1])["items"][1]
+            assert hidden["encrypted"] is True and hidden["text"] is None
+            assert hidden["text_state"] == "hidden"
+            assert hidden["meta"] == {"function": 1, "type": "pocsag"}
+            assert messages.THREAD_TEXTS["pocsag"][1] not in json.dumps(hidden)

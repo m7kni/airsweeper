@@ -777,6 +777,23 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(announcement.textContent, /There is nothing to undo/);
 });
 
+test("message threads group by recipient or party pair", async () => {
+  const { threadKey } = await load("screens/messages.js");
+  const who = (role, value) => ({ id: `example::${value}`, role, scheme: "example", value });
+  assert.equal(
+    threadKey({ type: "pocsag", identities: [who("receiver", "EX-1")] }),
+    "pocsag|example::EX-1",
+  );
+  assert.equal(
+    threadKey({ type: "dmr-data", identities: [who("sender", "EX-1"), who("receiver", "EX-2")] }),
+    "dmr-data|example::EX-2",
+  );
+  assert.equal(
+    threadKey({ type: "aprs", identities: [who("sender", "EX-1")] }),
+    "aprs|example::EX-1",
+  );
+});
+
 test("item identities give readable kinds and roles", async () => {
   const panel = await load("panel/identities.js");
   const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", role: "join-server", events: 1 }];

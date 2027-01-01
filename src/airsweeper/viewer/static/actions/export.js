@@ -174,8 +174,9 @@ function draw(id, found) {
   card.state = state;
   const had = card.acts.contains(document.activeElement);
   // Only a change of the state is read out, and not each step.
+  const skipped = found.skipped ? ` ${count(found.skipped)} frames skipped.` : "";
   card.said = found.message ||
-    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.` }[state] || "";
+    { waiting: "It waits for its turn.", running: "It is being written.", done: `The file has ${many(n, ["row", "rows"])}. It is kept for a day.${skipped}` }[state] || "";
   describe(card, card.said, state === "failed" || state === "expired");
   const done = found.file && button("Download", (event) => download(id, event.currentTarget), { cls: "small main", icon: "down" });
   card.acts.replaceChildren(...(OVER.includes(state)
@@ -262,8 +263,13 @@ function run(target) {
     body: [
       field("Format", {
         name: "format",
-        options: [["csv", "CSV, for a spreadsheet"], ["json", "JSON, for a program"]],
-        hint: "Both hold the same rows. JSON keeps lists and groups of values as they are.",
+        options: [
+          ["csv", "CSV, for a spreadsheet"],
+          ["json", "JSON, for a program"],
+          ["jsonl", "JSONL, one JSON object per line"],
+          ["pcapng", "PCAPNG, for Wireshark"],
+        ],
+        hint: "CSV, JSON and JSONL hold the same rows. JSON keeps lists and groups of values as they are. PCAPNG writes clear raw frames as packets and skips the rest.",
       }),
       h("p", { class: "quiet small" }, "The file has one row for each item, with times in UTC. It has no sound and no samples, only links to them."),
       h("details", { class: "small" }, h("summary", {}, "Technical detail"),

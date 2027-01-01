@@ -2,10 +2,11 @@
 import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
-import { mhz } from "../core/format.js";
+import { count, mhz } from "../core/format.js";
 import { roleHeading } from "../core/names.js";
-import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
+import { anchor, badge, button, check as checkbox, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
+import { openItem } from "../core/router.js";
 import { completeQuery } from "../core/search-complete.js";
 import { date, full, time } from "../core/time.js";
 import { recipientGroups } from "./messages/groups.js";
@@ -30,6 +31,8 @@ const FORM = {
 };
 const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete", encrypted: "Encrypted" };
 
+const THREAD_TARGETS = ["receiver", "destination", "recipient", "group", "talkgroup", "channel", "address", "address-0"];
+let threadChosen = false;
 const PAGER_TYPES = ["pocsag", "flex"];
 const isPager = (type) => PAGER_TYPES.includes(type);
 const onlyPagers = (types = []) => types.length > 0 && types.every(isPager);
@@ -199,6 +202,98 @@ function reportGallery() {
   return { node, show };
 }
 
+/** Which thread a message row belongs to, by the same rule as the service's thread view. */
+export function threadKey(row) {
+  const people = row.identities || [];
+  const targets = people.filter((who) => THREAD_TARGETS.includes(who.role));
+  const chosen = targets.length ? targets : people;
+  const ids = [...new Set(chosen.map((who) => who.id))].sort();
+  return [row.type, ...ids].join("|") || row.type;
+}
+
+function threadPreview(row) {
+  if (row.text) return row.text;
+  if (row.encrypted || row.text_state === "hidden") return "Text not shown";
+  if (row.payload_state === "incomplete") return "No text assembled";
+  return "No text";
+}
+
+function threadGroups(list, rowsByRow) {
+  const tbody = list.querySelector("tbody");
+  const scroll = list.querySelector(".scroll");
+  const rows = tbody ? [...tbody.querySelectorAll(":scope > tr[data-key]")] : [];
+  const groups = new Map();
+  for (const element of rows) {
+    const row = rowsByRow.get(element);
+    if (!row) continue;
+    const key = threadKey(row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const cards = h("ul", { class: "thread-cards", "aria-label": "Message threads" });
+  for (const [key, group] of groups) {
+    const sorted = [...group].sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
+    const latest = sorted[0];
+    const people = [...new Map(group.flatMap((row) => row.identities || [])
+      .map((who) => [who.id, who])).values()];
+    const who = people.map((one) => person(one)).join(", ");
+    const countWords = `${count(group.length)} ${group.length === 1 ? "message" : "messages"}`;
+    cards.append(h("li", { class: "thread-card", "data-thread": key },
+      h("div", { class: "thread-card-head" },
+        h("strong", {}, latest.title),
+        h("time", { datetime: latest.t, "data-tip": full(latest.t) }, `${date(latest.t)} ${time(latest.t)}`),
+        h("span", { class: "thread-message-count" }, countWords),
+        latest.encrypted && badge("Encrypted", { icon: "lock" }),
+        button("Open thread", () => openItem({ key: latest.key, rec: latest.recording }), {
+          cls: "small", aria: `Open thread with ${who || latest.title}, latest at ${full(latest.t)}`,
+        })),
+      h("p", { class: latest.text ? "thread-preview" : "thread-preview quiet" }, threadPreview(latest)),
+      people.length > 0 && h("div", { class: "thread-card-people" },
+        people.map((one) => h("span", { class: "tag", "data-tip": one.role }, person(one))))));
+  }
+  if (!cards.children.length) cards.append(h("li", { class: "quiet" }, "No messages shown."));
+  return { scroll, cards };
+}
+
+function threadView(list, rowsByRow) {
+  const note = h("span", { class: "quiet small", hidden: !threadChosen }, "Only loaded messages are grouped.");
+  const toggle = checkbox("Thread view", { id: "message-thread-view", checked: threadChosen });
+  const input = toggle.querySelector("input");
+  const control = h("div", {}, toggle, note);
+  let shown = null;
+  let observer;
+  function draw() {
+    if (!input.checked) {
+      if (shown) {
+        shown.scroll.hidden = false;
+        shown.cards.remove();
+        shown = null;
+      }
+      return;
+    }
+    const made = threadGroups(list, rowsByRow);
+    made.cards.hidden = false;
+    made.scroll.hidden = true;
+    made.scroll.after(made.cards);
+    shown?.cards.remove();
+    shown = made;
+  }
+  function attach() {
+    const tbody = list.querySelector("tbody");
+    if (tbody) {
+      observer = new MutationObserver(draw);
+      observer.observe(tbody, { childList: true });
+    }
+    input.addEventListener("change", () => {
+      threadChosen = input.checked;
+      note.hidden = !threadChosen;
+      draw();
+    });
+    draw();
+  }
+  return { control, attach, draw, stop: () => observer?.disconnect() };
+}
+
 function render(view, ctx) {
   const group = Object.hasOwn(MESSAGE_GROUPS, ctx.tab) ? ctx.tab : "messages";
   const form = controls(ctx, group);
@@ -214,6 +309,8 @@ function render(view, ctx) {
     options: ORDER, on: { change: ({ target }) => ctx.go(messageLink(ctx, filters, ctx.tab, target.value)) } });
   const shortcut = group === "messages" && h("span", { hidden: true }, " ",
     anchor("Pager messages only", messageLink(ctx, { ...filters, type: PAGER_TYPES }), { cls: "" }));
+  const rowsByRow = new Map();
+  let threads;
   const list = resultList(ctx, {
     sort,
     open(update) {
@@ -229,9 +326,18 @@ function render(view, ctx) {
       if (shortcut) shortcut.hidden = types.length > 0;
       gallery && gallery.show(reply, signal);
     },
+    decorate(element, _items, row) {
+      rowsByRow.set(element, row);
+      threads?.draw();
+    },
     fixed: { message_group: group }, endpoint: "/messages", grid: { label: MESSAGE_GROUPS[group], columns: columns(group, recipients) },
   });
   if (recipients) recipients.attach(list.node.querySelector("tbody"), ctx.signal);
+  if (group === "messages") {
+    threads = threadView(list.node, rowsByRow);
+    threads.attach();
+    ctx.signal.addEventListener("abort", threads.stop, { once: true });
+  }
   const words = {
     messages: "Choose Fuzzy to allow small spelling differences. A passed header check does not mean the handset text was assembled.",
     reports: "Choose Checked and clear for satellite pictures and to leave out failed checks, missing checks and reports that are not clear. Select a row for details.",
@@ -250,7 +356,7 @@ function render(view, ctx) {
   view.append(...ctx.head(), h("section", { class: "message-list", "aria-label": MESSAGE_GROUPS[group] },
     tabs("Message lists", Object.entries(MESSAGE_GROUPS).map(([value, label]) => [value === "messages" ? "Text messages" : label, address(value), value === group])),
     h("p", { class: "quiet" }, words[group], shortcut), form.node,
-    h("div", { class: "controls" }, order, recipients && recipients.control),
+    h("div", { class: "controls" }, order, recipients && recipients.control, threads && threads.control),
     gallery && gallery.node, list.node));
   views.set(view, list);
 }
