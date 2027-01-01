@@ -442,8 +442,10 @@ async def _live_summary(conn: AsyncConnection, options: dict, position: tuple | 
             for row in candidates
             if row[0] < t or (row[0] == t and (row[1], row[2]) > (event, digest))
         ]
-    candidates.sort(key=lambda row: row[2])
-    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    # Match the seek predicate above and the paid summary: newest time first,
+    # then increasing event and digest at the same time.
+    candidates.sort(key=lambda row: (row[1], row[2]))
+    candidates.sort(key=lambda row: row[0], reverse=True)
     following = (marker, *candidates[SCAN - 1]) if len(candidates) > SCAN else None
     return rows, {digest: event for _, event, digest in candidates[:SCAN]}, following
 

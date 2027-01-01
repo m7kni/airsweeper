@@ -114,7 +114,9 @@ def test_radio_signoffs_are_not_hallucinations(reader, text):
             ],
         }
         audio = speech(np.random.default_rng(3), 24_000, 8_000)
-        assert listen_transcribe._candidate(result, audio)[1][0]["text"] == text
+        candidate = listen_transcribe._candidate(result, audio)
+        assert candidate is not None
+        assert candidate[1][0]["text"] == text
     elif reader == "automatic":
         assert listen_automatic._result(text, [segment], "en")[0] == text
     else:
