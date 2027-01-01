@@ -373,11 +373,20 @@ async def packets(request: Request) -> JSONResponse:
     # new selections bind the cursor to the requested order and filters before paging.
     scope = None
     extras = (words, identity, minimum, field_parts)
-    if (
-        sort != "newest"
-        or any(extras)
-        or any((freq, encrypted, tag, filters.get("receiver"), filters.get("payload_checked")))
-    ):
+    has_extras = (
+        words is not None or identity is not None or minimum is not None or bool(field_parts)
+    )
+    has_filters = any(
+        value is not None
+        for value in (
+            freq,
+            encrypted,
+            tag,
+            filters.get("receiver"),
+            filters.get("payload_checked"),
+        )
+    )
+    if sort != "newest" or has_extras or has_filters:
         selected = (
             sort,
             span.start,
@@ -415,10 +424,10 @@ async def packets(request: Request) -> JSONResponse:
         if encrypted is not None:
             where = f"{where} AND {_ENCRYPTED}=%(encrypted)s"
             values["encrypted"] = encrypted == "true"
-        if receiver := filters.get("receiver"):
+        if (receiver := filters.get("receiver")) is not None:
             where = f"{where} AND r.radio=%(receiver)s"
             values["receiver"] = receiver
-        if tag:
+        if tag is not None:
             if await refresh.existing(conn, "viewer.tag", "viewer.edit", "viewer.item") == {
                 "viewer.tag",
                 "viewer.edit",
@@ -428,7 +437,7 @@ async def packets(request: Request) -> JSONResponse:
                 values["tag"] = tag
             else:
                 where = f"{where} AND FALSE"
-        if words:
+        if words is not None:
             for word in words.split():
                 param = f"q{len(values)}"
                 values[param] = _like(word)
@@ -438,7 +447,7 @@ async def packets(request: Request) -> JSONResponse:
                         AND lower(d.text) LIKE %({param})s ESCAPE '\\')
                     OR EXISTS(SELECT FROM protocol p WHERE p.id=e.protocol_id
                         AND lower(p.name) LIKE %({param})s ESCAPE '\\'))"""
-        if identity:
+        if identity is not None:
             scheme, who = "", identity
             if "::" in identity:
                 pieces = identity.split("::", 1)
@@ -475,9 +484,12 @@ async def packets(request: Request) -> JSONResponse:
             where = f"{where} AND e.snr_db >= %({param})s"
         for part in field_parts:
             where = f"{where} AND {_field_sql(values, 'f', part)}"
-        if counting and not filters and not any(extras):
+        if counting and not filters and not has_extras:
             return await _count(
-                conn, where, values, metadata_only=freq is None and encrypted is None and not tag
+                conn,
+                where,
+                values,
+                metadata_only=freq is None and encrypted is None and tag is None,
             )
 
         # The filtered count stops after a bounded read. A list cursor advances past
