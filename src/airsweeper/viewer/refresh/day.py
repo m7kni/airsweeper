@@ -166,7 +166,7 @@ _ABSENT = """WITH previous AS (
 _CHANNELS = """WITH activity AS (
         SELECT hz,day,calls+messages+signals AS items,
             coalesce(band @> hz AND span @> first_t AND span @> last_t,false) AS covered
-        FROM viewer_derived.day_count JOIN viewer_derived.day_span USING(recording,day)
+        FROM viewer_derived.day_count {span_join} viewer_derived.day_span USING(recording,day)
         WHERE day BETWEEN %(since)s AND %(day)s AND calls+messages+signals>0),
     totals AS (
         SELECT hz,sum(items) FILTER (WHERE day=%(day)s)::bigint AS items,
@@ -332,13 +332,22 @@ async def conversations(
 # the same report formulas with contributions cut at the requested midnights.
 _EDGES = """(SELECT * FROM unnest(%(dates)s::date[], %(starts)s::timestamptz[],
     %(ends)s::timestamptz[]) d(day,lo,hi))"""
+_OVERLAP = "r.start<hi AND (r.start>=lo OR r.start+r.seconds*interval '1 second'>lo)"
 _LOCAL_SPAN = f"""SELECT r.uid AS recording,d.day,
     CASE WHEN r.rate>0 AND r.centre_hz IS NOT NULL THEN
         int8range(r.centre_hz-r.rate/2,r.centre_hz+(r.rate+1::bigint)/2) END AS band,
     CASE WHEN r.seconds>0 THEN tstzrange(greatest(lo,r.start),
         least(hi,r.start+r.seconds*interval '1 second')) END AS span
-    FROM {_EDGES} d JOIN recording r ON lo<hi AND r.start<hi
-        AND (r.start>=lo OR r.start+r.seconds*interval '1 second'>lo)"""
+    FROM {_EDGES} d JOIN recording r ON lo<hi AND {_OVERLAP}"""
+# An event can prove a recording contributed to this day, but cannot supply
+# its missing duration. Only today's totals need these unmeasured spans.
+_LOCAL_TOTAL_SPAN = f"""WITH captured AS MATERIALIZED (
+        SELECT * FROM ({_LOCAL_SPAN}) spans WHERE day=%(day)s)
+    SELECT * FROM captured
+    UNION ALL SELECT r.uid,%(day)s::date,NULL::int8range,NULL::tstzrange
+    FROM (SELECT DISTINCT recording_id FROM radio.event WHERE t>=%(start)s AND t<%(end)s) heard
+    JOIN radio.recording r ON r.id=heard.recording_id
+    WHERE NOT EXISTS (SELECT FROM captured WHERE recording=r.uid)"""
 _LOCAL_COUNT_COLUMNS = (
     "(recording,day,hz,protocol,first_t,last_t,calls,messages,signals,frames,positions)"
 )
@@ -358,9 +367,9 @@ async def calendar(conn: AsyncConnection, chosen: date, zone: ZoneInfo) -> list[
     after = (month + timedelta(days=32)).replace(day=1)
     found = await _rows(
         conn,
-        f"""SELECT day FROM {_EDGES} d WHERE lo<hi AND EXISTS (
-            SELECT FROM recording r WHERE r.start<hi AND
-                (r.start>=lo OR r.start+r.seconds*interval '1 second'>lo)) ORDER BY day""",
+        f"""SELECT day FROM {_EDGES} d WHERE lo<hi AND (
+            EXISTS (SELECT FROM recording r WHERE {_OVERLAP}) OR
+            EXISTS (SELECT FROM radio.event e WHERE e.t>=lo AND e.t<hi)) ORDER BY day""",
         _edges(month, after, zone),
     )
     return [row["day"].isoformat() for row in found]
@@ -380,14 +389,17 @@ async def _make(
             "last_day": end.astimezone(ZONE).date(),
         }
 
-    async def rows(sql: str, *, channel_history: bool = False) -> list[Row]:
+    async def rows(
+        sql: str, *, channel_history: bool = False, include_unmeasured: bool = False
+    ) -> list[Row]:
         params = args
         if local:
             count_scope = " AND e.kind IN ('call','message','signal')" if channel_history else ""
             item_counts = _LOCAL_COUNT + count_scope + _LOCAL_COUNT_GROUP
             params = args | {"count_start": bounds(since, zone)[0] if channel_history else start}
+            table_span = _LOCAL_TOTAL_SPAN if include_unmeasured else _LOCAL_SPAN
             tables = []
-            for name, source in (("day_span", _LOCAL_SPAN), ("day_count", item_counts)):
+            for name, source in (("day_span", table_span), ("day_count", item_counts)):
                 if f"viewer_derived.{name}" in sql:
                     sql = sql.replace(f"viewer_derived.{name}", name)
                     columns = _LOCAL_COUNT_COLUMNS if name == "day_count" else ""
@@ -398,7 +410,7 @@ async def _make(
                 )
         return await _rows(conn, sql, params)
 
-    [page] = await rows(_TOTAL)
+    [page] = await rows(_TOTAL, include_unmeasured=True)
     if not page["recordings"]:
         return None
     [page["counts"]] = await rows(
@@ -409,7 +421,9 @@ async def _make(
     )
     page["bands"] = await rows(_BANDS)
     page["absent"] = await rows(_ABSENT)
-    page["channels"] = await rows(_CHANNELS, channel_history=True)
+    page["channels"] = await rows(
+        _CHANNELS.format(span_join="LEFT JOIN" if local else "JOIN"), channel_history=True
+    )
     page["first"] = await _first(conn, args, local=local)
     page["conversations"], member_stamp = await conversations(conn, day, zone=zone)
     if words:
@@ -427,8 +441,10 @@ async def _make(
         WHERE role='device' AND hour>=%(start)s AND hour<%(end)s"""
     if local:
         # At a part-hour midnight even a single UTC aggregate can straddle the date.
+        # Match the public identity used by party_hour, not each network party.
         reports = """SELECT p.scheme,p.value,1 AS events FROM event e JOIN event_party a ON a.event_id=e.id
-            JOIN party p ON p.id=a.party_id WHERE a.role='device' AND e.t>=%(start)s AND e.t<%(end)s"""
+            JOIN party p ON p.id=a.party_id WHERE a.role='device' AND e.t>=%(start)s AND e.t<%(end)s
+            GROUP BY e.id,p.scheme,p.value"""
     page["devices"] = await _rows(
         conn,
         f"""WITH reports AS (

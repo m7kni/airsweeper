@@ -31,6 +31,17 @@ async def _local(
                 (zone.key,),
             )
         ).fetchall()
+        if latest is not None:
+            # Only events beyond the last recording date can move the latest
+            # page. Unknown duration must not hide these later receptions.
+            _, after = day.bounds(latest, zone)
+            [(event_date,)] = await (
+                await conn.execute(
+                    "SELECT (max(t) AT TIME ZONE %s)::date FROM radio.event WHERE t>=%s",
+                    (zone.key, after),
+                )
+            ).fetchall()
+            latest = event_date or latest
         chosen = latest or datetime.now(zone).date()
     start, end = day.bounds(chosen, zone)
     calendar = await day.calendar(conn, chosen, zone)
