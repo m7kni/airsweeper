@@ -1,11 +1,16 @@
 """Public LF/MF frames from invented IQ only, at the future listen/harvest reader boundary."""
 
+from datetime import datetime
 from importlib import import_module
 from importlib.util import find_spec
 
 import numpy as np
 import pytest
+from scipy.signal import resample_poly
 
+from airsweeper.listen.bank import channels
+from airsweeper.listen.recordings import Cut
+from airsweeper.synth.scene import write_scene
 from airsweeper.synth.timebeacons import clock_iq, dgps_bits, msk_iq
 
 _MINUTES = (73, 11, 30, 4, 23, 59), (73, 12, 1, 5, 0, 0)
@@ -135,3 +140,40 @@ def test_timebeacon_rejects_noise_and_unchecked_modulation(mode):
             iq = clock_iq(mode, rate, _MINUTES, flips=flips) * rng.uniform(0.8, 1.2, len(fields))
         assert not list(read(iq, rate, mode))
         assert not list(read(_noise(len(iq), seed), rate, mode))
+
+
+@pytest.mark.parametrize("mode", ["msf60", "dcf77", "dgps"])
+def test_invented_beacon_cut(tmp_path, mode):
+    # Exercise the existing file bank without registering the modes or opening a database.
+    if mode == "dgps":
+        rate, count = _BEACON_RATE, 3
+        base = msk_iq(dgps_bits(), rate, 100, offset_hz=1.7)
+    else:
+        rate, count = _CLOCK_RATE, 2
+        base = clock_iq(mode, rate, _MINUTES)
+    input_rate = 32000
+    centre, tune = 1_000_000, 1_001_000  # Invented RF; intentionally off a channel-bank bin.
+    wide = resample_poly(base, input_rate // rate, 1)
+    shift = 2j * np.pi * (tune - centre) * np.arange(len(wide)) / input_rate
+    wide *= (0.6 * np.exp(shift)).astype(np.complex64)
+    meta = write_scene(tmp_path, "invented", wide, centre, input_rate)
+    cut = Cut(
+        data=tmp_path / meta.file,
+        start=datetime.fromisoformat(meta.start),
+        rate=meta.rate_hz,
+        centre=centre,
+        width=meta.usable_hz,
+        datatype=meta.format,
+        scale=meta.full_scale,
+        first=0,
+        stop=meta.samples,
+        frames=(),
+        known_end=True,
+    )
+    iq = np.concatenate([chunk[0] for chunk in channels(cut, [tune], 1, rate)])
+    rows = list(_reader(mode)(iq, rate, mode))
+    assert [fields["type"] for _, _, fields in rows] == [mode] * count
+    if mode == "dgps":
+        assert [fields["sequence"] for _, _, fields in rows] == [7, 0, 1]
+    else:
+        assert [fields["minute"] for _, _, fields in rows] == [59, 0]
