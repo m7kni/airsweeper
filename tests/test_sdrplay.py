@@ -77,7 +77,7 @@ stream_args = { "remote:mtu" = 1400, "remote:window" = 65536 }
 
 
 @pytest.mark.usefixtures("play")
-@pytest.mark.parametrize("mode", ["pinned", "roving", "stream"])
+@pytest.mark.parametrize("mode", ["pinned", "roving", "stream", "powered"])
 def test_agent_reduction_metadata(
     mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -116,6 +116,11 @@ chunks = 2
             args += ["--pinned", "50000000", "50100000", "50050000", "--chunks", "2"]
             expected = {"rfgr": 0, "ifgr": 40}
         else:
+            if mode == "powered":
+                monkeypatch.setenv("TEST_POWER_LOG", str(tmp_path / "events"))
+                path.write_text(
+                    path.read_text() + 'serial="isolated"\nbias_t=true\nantenna="Tuner 2 50 ohm"\n'
+                )
             path.write_text(path.read_text() + "gains = { rfgr = 3, ifgr = 22 }\n")
             monkeypatch.setattr(
                 agent, "_commands", lambda continuous: iter(["record", "read 2", "stop", "quit"])
@@ -132,6 +137,10 @@ chunks = 2
     assert meta.gain is None, "recorded a placeholder combined gain"
     assert meta.rf_chain and meta.rf_chain["gains"] == expected
     assert meta.rf_chain["agc"] is (mode == "roving") and "gain" not in meta.rf_chain
+    if mode == "powered":
+        assert meta.rf_chain["bias_t_requested"] is meta.rf_chain["bias_t"] is True
+        assert "isolated" not in saved.read_text()
+        assert (tmp_path / "events").read_text().splitlines()[-2:] == ["true", "false"]
 
 
 @pytest.mark.usefixtures("play")
@@ -301,6 +310,64 @@ def test_refuse_unconfirmed_power_off(
         sources.describe(radio)
 
 
+@pytest.mark.parametrize(
+    "fault", ["", "swapped", "unverified", "unknown-model", "bias-ignored", "timeout", "wrong-port"]
+)
+def test_powered_duo(play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    radio, _ = play
+    antenna = "Tuner 1 50 ohm" if fault == "wrong-port" else "Tuner 2 50 ohm"
+    radio = replace(radio, serial="isolated", antenna=antenna, bias_t=True)
+    log = tmp_path / "events"
+    monkeypatch.setenv("TEST_POWER_LOG", str(log))
+    monkeypatch.setenv("TEST_SOAPY_FAULT", fault)
+
+    def record():
+        with closing(sources.open_source(radio)) as source:
+            return source.capture(TUNING.centre_hz, TUNING.rate_hz, 0.1, 0, tmp_path / "out")
+
+    if fault:
+        with pytest.raises(sources.SourceError, match="antenna power"):
+            record()
+    else:
+        capture = record()
+        assert capture.rf_chain and capture.rf_chain["bias_t"] is True
+        assert capture.rf_chain["bias_t_requested"] is True
+    if fault == "wrong-port":
+        assert not log.exists()
+        return
+    events = log.read_text().splitlines()
+    assert events[0] == "false"
+    if fault in {"", "bias-ignored", "timeout"}:
+        assert events[-2:] == ["true", "false"]
+    else:
+        assert "true" not in events
+
+
+@pytest.mark.parametrize("requested,reply", [(True, None), (True, "off"), (False, "on")])
+def test_stream_rejects_missing_or_conflicting_power_evidence(
+    play, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requested: bool, reply: str | None
+) -> None:
+    radio, _ = play
+    log = tmp_path / "events"
+    monkeypatch.setenv("TEST_POWER_LOG", str(log))
+    radio = replace(radio, serial="isolated", antenna="Tuner 2 50 ohm", bias_t=requested)
+    with closing(sdrplay.SDRplay(radio)) as source:
+        request = source.request
+
+        def altered(command, **fields):
+            header, data = request(command, **fields)
+            if command == "start":
+                header.pop("power", None)
+                if reply is not None:
+                    header["power"] = reply
+            return header, data
+
+        monkeypatch.setattr(source, "request", altered)
+        with pytest.raises(sources.SourceError, match="antenna power"):
+            source.start(TUNING)
+        assert log.read_text().splitlines()[-1] == "false"
+
+
 def test_discover_isolated_duo(play, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(airspy, "serials", list)
     monkeypatch.setattr(rtlsdr, "serials", list)
@@ -363,6 +430,24 @@ dab_notch = {str(ch == 0).lower()}
         )
     )
     return ["--data", str(tmp_path), "--config", str(cfg)]
+
+
+def test_power_only_on_second_tuner(
+    duo_args, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_POWER_LOG", str(tmp_path / "events"))
+    path = tmp_path / "radio.toml"
+    both = path.read_text().replace(
+        'driver = "sdrplay"\nsoapy_driver', 'driver = "sdrplay"\nserial = "isolated"\nsoapy_driver'
+    )
+    path.write_text(both + 'bias_t=true\nantenna="Tuner 2 50 ohm"\n')
+    out = tmp_path / "pair"
+    assert main(["record-duo", *duo_args, "--out", str(out), "--pass", "pair"]) == 0
+    saved = [read_meta(p) for p in out.rglob("*.sigmf-meta")]
+    assert {m.radio: m.rf_chain["bias_t"] for m in saved if m.rf_chain} == {
+        "tuner-0": False,
+        "tuner-1": True,
+    }
 
 
 @pytest.mark.parametrize("fault", ["startup-a", "startup-b"])

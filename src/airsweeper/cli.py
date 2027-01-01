@@ -485,6 +485,11 @@ class App:
 
         found = shared()
         configured = [radio for radio, _ in found] if found else radios(self.config)
+        # The environment shares capabilities, not permission to energise a socket.
+        if found and any(r.bias_t for r in (*configured, *self.config.radios)):
+            if tuple(configured) != self.config.radios:
+                raise ConfigError("antenna power requires matching local radio settings")
+            found = list(zip(self.config.radios, (info for _, info in found), strict=True))
         # Discovery and supervisor hand-offs can supply radios absent at config load.
         for radio in configured:
             check_sdrplay_plan(radio, self.config.passes)
@@ -1149,6 +1154,12 @@ class App:
                             says += ", tuners 1 and 2 (one at a time)"
             except SourceError as error:
                 says = f"problem: {error}"
+            if radio.bias_t:
+                says += ", antenna power requested, not confirmed (doctor never enables it)"
+                if radio.driver == "rtlsdr":
+                    says += "; RTL-SDR has no power readback"
+            else:
+                says += ", antenna power not requested, no power-on confirmation"
             print(f"radio {radio.label} ({radio.driver}): {says}")
         if not found:
             print("radios: none found")

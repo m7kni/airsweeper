@@ -22,7 +22,13 @@ from typing import BinaryIO
 
 import numpy as np
 
-from airsweeper.config import SDRPLAY_MAX_RATE_HZ, SDRPLAY_RATE_ERROR, Radio
+from airsweeper.config import (
+    SDRPLAY_MAX_RATE_HZ,
+    SDRPLAY_RATE_ERROR,
+    ConfigError,
+    Radio,
+    check_power,
+)
 from airsweeper.reductions import GAIN_ERROR, Reductions, configured, model_name, rf_steps
 from airsweeper.sources.base import SETTLE_S, Capture, Pace, RadioInfo, SourceError, Writer
 from airsweeper.sources.session import IQChunk, SessionConfig
@@ -274,8 +280,10 @@ class Soapy:
         settings: Radio | None = None,
     ) -> None:
         self._settings = settings or Radio("default", "soapy")
-        if self._settings.bias_t:
-            raise SourceError("antenna power must stay off")
+        if self._settings.bias_t and (
+            not self._isolated or soapy_driver != "sdrplay" or self._settings.serial != serial
+        ):
+            raise SourceError("antenna power requires a named local SDRplay")
         self._agc = self._settings.agc
         self._chain: dict[str, object] = {}
         legacy = soapy_driver is None
@@ -351,10 +359,33 @@ class Soapy:
             self._model = self._rsp_model() if self._play else ""
             if self._dual and self._model != "RSPduo":
                 raise SourceError("cannot verify RSPduo model")
+            self._check_power_input()
             self.full_scale = 1.0 if legacy else self._native_scale()
             self._format = "cf32_le" if legacy else "ci8" if self._hack else "ci16_le"
             self._dtype = np.dtype({"cf32_le": "f4", "ci8": "i1", "ci16_le": "i2"}[self._format])
             cleanup.pop_all()
+
+    def _check_power_input(self) -> None:
+        radio = self._settings
+        if not radio.bias_t:
+            return
+        try:
+            check_power(radio)
+        except ConfigError as error:
+            raise SourceError(str(error)) from None
+        inputs = {"RSPduo": "Tuner 2 50 ohm", "RSP1A": "RX", "RSP1B": "RX"}
+        if (
+            not self._isolated
+            or self._driver != "sdrplay"
+            or radio.driver != "sdrplay"
+            or self._model not in inputs
+            or radio.antenna != inputs[self._model]
+            or radio.channel != self._channel
+            or self._channel != int(self._dual)
+            or self._selected.get(b"serial") != radio.serial.encode()
+        ):
+            raise SourceError("unsupported SDRplay antenna power input")
+        self._verify_serial(radio.serial.encode(), required=True)
 
     def _power_off(self) -> None:
         if self._play:
@@ -389,7 +420,10 @@ class Soapy:
         hardware = lib.SoapySDRDevice_getHardwareInfo(self._device)
         try:
             _check(lib.SoapySDRDevice_lastStatus(), "verify the selected device")
-            serial = hardware.pairs().get(b"serial")
+            fields = hardware.pairs()
+            if self._settings.bias_t and fields.get(b"airsweeper_bias_checked") != b"true":
+                raise SourceError("SDRplay cannot confirm antenna power")
+            serial = fields.get(b"serial")
             if (required or serial) and serial != expected:
                 raise SourceError("SoapySDR could not verify the selected device")
         finally:
@@ -568,7 +602,26 @@ class Soapy:
         try:
             _check(lib.SoapySDRDevice_activateStream(device, stream, 0, 0, 0), "activate reception")
             try:
-                yield stream
+                if not self._settings.bias_t:
+                    yield stream
+                    return
+                self._check_power_input()
+                # Recheck the actual port after tuning and activation, including DT.
+                port = lib.SoapySDRDevice_getAntenna(device, RX, self._channel)
+                try:
+                    _check(lib.SoapySDRDevice_lastStatus(), "check antenna power input")
+                    if not port or c.string_at(port) != (self._settings.antenna or "").encode():
+                        raise SourceError("SDRplay antenna changed")
+                finally:
+                    if port:
+                        lib.SoapySDR_free(port)
+                channel = self._channel if self._dual else None
+                try:
+                    self._setting(b"biasT_ctrl", True, channel=channel)
+                    self._chain.update(bias_t_requested=True, bias_t=True)
+                    yield stream
+                finally:
+                    self._setting(b"biasT_ctrl", False, channel=channel)
             finally:
                 _check(lib.SoapySDRDevice_deactivateStream(device, stream, 0, 0), "stop reception")
         finally:
@@ -609,6 +662,13 @@ class Soapy:
             raise SourceError("need RSPduo channels 0 and 1 in mode DT")
         peer = copy(self)
         peer._settings, peer._channel, peer._agc = other, 1, other.agc
+        if other.bias_t and (
+            not self._settings.serial
+            or self._settings.serial != other.serial
+            or other.device_args != {"mode": "DT"}
+        ):
+            raise SourceError("antenna power requires matching RSPduo settings")
+        peer._check_power_input()
         if peer._native_scale() != self.full_scale:
             raise SourceError("RSPduo scales differ")
         with ExitStack() as stack:
@@ -789,7 +849,9 @@ class Soapy:
         _check(lib.SoapySDRDevice_setFrequency(*channel, centre_hz, None), "tune")
         if choice is not None:
             self._set_reductions(centre_hz, choice)
-            return replace(config, reductions=choice)
+            return replace(
+                config, reductions=choice, power="on" if self._settings.bias_t else "off"
+            )
         if self._driver == BLADE or lib.SoapySDRDevice_hasGainMode(*channel):
             _check(lib.SoapySDRDevice_setGainMode(*channel, bool(self._agc)), "select gain mode")
         elif self._agc is not None:

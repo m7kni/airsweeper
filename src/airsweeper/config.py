@@ -385,6 +385,18 @@ def _check(config: Config) -> None:
         check_sdrplay_plan(radio, config.passes)
         _check_gain(radio.gain, {"auto"})
         _check_front_end(radio)
+        if radio.bias_t:
+            same = [
+                r for r in config.radios if r.driver == radio.driver and r.serial == radio.serial
+            ]
+            pair = (
+                radio.driver == "sdrplay"
+                and len(same) == 2
+                and {r.channel for r in same} == {0, 1}
+                and all(r.device_args == {"mode": "DT"} for r in same)
+            )
+            if len(same) != 1 and not pair:
+                raise ConfigError("ambiguous serial for antenna power")
         _check_soapy(radio)
         check_ka9q(radio)
     for plan in config.passes:
@@ -443,6 +455,42 @@ def check_ka9q(radio: Radio) -> None:
         raise ConfigError("ka9q gain belongs to the sender")
 
 
+def check_power(radio: Radio) -> None:
+    """Only a local receiver's own exact selection can authorise aerial power."""
+    if radio.bias_t is None or radio.bias_t is False:
+        return
+    serial = radio.serial
+    if (
+        radio.bias_t is not True
+        or not serial
+        or serial.strip() != serial
+        or not serial.isprintable()
+        or radio.driver not in {"airspy", "rtlsdr", "sdrplay"}
+        or (
+            radio.driver == "airspy"
+            and (
+                len(serial) != 16
+                or not set(serial) <= set("0123456789abcdefABCDEF")
+                or not int(serial, 16)
+            )
+        )
+        or (radio.driver == "rtlsdr" and radio.direct_sampling)
+        or (
+            radio.driver == "sdrplay"
+            and (
+                radio.soapy_driver != "sdrplay"
+                or radio.device_args.keys() - {"mode"}
+                or radio.device_args.get("mode", "ST") not in {"ST", "DT"}
+                or radio.antenna not in {"RX", "Tuner 2 50 ohm"}
+                or radio.channel != int(radio.device_args.get("mode") == "DT")
+            )
+        )
+    ):
+        raise ConfigError(
+            "keep antenna power off unless a supported local radio has its full serial and a suitable input"
+        )
+
+
 def _check_front_end(radio: Radio) -> None:
     where = f"radio {radio.label}"
     if radio.antenna is not None and not _radio_text(radio.antenna):
@@ -459,8 +507,7 @@ def _check_front_end(radio: Radio) -> None:
         and (not float(radio.ppm).is_integer() or not -(2**31) <= radio.ppm < 2**31)
     ):
         raise ConfigError(f"{where}: rtl_sdr needs whole ppm in the signed integer range")
-    if radio.bias_t:
-        raise ConfigError(f"{where}: keep antenna power off (bias_t=false)")
+    check_power(radio)
     if radio.driver == "sdrplay":
         sdrplay_reductions(radio)
         if radio.device_args.get("mode") == "DT":

@@ -90,7 +90,7 @@ curl -O https://raw.githubusercontent.com/m7kni/airsweeper/main/compose.yml
 
 The Compose file gives the container a read-only system, a temporary folder at `/tmp` and a volume at `/data`. Keep settings and results under `/data` so they survive a restart. Commands in the same Compose project share the radio locks in `/data/locks`. If you also run [live radio](viewer/live.md), give both services the same lock folder.
 
-Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` from your settings or airsweeper will refuse to start. The image built from this checkout includes receive-only [HackRF support](radios.md#hackrf-and-sdrplay).
+Before connecting a shared aerial, check that no receiver supplies power to it. Remove `bias_t = true` before connecting it. Read the [aerial power warning](radios.md#aerial-power). The image built from this checkout includes receive-only [HackRF support](radios.md#hackrf-and-sdrplay).
 
 For SDRplay, follow the [offline kit setup](extra-decoders.md#add-the-sdrplay-api) before probing. If you keep a local Compose file, add the [private module mount](radios.md#hackrf-and-sdrplay). In Compose, add `./decoders:/decoders:ro` to the receiving service's `volumes` and keep the `/data` volume. Set `AIRSWEEPER_SDRPLAY_ACCEPT_LICENSE: "1"` in its `environment` only after accepting the licence. Keep the service offline by default: remove its `ports` section and set `network_mode: none`. The web page is not reachable through that container. If you are upgrading, [remove numeric SDRplay gain settings](configuration.md#upgrade-sdrplay-gain-settings) before starting a sweep.
 

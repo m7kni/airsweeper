@@ -165,6 +165,65 @@ class Library:
         return call
 
 
+class NamedLibrary(Library):
+    copies = 1
+    number = 0xAB
+
+    def airspy_list_devices(self, found: Any, count: int) -> int:
+        for i in range(self.copies):
+            found[i] = 0xAB
+        return self.copies
+
+    def airspy_open_sn(self, out: Any, number: Any) -> int:
+        assert number.value == 0xAB
+        return self.airspy_open(out)
+
+    def airspy_board_partid_serialno_read(self, device: Any, out: Any) -> int:
+        out._obj.serial_no[3] = self.number
+        return 0
+
+    @property
+    def power(self) -> list[int]:
+        return [value for key, value in self.calls if key == "airspy_set_rf_bias"]
+
+
+def test_named_aerial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import closing
+
+    from airsweeper import config, sources
+    from airsweeper.sources.session import SessionConfig
+
+    settings = tmp_path / "radio.toml"
+    settings.write_text(
+        '[[radio]]\nlabel="patch"\ndriver="airspy"\nserial="00000000000000ab"\nbias_t=true\n'
+    )
+    library = NamedLibrary()
+    monkeypatch.setattr(airspy, "_library", lambda: library)
+    monkeypatch.setenv(sources.lock.FOLDER, str(tmp_path / "locks"))
+    (radio,) = config.load(settings).radios
+    with closing(sources.open_source(radio)) as source:
+        source.describe()
+        assert library.power == [0]
+        got = source.capture(100_000_000, RATE, 0.01, 12, tmp_path / "iq")
+        assert library.power == [0, 1, 0]
+        assert got.rf_chain == {"bias_t_requested": True, "bias_t": True}
+        session = source.start(SessionConfig(100_000_000, 2_500_000, 10))
+        assert library.power[-1] == 1
+        session.stop()
+        assert library.power == [0, 1, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "field,value", [("copies", 0), ("copies", 2), ("number", 0), ("number", 5)]
+)
+def test_unverified_aerial(field: str, value: int) -> None:
+    library = NamedLibrary()
+    setattr(library, field, value)
+    with pytest.raises(SourceError, match="serial"):
+        Airspy("00000000000000ab", library=library, bias_t=True)
+    assert 1 not in library.power
+
+
 class MiniLibrary(Library):
     rates = (3_000_000, 6_000_000)
 
@@ -357,7 +416,7 @@ def test_capture_driver_airspy_clamps_gain(tmp_path: Path, gain: float, expected
 PROGRAM = """#!/usr/bin/env python3
 import sys, time
 arguments = sys.argv[1:]
-if "99" in arguments:
+if "--list" in arguments:
     sys.stderr.write("Found 2 device(s):\\n  0:  Realtek, RTL2838UHIDIR, SN: 00000001\\n")
     sys.stderr.write("  1:  Realtek, RTL2838UHIDIR, SN: made-up-2\\n\\nNo supported devices.\\n")
     sys.exit(1)
@@ -385,6 +444,8 @@ def _program(
 def _install_program(folder: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     path = folder / "rtl_sdr"
     path.write_text(text)
+    monkeypatch.setattr(rtlsdr, "PROGRAM", [str(path)])
+    monkeypatch.setattr(rtlsdr, "find_library", lambda _: "invented")
     path.chmod(0o755)
     monkeypatch.setenv("PATH", str(folder), prepend=":")
 
@@ -423,7 +484,7 @@ import sys
 if '-h' in sys.argv:
     print('{usage}',file=sys.stderr)
     sys.exit(1)
-if '99' in sys.argv:
+if '--list' in sys.argv:
     sys.exit(1)
 assert sys.argv[7:sys.argv.index('-n')] == {[*args, "-p", "-4"]!r}
 print('Enabled direct sampling mode, input {mode}/{"I" if mode == 1 else "Q"}.',file=sys.stderr)
@@ -467,7 +528,7 @@ def test_capture_driver_rtlsdr_keeps_complete_pairs_across_reads(
     child.stdout = OddChunks(bytes(range(21)))
     child.__enter__.return_value = child
     child.poll.return_value = child.wait.return_value = 0
-    monkeypatch.setattr(rtlsdr, "which", lambda _: "rtl_sdr")
+    monkeypatch.setattr(rtlsdr, "find_library", lambda _: "invented")
     monkeypatch.setattr(rtlsdr.subprocess, "Popen", lambda *args, **kwargs: child)
     monkeypatch.setattr(rtlsdr.select, "select", lambda *args: ([child.stdout], [], []))
 
@@ -612,10 +673,9 @@ def _radio(
     queue_s: float,
     pauses: list[tuple[float, float]],
 ) -> None:
-    path = folder / "rtl_sdr"
-    path.write_text(RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses)))
-    path.chmod(0o755)
-    monkeypatch.setenv("PATH", str(folder), prepend=":")
+    _install_program(
+        folder, monkeypatch, RADIO.replace("QUEUE_S", str(queue_s)).replace("PAUSES", str(pauses))
+    )
 
 
 def _jumps(data: bytes) -> list[tuple[int, int]]:

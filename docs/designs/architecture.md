@@ -661,7 +661,8 @@ and [Settings](../configuration.md). The following notes describe departures fro
     before returning. The RTP source only joins a configured multicast channel and never controls radiod.
     The planner treats the HF+ tuning gap and the fixed RTP centre as constraints.
 *   **Receiver safety.** Only receive streams are opened. Power on a shared aerial feed can damage another
-    receiver. Configuration rejects requests for power. Airspy switches it off on open. SDRplay and HackRF
+    receiver. Only [named local receivers](../radios.md#aerial-power) can opt in during reception.
+    Airspy and RTL-SDR request off on open. SDRplay and HackRF
     must accept an explicit off write and report off before use, including after reopening. HackRF also
     needs a positive acknowledgement from the module because the stock module can cache a failed write.
     Setting its receive gain by stage keeps the amplifier off. These checks are not a voltage measurement.
@@ -989,7 +990,7 @@ are these:
 ## Open Questions
 
 *   **Airspy drop counts.** The Mini reported no dropped samples. That does not test a real loss or prove recording on the R2.
-*   **RTL-SDR** passed the clock check on [two sticks](../radios.md). Short gaps can escape that check because `rtl_sdr` supplies no drop count.
+*   **RTL-SDR** passed the clock check on [two sticks](../radios.md). Short gaps can escape that check because the receiver supplies no drop count.
 *   **Thresholds** come from generated signals and one site. They need trying elsewhere, which users can do with the
     local benchmark profile.
 
@@ -1378,7 +1379,7 @@ It reports known gaps even when the loss is too small to cause a retry.
 | Source | How it reads the radio | Why | Recording evidence |
 | --- | --- | --- | --- |
 | Airspy R2/Mini | libairspy (BSD) through ctypes | `airspy_rx` exits 0 after a short write and never reports dropped samples | Mini and [R2](../radios.md#airspy-r2-recording-checks) on hardware |
-| RTL-SDR | `rtl_sdr` as a subprocess; it reports no drops, so only the clock tells | librtlsdr is GPL, so it stays outside our process | two sticks on hardware |
+| RTL-SDR | A receive subprocess owns one handle for serial checks, power and samples. Only the clock detects loss. | librtlsdr is GPL, so it stays outside the main process | new receiver tested with a stand-in only |
 | bladeRF | SoapySDR 0.8 C API through ctypes | receive only, with the Debian bladeRF module | generated IQ through a stand-in, untested on a real radio |
 | HF+ and HydraSDR | native libraries | separate receiver controls and tuning ranges | stand-ins only |
 | HackRF and SDRplay | SoapySDR modules | native integer samples and receiver-specific controls | [HackRF One and local RSPduo hardware checks](../radios.md#hackrf-one-and-rspduo-hardware-checks) |

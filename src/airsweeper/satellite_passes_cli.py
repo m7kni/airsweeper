@@ -253,7 +253,7 @@ def _capture(
             radio=radio.label,
             usable_hz=int(info.usable_hz(rate)),
             gain=got.gain if got.gain is not None else fallback,
-            rf_chain=got.rf_chain if isinstance(gain, Reductions) else None,
+            rf_chain=got.rf_chain,
             dropped=got.dropped,
             synthetic=simulate,
             driver="" if simulate else radio.driver,
@@ -320,11 +320,11 @@ def _record(args: argparse.Namespace, selected: list[tuple[int, Pass]]) -> int:
         )
     else:
         # Airspy honours the explicit off setting; HydraSDR switches RF bias off on open.
-        # Do not open a driver whose power-off behaviour is not established here.
         radios = tuple(
-            replace(radio, bias_t=False if radio.driver == "airspy" else None)
+            replace(radio, bias_t=bool(radio.bias_t)) if radio.driver == "airspy" else radio
             for radio in radios
-            if radio.driver == "hydrasdr" or (radio.driver == "airspy" and radio.serial)
+            if radio.driver == "hydrasdr"
+            or (radio.driver in {"airspy", "rtlsdr", "sdrplay"} and radio.serial)
         )
         if any(event.start > time.time() + DAY for _, event in selected):
             raise PassError("choose passes that start within the next 24 hours")
@@ -332,7 +332,7 @@ def _record(args: argparse.Namespace, selected: list[tuple[int, Pass]]) -> int:
         raise PassError(
             "no configured synthetic radio"
             if args.simulate
-            else "configure Airspy with a serial or HydraSDR for receive-only capture with antenna power off"
+            else "configure Airspy, RTL-SDR or SDRplay with a serial, or HydraSDR"
         )
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     previous_end = float("-inf")

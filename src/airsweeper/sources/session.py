@@ -28,6 +28,16 @@ class SessionConfig:
     reductions: Reductions | None = None
     # Callback queue policy, not part of the applied tuning.
     recording_buffer: bool = field(default=False, kw_only=True, compare=False)
+    # Driver evidence, never a control. RTL-SDR acknowledges a request without readback.
+    power: str = field(default="", kw_only=True, compare=False)
+
+    def power_facts(self) -> dict[str, object]:
+        """Return only what the driver established, without selection details."""
+        if self.power in {"requested", "reset"}:
+            return {"bias_t_requested": self.power == "requested", "bias_t_confirmed": False}
+        if self.power == "on":
+            return {"bias_t_requested": True, "bias_t": True}
+        return {"bias_t": False} if self.power == "off" else {}
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -59,7 +69,12 @@ def applied_config(stream: SourceSession, requested: SessionConfig) -> SessionCo
     config. Other sources apply gain exactly. Never waive centre or rate checks.
     """
     if isinstance(stream, _Readback):
-        return replace(requested, gain=stream.config.gain, reductions=stream.config.reductions)
+        return replace(
+            requested,
+            gain=stream.config.gain,
+            reductions=stream.config.reductions,
+            power=stream.config.power,
+        )
     return requested
 
 

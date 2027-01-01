@@ -786,8 +786,8 @@ Review the plan before running `record` with the chosen `--select` numbers
 and an explicit radio configuration file. Use `--simulate` with a
 `driver = "synthetic"` radio to check the path without waiting or touching
 hardware. Only use `--receive` when you have permission to make the recording.
-It uses configured Airspy receivers with explicit serials, or HydraSDR,
-with antenna power off. The runner tries other configured receivers if a
+It uses configured Airspy, RTL-SDR or SDRplay receivers with explicit serials, or HydraSDR.
+Check each receiver's [aerial power](radios.md#aerial-power) before starting. The runner tries other configured receivers if a
 radio is busy, reserved or unsuitable. It records one pass at a time, skips
 selected overlaps and reports incomplete selections with a non-zero exit.
 A planned recording announced later can still take precedence.

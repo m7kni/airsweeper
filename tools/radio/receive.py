@@ -74,17 +74,22 @@ patch(
     "491cac52480907d47a783c694bd54a75aa4ce7f97601c56cc8001a108b5b414a",
     {
         (90, 90): "    streamActive = false;",
+        (184, 184): """    hwArgs["serial"] = device.SerNo;
+    hwArgs["airsweeper_bias_checked"] = "true";""",
         (2376, 2376): off,
         **{(n, n): '       BiasTArg.value = "false";' for n in (1534, 1560, 1586, 1612, 1646)},
         (1791, 1793): """
-      if (value != "false") throw std::runtime_error("antenna power forbidden");
-      const unsigned char biasTen = 0;""",
+      if (value != "false" && (value != "true" || !streamActive ||
+          !(device.hwVer == SDRPLAY_RSP1A_ID || device.hwVer == SDRPLAY_RSP1B_ID ||
+            (device.hwVer == SDRPLAY_RSPduo_ID && tuner == sdrplay_api_Tuner_B))))
+          throw std::runtime_error("unsupported antenna power request");
+      const unsigned char biasTen = value == "true";""",
         **{
             (
                 n,
                 n,
             ): f"            if ({settings[n - 1].strip().removesuffix(';')} != sdrplay_api_Success)"
-            '\n                throw std::runtime_error("SDRplay antenna power not confirmed off");'
+            '\n                throw std::runtime_error("SDRplay antenna power not confirmed");'
             for n in (1799, 1807, 1815, 1823, 1831)
         },
         (2135, 2135): '        throw std::runtime_error("SDRplay tuner B restore failed");',

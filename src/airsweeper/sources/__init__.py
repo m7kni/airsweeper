@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from airsweeper.config import Config, Radio
+from airsweeper.config import Config, ConfigError, Radio, check_power
 from airsweeper.reductions import Reductions
 from airsweeper.sources import lock
 from airsweeper.sources.base import Capture, RadioInfo, Source, SourceError
@@ -139,8 +139,10 @@ def _driver(radio: Radio) -> Source:
         "time_source",
     }
     requested = {key for key in controls if getattr(radio, key) is not None}
-    if radio.bias_t:
-        raise SourceError("antenna power must stay off")
+    try:
+        check_power(radio)
+    except ConfigError as error:
+        raise SourceError(str(error)) from None
     if radio.driver == "sdrplay" or radio.soapy_driver == "hackrf":
         requested.discard("bias_t")
     if radio.gains:
@@ -148,7 +150,7 @@ def _driver(radio: Radio) -> Source:
     soapy_controls = (controls - {"direct_sampling", "bias_t"}) | {"gains"}
     supported = {
         "airspy": {"bias_t"},
-        "rtlsdr": {"direct_sampling", "ppm"},
+        "rtlsdr": {"direct_sampling", "ppm", "bias_t"},
         "soapy": soapy_controls,
         "sdrplay": soapy_controls,
     }
@@ -169,7 +171,9 @@ def _driver(radio: Radio) -> Source:
     if radio.driver == "rtlsdr":
         from airsweeper.sources.rtlsdr import RtlSdr
 
-        return RtlSdr(radio.serial, direct_sampling=radio.direct_sampling, ppm=radio.ppm)
+        return RtlSdr(
+            radio.serial, direct_sampling=radio.direct_sampling, ppm=radio.ppm, bias_t=radio.bias_t
+        )
     if radio.driver == "sdrplay":
         from airsweeper.sources.sdrplay import SDRplay
 

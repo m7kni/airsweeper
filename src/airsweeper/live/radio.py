@@ -160,6 +160,7 @@ class Session:
         held.publish(self.info)
         self.unit = BYTES[self.info.format]
         self.tuning: dict[str, Any] = {}
+        self._power: dict[str, object] = {}
         self.reductions: Reductions | None = None
         self.stream: Stream | Continuous | None = None
         self.files: Files | None = None
@@ -318,7 +319,7 @@ class Session:
             "second": self.second,
             "vfo": bool(self.bank),
         }
-        # Like a scheduled Airspy capture, report the explicit setting, not a readback.
+        facts.update(self._power)
         if self.radio.driver == "airspy" and self.radio.bias_t is False:
             facts["bias_t"] = False
         return facts
@@ -365,6 +366,7 @@ class Session:
     # samples
 
     def _applied(self, config: SessionConfig) -> None:
+        self._power = config.power_facts()
         if self.reductions is None:
             self.tuning["gain"] = config.gain
             return
