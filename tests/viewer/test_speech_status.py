@@ -12,6 +12,7 @@ from airsweeper import listen_conversations
 from airsweeper.listen import transcript_queue
 from airsweeper.viewer import create_app
 from tests.viewer import data
+from tests.viewer.contract import _exact
 from tests.viewer.data import calls
 from tests.viewer.test_app import settings
 from tests.viewer.test_edits import EVENT_READS, World, world
@@ -366,3 +367,78 @@ def test_speech_selector_http(tmp_path: Path) -> None:
                 path, params={"speech": json.dumps({"model": GENERAL})} | incompatible
             )
             assert (reply.status_code, reply.json()["error"]["code"]) == (400, "bad_filter")
+
+
+def test_speech_worklist_strict_schema(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path)), "http://localhost") as client:
+        document = client.get("/api/v1/openapi.json").json(object_hook=_exact)
+    path = "/api/v1/calls/conversations"
+    schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    check = Draft202012Validator(document).evolve(schema=schema)
+    at = "2025-01-01T12:00:00Z"
+    page = {
+        "loading": False,
+        "refreshed": at,
+        "after": None,
+        "marker": "invented",
+        "complete": True,
+        "searched_back_to": None,
+        "empty": None,
+        "captured": True,
+        "last_recorded": None,
+        "notes": [],
+        "indexing": False,
+        "read": [],
+        "filter": {},
+        "titles": {},
+        "sort": "newest",
+    }
+    place = {"key": "a" * 64, "recording": "b" * 32, "sound": True}
+    common = {
+        **place,
+        "seconds": 4,
+        "type": "dmr",
+        "title": "DMR",
+        "freq_hz": data.TRUNKED,
+        "encrypted": False,
+        "matched": [],
+        "tags": [],
+    }
+    reading = {"model": GENERAL, "state": "done", "version": "invented", "score": 0}
+    row = {
+        **common,
+        "t": at,
+        "kind": "call",
+        "snr_db": None,
+        "checked": "none",
+        "frame_type": None,
+        "receiver": None,
+        "text": None,
+        "identities": [],
+    }
+    card = {
+        **common,
+        "start": at,
+        "calls": 1,
+        "matching": 1,
+        "transcribed": 1,
+        "speakers": [],
+        "more_speakers": 0,
+        "to": None,
+        "some_encrypted": False,
+        "first_words": None,
+        "found": None,
+        "members": [place],
+    }
+    for view, item in (("rows", row), ("cards", card)):
+        work = page | {"view": view, "total": 1}
+        assert check.is_valid(work | {"items": [item | {"speech": reading}]}), (
+            f"strict Calls schema rejected typed speech {view}"
+        )
+        assert not check.is_valid(work | {"items": [item]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading, "extra": True}]})
+        assert not check.is_valid(work | {"items": [item | {"speech": reading | {"score": "0"}}]})
+    check.validate(page | {"items": [card]})  # ordinary card response is unchanged
+    assert not check.is_valid(page | {"items": [card | {"speech": reading}]})
