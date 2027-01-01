@@ -557,15 +557,18 @@ def _clear_frame_capture(mode):
     if mode == "nxdn-data":
         service = bytes.fromhex("19 000102 0380 04700b")  # outbound CAC service information
         clear_pkt = narrow_voice.packet(short=True)
-        enc_pkt = narrow_voice.packet(short=True, cipher=1)
+        scrambled_pkt = narrow_voice.packet(short=True, cipher=1)
+        encrypted_pkt = narrow_voice.packet(short=True, cipher=2)
         # FACCH wire layout includes the 12-bit block check and octet padding.
         header = bytes.fromhex("38 00 20 00 15 00 17 00 01 18 8e30")
+        scrambled_header = bytes.fromhex("38 00 20 00 15 00 17 40 01 18 04c0")
         blocks = bytes.fromhex("3911 3132333435363738 b1d0 3900 390376e6e7000000 1790")
         waves = [
             narrow_voice.cac([service], 2400, damage=False),
             narrow_voice.cac([service], 2400, damage=True),
             clear_pkt,
-            enc_pkt,
+            scrambled_pkt,
+            encrypted_pkt,
         ]
         return (
             48_000,
@@ -575,6 +578,8 @@ def _clear_frame_capture(mode):
                 b"\x07" + service.ljust(18, b"\0") + bytes.fromhex("04ffe0"),
                 header,
                 header + blocks,
+                scrambled_header,
+                scrambled_header + blocks,
                 None,
             ],
         )

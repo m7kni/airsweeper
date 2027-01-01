@@ -39,6 +39,15 @@ busy channel thread. It passes the same arguments and a private directory descri
 socket. Each forked child starts with clean decoder state. Both paths use the same output parser.
 A DMR decoder that times out gets one fresh attempt on either path, as described in
 [what listen saves](../listen.md#what-it-saves).
+Private `listen` and `harvest --retain` use the three-tier protection model. Clear traffic is kept
+in full. Obfuscation, weak voice scramblers, DMR RAS access marks and ciphers using published or
+factory-default keys carry `protection`, `key_source` or `access_restricted` fields and never
+`encrypted=True` once decoded; their readings, `frame_hex` and audio are retained. Only an unknown
+non-default secret key is `encrypted=True`, which withholds ciphertext and garbled audio while
+clear outer headers stay scoped by slot, frequency and a finite time. DMR RAS blocks with zero
+BPTC errors are unpacked without a non-default word, a keyring word keeps the received check bytes
+with the decoded frame, and `dsd-fme` receives `-F` when a non-default keyring is configured.
+Viewer content, device totals and telemetry replay keep decoded weak-protection rows visible.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono
