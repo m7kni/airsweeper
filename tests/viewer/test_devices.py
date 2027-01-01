@@ -10,10 +10,15 @@ from starlette.testclient import TestClient
 from airsweeper import listen_search
 from airsweeper.viewer import create_app
 from airsweeper.viewer.api.packets import _packet
+from airsweeper.viewer.refresh import devices as totals
 from airsweeper.viewer.settings import Settings
+from tests.viewer import data
 from tests.viewer.data import devices, servers
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import catch_up, load
 
 pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
 
 
 @pytest.fixture
@@ -222,3 +227,35 @@ def test_device_and_packet_report_states(browser: TestClient) -> None:
             "count": len(want),
             "complete": True,
         }
+
+
+def test_new_sensor_protocols_appear_in_devices(world: World) -> None:
+    rec = data.Recording("device-protocols", "EX-Radio", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard("ble-adv", 1, decoded={"pdu_type": "ADV_IND", "adva": "EX-BLE"},
+              parties=[{"scheme": "ble-addr", "value": "EX-BLE", "role": "sender"}])  # fmt: skip
+    rec.heard("meshcore", 2, decoded={"route_type": 1},
+              parties=[{"scheme": "meshcore", "value": "EX-MC", "role": "sender"}])  # fmt: skip
+    rec.heard("ieee802154", 3, decoded={"protocol": "zigbee"},
+              parties=[{"scheme": "eui64", "value": "EX-EUI", "role": "sender"}])  # fmt: skip
+    rec.heard("ieee802154", 4, decoded={"protocol": "zigbee"},
+              parties=[{"scheme": "802.15.4-short", "value": "EX-SHORT", "role": "sender"}])  # fmt: skip
+    rec.heard("dect", 5, decoded={"rfpi": "EX-RFPI"},
+              parties=[{"scheme": "dect-rfpi", "value": "EX-RFPI", "role": "sender"}])  # fmt: skip
+    load(world, rec)
+    catch_up(world)
+    client = world.browser()
+    assert totals.STEP == "devices-v4"
+
+    def ids() -> set[str]:
+        return {row["device"]["id"] for row in ask(client, "devices")["devices"]}
+
+    expected = {
+        "ble-addr::EX-BLE", "meshcore::EX-MC", "eui64::EX-EUI",
+        "802.15.4-short::EX-SHORT", "dect-rfpi::EX-RFPI",
+    }  # fmt: skip
+    assert expected <= ids()
+    # The step bump backfills old device totals without losing these devices.
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step=%s", (totals.STEP,))
+    world.pg.execute("DELETE FROM viewer_derived.device_total")
+    catch_up(world)
+    assert expected <= ids()

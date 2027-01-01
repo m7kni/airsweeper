@@ -299,3 +299,33 @@ def test_search_v2_http_saves_search_and_alert_but_not_vetoing_rule(language_wor
             400,
         )
         assert invalid["error"]["code"] == "bad_filter"
+
+
+def test_reading_has_and_packet_filters_over_http(language_world: World) -> None:
+    rec = Recording("reading-http", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rec.heard("ramses2", 1, decoded={"opcode": "02", "frame_hex": "aabb"}, measurements=[
+        {"name": "temperature_C", "unit": "°C", "value": 21.5},
+    ])  # fmt: skip
+    rec.heard("ramses2", 2, decoded={"opcode": "03"}, measurements=[
+        {"name": "temperature_C", "unit": "°C", "value": 15},
+    ])  # fmt: skip
+    rec.heard("ramses2", 3, decoded={"opcode": "04"}, encrypted=True)
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+    fields = get(client, "search/fields")
+    assert {"raw", "readings"} <= set(fields["enums"]["has"])
+
+    def keys(query: str) -> set[str]:
+        return {row["key"] for row in get(client, "search", q=query)["items"]}
+
+    hot = keys("kind:frame reading.temperature_C>=20")
+    assert len(hot) == 1
+    assert len(keys("kind:frame has:readings")) == 2
+    assert len(keys("kind:frame has:raw")) == 1
+    assert keys("kind:frame has:raw") <= hot
+    assert (
+        keys("kind:frame has:readings -reading.temperature_C>=20")
+        == keys("kind:frame has:readings") - hot
+    )
+    assert keys("kind:frame reading.temperature_C:21.5") == hot

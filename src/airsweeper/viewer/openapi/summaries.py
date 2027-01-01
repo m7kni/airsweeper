@@ -395,6 +395,9 @@ _PACKETS = {
         "description": "LoRa CRC: passed, present but not verified, not present, or presence not known. Not the reception check."
     },
     "tag": _TEXT | {"description": "Exact viewer tag name, ignoring case."},
+    "q": _TEXT | {"description": "Words to find in clear decoded fields, text or protocol."},
+    "id": _TEXT | {"description": "A whole identity or its value."},
+    "snr_min": N | {"description": "Minimum signal-to-noise ratio in dB."},
     "sort": enum("newest", "oldest", "frequency", "strongest")
     | {
         "default": "newest",
@@ -420,6 +423,8 @@ _PACKET = obj(
         "additionalProperties": either(S, N),
         "description": "Selected decoded fields only. Empty for protected and partial items. No payload bytes or text.",
     },
+    summary=arr(obj(name=S, label=S, value=S))
+    | {"description": "Protocol-aware summary pills for clear, verified rows."},
 )
 
 SCHEMAS = {

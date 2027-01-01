@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from urllib.error import HTTPError
@@ -16,7 +17,13 @@ from psycopg.types.json import Jsonb
 from airsweeper import listen_search
 from airsweeper.viewer import migrate
 from airsweeper.viewer.api import messages as api
+from tests.viewer import data
 from tests.viewer.data import messages, servers
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import catch_up, load
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
 
 
 def test_message_preview_uses_item_policy() -> None:
@@ -164,3 +171,45 @@ def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) 
                 assert row["text"] is None and row["text_state"] == "hidden" and not detail["texts"]
                 assert (row["key"], row["recording"]) == (keys[9], recording)
                 assert row["identities"] == complete["identities"]
+
+
+def test_protocol_lists_include_new_families(world: World) -> None:
+    rec = data.Recording(
+        "message-families", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), data.SENSOR
+    )
+    rec.heard("ermes", 1, decoded={
+        "country_code": 99, "operator_code": 3, "paging_area": 7, "zone": 2,
+        "messages": [{"local_address": 1234, "initial_address": 77, "batch": 2}],
+    })  # fmt: skip
+    reports = (
+        ("inmarsat-c", {"satellite": 0, "station": 5, "variant": "bulletin", "network_version": 1}),
+        ("inmarsat-aero-1200", {"signal_units": 4, "variant": "aero"}),
+        ("dab", {"eid": 1, "ensemble_label": "EX Ensemble", "service_labels": ["EX One"]}),
+        ("rds", {"pi": "EX01", "ps": "EX Service", "pty": 1, "station": "EX Station"}),
+        ("gsm", {"mcc": "001", "mnc": "01", "lac": 1, "cell_id": 2}),
+        ("ble-adv", {"pdu_type": "ADV_IND", "adva": "EX:01"}),
+        ("ramses2", {"opcode": "02", "addresses": ["EX-A"]}),
+        ("e9ca", {"subtype": "sensor_data", "counter": 3, "key_source": "default"}),
+        ("mains-energy", {"device_type": 1, "voltage_v": 230, "frequency_hz": 50}),
+    )
+    for second, (mode, fields) in enumerate(reports, start=2):
+        rec.heard(mode, second, decoded=fields)
+    load(world, rec)
+    catch_up(world)
+    client = world.browser()
+
+    pages = client.get(
+        "/api/v1/messages", params={"filter": json.dumps({"message_group": "pages"})}
+    ).json()
+    assert [row["type"] for row in pages["items"]] == ["ermes"]
+    found = client.get(
+        "/api/v1/messages", params={"filter": json.dumps({"message_group": "reports"})}
+    ).json()
+    by_type = {row["type"]: row for row in found["items"]}
+    assert {mode for mode, _ in reports} <= by_type.keys()
+    assert by_type["inmarsat-c"]["report"] == "Network version: 1"
+    assert {part["label"] for part in by_type["inmarsat-c"]["summary"]} >= {
+        "Satellite",
+        "Station",
+    }
+    assert {part["label"] for part in by_type["dab"]["summary"]} >= {"Ensemble", "Name"}

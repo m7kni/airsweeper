@@ -87,11 +87,17 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     ),
     "beacon-406-sgb": _names("beacon_id serial country_code variant self_test"),
     "beacon-homing": _names("facts.modulation facts.symbol_rate"),
-    "orbcomm": _names("variant list_index channel_hz"),
-    "inmarsat-c": _names("satellite station variant network_version"),
+    "orbcomm": _names("variant list_index channel_hz channels frame"),
+    "inmarsat-c": _names(
+        "satellite station variant network_version safetynet services signalling_channels frame "
+        "priority service bulletin"
+    ),
     "inmarsat-aero-1200": _names("signal_units"),
-    "iridium": _names("variant sv_id beam_id slot"),
-    "sat-telemetry": _names("norad satellite predicted_norad framing source destination"),
+    "iridium": _names(
+        "variant sv_id beam_id slot sv_blocking acqu_subband acqu_channels ra_int ra_ts "
+        "ra_bc_sb ra_pos_x ra_pos_y ra_pos_z burst_frequency_hz iri_time"
+    ),
+    "sat-telemetry": _names("norad satellite predicted_norad framing source destination octets"),
     # Trunked and digital voice headers.
     **dict.fromkeys(("p25", "p25-data", "p25-1", "p25-2", "p25-control"), _P25),
     "dstar": _names("source destination repeater repeater_control data"),
@@ -113,12 +119,62 @@ _EXTRA: dict[str, tuple[str, ...]] = {
     "ffsk-3b28": _names("symbol_rate sync_words facts.sync_words facts.complete"),
     "qam-10000": _names("symbol_rate length crc_ok facts.length facts.crc_ok"),
     "eurochron": _names("facts.model facts.id facts.battery_ok"),
-    "wmbus": _names("address manufacturer version medium ci control device device_manufacturer"),
-    "wize-ld1200": _names("length"),
-    "knx-rf": _names("serial_or_domain source destination group tpci apci"),
-    "enocean": _names("rorg sender status repeater_count"),
-    "zwave": _names("home source destination command_class command"),
-    "sigfox": _names("device sequence direction variant"),
+    "ramses2": _names("opcode addresses parameters body_length symbol_rate variant"),
+    "wmbus": _names(
+        "address manufacturer version medium ci control device device_manufacturer "
+        "medium_name function data_crc complete records access concentrator_id timestamp vif "
+        "dif l6_app"
+    ),
+    "wize-ld1200": _names("length wize_version"),
+    "knx-rf": _names(
+        "serial_or_domain source destination group tpci apci apci_name l_npci link_control "
+        "control complete length security_control sequence_number service"
+    ),
+    "enocean": _names(
+        "rorg sender status repeater_count eep eep_type eep_func eep_func_type "
+        "rorg_manufacturer manufacturer_id command channel output_pct contact state closed "
+        "open pressed button rocker1 rocker2 eb sa r1 r2 energy_bow second_action learn "
+        "learn_mode contact_closed contact_open"
+    ),
+    "e9ca": _names(
+        "subtype counter key_source key_number aes_verified aes_signature message_name contact "
+        "window_open setpoint valve_pct level_pct temperature_C humidity_pct illumination_lx "
+        "battery_pct raw_value"
+    ),
+    "zwave": _names(
+        "home source destination command_class command direction hop repeaters routed_ack "
+        "routed_error notification_type notification_event message_name key_source key_number "
+        "header_only"
+    ),
+    "x3d": _names("action id model network subtype rorg command_class command"),
+    "sigfox": _names(
+        "device sequence direction variant frame_class mac_checked copy carrier_offset flags"
+    ),
+    "mains-energy": _names(
+        "device_type frame_type frame_length voltage_v voltage_1_v voltage_2_v voltage_3_v "
+        "frequency_hz current_a power_w power_va power_var power_factor energy_wh"
+    ),
+    "ble-adv": _names(
+        "channel pdu_type adva tx_address_type manufacturer_id local_name tx_power_dbm flags "
+        "service_uuids service_data manufacturer_data connectable scannable address address_type"
+    ),
+    "ieee802154": _names(
+        "mac.frame_type mac.version mac.sequence mac.source_pan mac.destination_pan mac.source "
+        "mac.destination mac.security_level protocol network_name epid pan_id update_id "
+        "aps_command aps_command_id aps_frame_type ack_requested frame_pending frame_control "
+        "security key_type key_type_name extended_source extended_destination source_route "
+        "multicast discovery routing_method routing_method_name routing_cost ufsi "
+        "lfn_window_style use_parent_bsie"
+    ),
+    "dect": _names(
+        "ari_class rfpi pari emc eic poc fpn fps rpn physical_mac_capabilities "
+        "higher_layer_capabilities multiframe_number arc qt_type sari_available"
+    ),
+    "ermes": _names(
+        "country_code operator_code paging_area zone batch cycle subsequence border_area "
+        "codewords data_bits external external_traffic frequency_subset initial_address "
+        "local_address message_number additional_info corrected_bits messages"
+    ),
     "zigbee-subghz": _names("mac.source mac.destination pan_id"),
     "lorawan": (
         *_LORA_PHY,
@@ -140,11 +196,14 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         ),
     ),
     # Public broadcast system metadata.
-    "lte": _names("pci plmn plmns tac cell_id band"),
+    "lte": _names("pci plmn plmns tac cell_id band bandwidth_hz"),
     "nr": _names("pci plmn plmns tac cell_id band"),
-    "gsm": _names("bsic mcc mnc lac cell_id"),
+    "gsm": _names("bsic mcc mnc lac cell_id arfcn frame_number"),
     "umts": _names("psc"),
-    "dab": _names("eid ensemble_label"),
+    "dab": _names(
+        "eid ensemble_label service_labels services subchannels programme_types transmitters "
+        "fic_blocks ct_utc"
+    ),
     **dict.fromkeys(("dvb-t", "dvbt-tps"), _DVBT),
     **dict.fromkeys(
         ("dvb-t2", "dvbt2-l1"),
@@ -152,7 +211,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
             "facts.cell_id facts.network_id facts.t2_system_id facts.fft facts.guard facts.bandwidth_mhz facts.extended_carriers"
         ),
     ),
-    "rds": _names("pi ps pty station af_khz"),
+    "rds": _names("pi ps pty station af_khz stream"),
     # Some harvest readers put their observations under a scan type, not their listen mode.
     "gen2": _names("facts.queries"),
     # A signal that nothing reads. These are measurements, in columns of their own.

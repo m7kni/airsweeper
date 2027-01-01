@@ -8,7 +8,7 @@ const MOST = 30;
 // Older viewers publish the filter names and fields but not the enum values.
 const ENUMS = {
   kind: ["call", "message", "frame", "signal"], check: ["passed", "failed", "none"],
-  has: ["audio", "note", "tag", "favourite", "correction", "position", "transcript"],
+  has: ["audio", "note", "tag", "favourite", "correction", "position", "transcript", "clip", "name", "raw", "readings"],
   encrypted: ["yes", "no"], routine: ["yes", "no"],
 };
 const NAMED = /^([a-z][\w.-]*)(:|>=|<=|=|>|<)/i;
@@ -67,10 +67,11 @@ function keys(prefix, using, { names, types = {}, exact }) {
   }
   const builtIn = qualified ? [] : names.flatMap((name) =>
     (NUMBERS.has(name) ? SIGNS : [":"]).map((sign) => ({ value: name + sign })));
-  const fields = [...new Set([...preferred.keys(), ...exact])].map((name) => ({
-    value: `${qualified || names.includes(name) ? "field." : ""}${name}=`,
-    detail: preferred.get(name)?.join(", "),
-  }));
+  const fields = [...new Set([...preferred.keys(), ...exact])].flatMap((name) => {
+    const head = `${qualified || names.includes(name) ? "field." : ""}${name}`;
+    const detail = preferred.get(name)?.join(", ");
+    return ["=", ">=", "<=", ">", "<"].map((sign) => ({ value: head + sign, detail }));
+  });
   return [...builtIn, ...fields].filter(({ value }) => value.startsWith(prefix));
 }
 
@@ -87,7 +88,7 @@ async function choices(text, token) {
   const [, rawName, sign] = named;
   const name = rawName.toLowerCase();
   const rest = prefix.slice(named[0].length);
-  if ((sign === ">" || sign === "<") && !rest && NUMBERS.has(name)) {
+  if ((sign === ">" || sign === "<") && !rest && (NUMBERS.has(name) || name.startsWith("field."))) {
     return [{ value: `${minus}${named[0]}=`, key: true }];
   }
   if (sign !== ":" && sign !== "=") return [];

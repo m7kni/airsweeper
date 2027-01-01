@@ -145,6 +145,7 @@ SCHEMAS = {
         optional={
             "unconfirmed": B,
             "report": S,
+            "summary": arr(obj(name=S, label=S, value=S)),
             "text_state": enum("available", "hidden", "absent"),
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
