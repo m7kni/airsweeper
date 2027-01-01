@@ -27,8 +27,19 @@ def test_observations(bits):
     rows = list(listen_pulses.read(x + noise, rate, mode))
     assert rows
     for t, check, row in rows:
-        assert t >= 0 and check is None and row["certainty"] == "measured"
-        assert row.get("row_bits", row.get("frame_bits", row.get("length"))) == (bits or 25)
+        assert t >= 0
+        if mode == "fsk-30000":
+            assert check == "CRC-8/MAXIM-DOW"
+            assert row["length"] == 25 and len(bytes.fromhex(row["frame_hex"])) == 26
+            assert len(bytes.fromhex(row["payload_hex"])) == 23
+            assert row["frame_hex"][4:-2] == row["payload_hex"]
+            continue
+        assert check is None and row["certainty"] == "measured"
+        assert row["partial_decode"]["reason"] in {"no_check", "repeat_only"}
+        assert "frame_hex" in row["decoded"]
+        assert row["decoded"]["frame_bits"] == (bits or 25)
+        if mode == "repeated-ppm":
+            assert row["decoded"]["row_bits"] == bits
     assert not list(listen_pulses.read(noise, rate, mode))
     assert not list(
         listen_pulses.read(x * np.exp(2j * np.pi * 0.455 * np.arange(len(x))) + noise, rate, mode)
@@ -46,10 +57,25 @@ def test_polled_calls_across_reader_windows():
     assert [r[0] - c[0] for r, c in zip(rows, calls, strict=True)] == pytest.approx(
         [shift / polled_fsk.RATE] * len(rows), abs=0.0005
     )
-    assert all(r[1] is None and r[2]["frame_bits"] == 114 for r in rows)
+    assert all(r[1] is None for r in rows)
+    partial = [r[2] for r in rows if "partial_decode" in r[2]]
+    assert partial and all(
+        row["decoded"]["frame_bits"] == 114
+        and len(bytes.fromhex(row["decoded"]["frame_hex"])) == 15
+        and row["partial_decode"]["reason"] == "repeat_only"
+        for row in partial
+    )
+    assert all(
+        (row["decoded"]["frame_bits"] if "partial_decode" in row else row["frame_bits"]) == 114
+        for row in (r[2] for r in rows)
+    )
     # Without a length of its own, the harvest would take a call to last until the end of its cut.
     assert [r[2].get("duration_s") for r in rows] == pytest.approx([0.013] * len(rows))
-    assert [r[2]["blank"] for r in rows][:4] == [True, True, True, False]
+    blanks = [
+        row["decoded"]["blank"] if "partial_decode" in row else row["blank"]
+        for row in (r[2] for r in rows)
+    ]
+    assert blanks[:4] == [True, True, True, False]
 
 
 def test_pattern_below_another_burst():
@@ -69,7 +95,9 @@ def test_ppm_train_crossing_a_second_is_counted_once():
     iq = np.pad(train, (start, rate))
     [(delay, check, row)] = listen_pulses.read(iq, rate, "repeated-ppm")
     assert delay == pytest.approx(0.67, abs=0.001)
-    assert check is None and row["row_bits"] == 36
+    assert check is None and row["decoded"]["row_bits"] == 36
+    assert row["partial_decode"]["reason"] == "repeat_only"
+    assert len(bytes.fromhex(row["decoded"]["frame_hex"])) == 5
 
 
 @pytest.mark.parametrize("carrier", [0.0, 0.5])

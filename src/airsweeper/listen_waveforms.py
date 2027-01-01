@@ -19,7 +19,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "listen_waveforms"
-VERSION = 6
+VERSION = 7
 MODES = (
     "slotted-fsk",
     "countdown-fsk",
@@ -38,6 +38,7 @@ _SLOTS = {
     (339, 441): (1220, 3),
 }
 _STATE = [34, 38, 39, 52, 56, 68, 72, 92, 110]
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def _partial(start, wave, bits, name, confidence, **fields):
@@ -150,7 +151,7 @@ def _slotted(x):
         yield _partial(
             start / 50000,
             x[start : start + 1400],
-            None,  # Even sign decisions can reveal a unit number.
+            bits,
             "Slotted FSK",
             1 - errors / 156,
             schedule_ms=label[0],
@@ -213,15 +214,33 @@ _WEEKDAY = [63, 83, 120, 120, 163, 223]
 _FACTORY = np.unpackbits(np.array(_WEEKEND + _WEEKDAY * 5 + _WEEKEND, dtype="u1"))
 
 
-def _weekly_programme(bits):
+def _programme(bits):
     # After training, sync and 14 header octets come seven days of three
     # on/off pairs. The tens give the hour, the units count ten-minute steps.
     days = np.packbits(bits[192:]).reshape(7, 6)
+    if not (np.all(days <= 235) and np.all(days % 10 <= 5) and np.all(days[:, 1:] >= days[:, :-1])):
+        return None
+
+    def clock(value):
+        return f"{int(value) // 10:02d}:{int(value) % 10 * 10:02d}"
+
+    return [
+        {
+            "day": day,
+            "periods": [
+                {"on": clock(row[2 * pair]), "off": clock(row[2 * pair + 1])} for pair in range(3)
+            ],
+        }
+        for day, row in zip(_DAYS, days, strict=True)
+    ]
+
+
+def _weekly_programme(bits):
     # Under one in 10,000 random repeated patterns matched this closely
     # in simulation, even with the same six bytes on all seven days.
     if np.count_nonzero(bits[192:] != _FACTORY) <= 92:
         return True
-    return np.all(days <= 235) and np.all(days % 10 <= 5) and np.all(days[:, 1:] >= days[:, :-1])
+    return _programme(bits) is not None
 
 
 def _blocks(x):
@@ -448,6 +467,15 @@ def read(iq, rate, mode, *, owned=None):
                 tail_bits="".join(map(str, bits[86:].astype(int))),
             )
         else:
+            programme = _programme(bits)
+            header = {
+                "sync": np.packbits(bits[64:80]).tobytes().hex().upper(),
+                "length": int(np.packbits(bits[80:88])[0]),
+                "header": np.packbits(bits[80:192]).tolist(),
+                "preamble_errors": int(np.count_nonzero(bits[:64] != np.tile([1, 0], 32))),
+            }
+            if programme is not None:
+                header["schedule"] = programme
             yield _partial(
                 at / rate,
                 iq[at : at + round(0.0528 * rate)],
@@ -457,4 +485,5 @@ def read(iq, rate, mode, *, owned=None):
                 candidate_length=55,
                 repeat_agreement=value / 240,
                 period_s=gap,
+                **header,
             )

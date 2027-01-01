@@ -89,7 +89,10 @@ def test_pulse_repeats(run):
     [hit] = sweep(BurstFormats(), iq, 100000, 10000)
     [(_, check, facts)] = listen_pulses.read(iq, 100000, "repeated-ppm")
     assert hit.type == "ppm-24" and hit.certainty == Certainty.MEASURED
-    assert check is None and (facts["row_bits"], facts["minimum_copies"]) == (24, 3)
+    assert check is None and facts["partial_decode"]["reason"] == "repeat_only"
+    decoded = facts["decoded"]
+    assert (decoded["row_bits"], decoded["minimum_copies"]) == (24, 3)
+    assert len(bytes.fromhex(decoded["frame_hex"])) == 3
 
 
 @pytest.mark.parametrize(

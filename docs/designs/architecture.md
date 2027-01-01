@@ -808,7 +808,7 @@ length rule only.
     tone spacing and centre to reject shifted copies that wrap around the sampling band.
 *   The 7812.5 bit/s Manchester reader needs an alternating lead, a mark that breaks the pair rule and
     thirteen fixed bits. The end of the pairs gives the length, so the CRC-8 gets one trial. The
-    octets look like the changing code of a key: the private reader keeps their number only.
+    private reader keeps the checked frame and payload bytes; the sweep keeps their number only.
 *   The 19,200 baud paired-tone reader measures background power so a nearby short burst does not
     hide the packet. It compares energy at the two tones, checks an alternating lead and fixed size,
     then verifies CRC-16/IBM-3740. It discards the prefix and body.
@@ -886,9 +886,9 @@ The QAM packet reader finds a burst by the changes between its known training sy
 error does not hide it. It then fits the carrier and requires the sync word on its own, because most
 of the training is a steady carrier that other keyed signals share. A QPSK frame counts as decoded
 only if every codeword passes its BCH(127,71) check with at most four repairs, fewer than the nine
-that the code allows. 16QAM and 64QAM frames have no known check. At least three bursts without a
-passing frame give a measurement. The sweep drops frame bytes by default; the private reader keeps
-BCH-verified QPSK bytes in `frame_hex` without assigning them a meaning.
+that the code allows. Uncoded 16QAM and 64QAM frames count as decoded when CRC-16/X-25 passes. At
+least three bursts without a passing frame give a measurement. The sweep drops frame bytes by
+default; the private reader keeps verified bytes in `frame_hex` without assigning them a meaning.
 
 A narrow sensor can appear twice in the search, once as a carrier and once as a burst. A checked
 packet can account for both. The analyser keeps findings on its component tones but drops general

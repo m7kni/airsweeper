@@ -34,6 +34,6 @@ waveform = ["constant_envelope"]
 label = "Repeated twelve-cell signalling"
 kind = "signal"
 told_by = "marker"
-description = "A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum."
+description = "A short pulse and twelve pulse widths repeat on a fixed grid at least four times. There is no checksum. The private reader keeps corroborated words in partial_decode with frame_hex."
 widths_hz = [2000, 18000]
 waveform = ["constant_envelope"]

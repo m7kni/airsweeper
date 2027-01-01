@@ -42,7 +42,7 @@ def _rows(folder: Path, placements, *, width=11_000, tune=HZ, seconds=10.0):
         item
         for _, row in sorted(rows.items(), key=lambda entry: entry[0][1])
         for kind, item in row.output
-        if kind == "observations" and item["mode"] == "pulse-12"
+        if kind == "messages" and item["mode"] == "pulse-12"
     ]
 
 
@@ -59,9 +59,13 @@ def test_one_row_for_each_time_on_the_air(tmp_path, width):
         assert row["frequency_hz"] == HZ
         assert row["timing"] == "measurement" and "time_basis" not in row
         assert row["length_samples"] == round(row["duration_s"] * RATE)
-        assert abs(row["facts"]["offset_hz"]) < 100
-        assert row["facts"]["repeats"] >= 4 and row["facts"]["complete"]
-        assert row["facts"]["symbol_rate"] == pytest.approx(472.2, rel=0.005)
+        assert row["passed"] is None and row.get("check") is None
+        assert row["partial_decode"]["reason"] == "repeat_only"
+        fields = row["decoded"]
+        assert fields["frame_bits"] == 12 and len(bytes.fromhex(fields["frame_hex"])) == 2
+        assert abs(fields["offset_hz"]) < 100
+        assert fields["repeats"] >= 4 and fields["complete"]
+        assert fields["symbol_rate"] == pytest.approx(472.2, rel=0.005)
 
 
 def test_train_cut_by_the_recording(tmp_path):
@@ -69,14 +73,18 @@ def test_train_cut_by_the_recording(tmp_path):
     rows = _rows(tmp_path, [(0, wave[RATE:]), (7.5, wave)])
     assert [r["sample_offset"] / RATE for r in rows] == pytest.approx([0, 7.5], abs=0.004)
     assert [r["duration_s"] for r in rows] == pytest.approx([wave.size / RATE - 1, 2.5], abs=0.006)
-    assert not any(r["facts"]["complete"] for r in rows)
+    assert not any(r["decoded"]["complete"] for r in rows)
 
 
-def test_two_codes_in_one_transmission_are_one_row(tmp_path):
+def test_two_codes_in_one_transmission_are_separate_rows(tmp_path):
     first, second = _transmission(3, 0.5, 0), _transmission(4, 0, 0.5)
-    [row] = _rows(tmp_path, [(2, np.r_[first, second])])
-    assert row["duration_s"] == pytest.approx((first.size + second.size) / RATE, abs=0.006)
-    assert row["facts"]["repeats"] >= 10
+    rows = _rows(tmp_path, [(2, np.r_[first, second])])
+    assert len(rows) == 2
+    assert len({row["decoded"]["frame_hex"] for row in rows}) == 2
+    for row in rows:
+        assert row["duration_s"] == pytest.approx((first.size + second.size) / RATE, abs=0.006)
+        assert row["decoded"]["repeats"] >= 4
+    assert sum(row["decoded"]["repeats"] for row in rows) >= 10
 
 
 def test_train_with_short_fades_is_one_row(tmp_path):

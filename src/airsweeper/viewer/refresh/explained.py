@@ -94,7 +94,8 @@ _MEASURED = f"""SELECT {ONSET},e.freq_hz,e.bandwidth_hz,e.event_key,p.name,e.sec
 FROM radio.recording r JOIN radio.event e ON e.recording_id=r.id
 JOIN radio.protocol p ON p.id=e.protocol_id JOIN radio.decoder d ON d.id=e.decoder_id
 WHERE {_SOURCES}
-  AND e.kind='signal' AND e.checked='none' AND {_TIMING}='measurement' AND {_BASIS}=''
+  AND e.checked='none' AND {_TIMING}='measurement' AND {_BASIS}=''
+  AND (e.kind='signal' OR e.kind='frame' AND e.fields->'partial_decode' IS NOT NULL)
   AND d.name='packet-'||p.name AND (p.name='qam-10000' AND e.bandwidth_hz<=%s
       OR p.name='polled-20000' AND e.bandwidth_hz<=40000)
   AND e.freq_hz>0 AND e.bandwidth_hz>0
@@ -130,7 +131,8 @@ JOIN radio.protocol p ON p.id=e.protocol_id
 WHERE {_SOURCES}
   AND p.name=ANY(%s) AND e.freq_hz>0 AND {_field("metadata_only")} NOT IN ('true','1')
   AND (e.checked='passed' AND e.kind IN ('message','frame')
-    OR p.name='pulse-12' AND e.kind='signal' AND {_TIMING}='measurement')"""
+    OR p.name='pulse-12' AND {_TIMING}='measurement'
+       AND (e.kind='signal' OR e.kind='frame' AND e.fields->'partial_decode' IS NOT NULL))"""
 
 
 def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
@@ -155,7 +157,7 @@ def _airtime(protocol: str, octets: int | None, decoded: dict) -> float | None:
                 + ceil(max(bits, 0) / (4 * (factor - 2 * slow))) * coding
             )
         elif protocol == "manchester-7812":
-            # The rate counts half bits. The reader keeps the number of octets, never the octets.
+            # The rate counts half bits. The reader keeps checked bytes and the payload octets.
             # Lead 32, mark 34, sixteen for each octet and the check, tail up to 7.
             symbols = 73 + 16 * (int(decoded["payload_bytes"]) + 1)
         elif octets and protocol in ("si443x", "paired-fsk"):

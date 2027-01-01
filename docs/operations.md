@@ -481,9 +481,10 @@ were tested on synthetic recordings only, without received material.
 Use `packet-slotted-fsk` on a 22 kHz channel for portable traffic lights.
 A checked reply gives the light's position from 1 to 8 within its set,
 its mode and, when known, its colour and elapsed seconds in that colour.
-The reader checks each burst separately. A weak burst may yield only a
-slot measurement. Neither checked replies nor measurements keep unit
-numbers, raw bytes or bit decisions.
+It also keeps `frame_hex`, `site_id`, `flags` and `data_9_11` for any
+checksum-verified controller frame, not only the common type bytes. The reader
+checks each burst separately. A weak burst may yield only a slot measurement,
+which keeps its 156 demodulated bits in `frame_hex`. Neither keeps unit numbers.
 
 Three FSK readers can keep private partial messages without a full check. Use
 `packet-slotted-fsk` for repeated slots, `packet-countdown-fsk` for a descending
@@ -500,7 +501,9 @@ These readers have been exercised on real and synthetic recordings.
 The repeated block reader names a weekly heating programmer when all
 seven days contain three valid on/off pairs in time order, or when at most
 92 of the 336 programme bits differ from a published factory setting.
-It keeps the result measured and reports no timetable or maker. Real and
+For a valid programme it keeps the parsed seven-day, three-period schedule
+and the header fields (`sync`, `length`, `header` and `preamble_errors`) in
+`decoded`, and keeps the result measured. It reports no maker. Real and
 synthetic recordings tested the factory setting. Synthetic recordings
 also tested other valid programmes.
 
@@ -512,9 +515,9 @@ fraction of alternating training bits in the countdown packet, or the
 normalised correlation with the repeated block packet's opening symbols.
 These scores describe fit. They cannot give the probability of a correct message.
 The length is a candidate even if individual hard decisions disagree.
-Only the countdown and repeated block readers in this group keep raw
-decisions, with one for the high tone, packed most significant bit first.
-Use `frame_bits` to discard final padding.
+The slotted, countdown and repeated block readers keep raw decisions, with
+one for the high tone, packed most significant bit first. Use `frame_bits` to
+discard final padding.
 
 Two more partial readers need an explicit channel. Choose
 `packet-short-sync-fsk` with a 100 kHz width for the short two-tone burst.
@@ -525,20 +528,25 @@ It keeps the last unpaired mark and scores how closely the edges fit the
 clock. Neither reader assigns meaning to the bits.
 
 For short-range packets choose `packet-` followed by a mode from an installed
-reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`. The
-`packet-repeated-ppm`, `packet-fsk-30000`, `packet-fsk-2504`,
-`packet-polled-20000` and `packet-pulse-12` readers supply
-measurements without a check. Find them under observations. `packet-pulse-12`
-gives one row for each time the transmitter is on the air, with the measured
-length. A carrier that runs on for more than six seconds after its interval is
-measured up to there, and its row says `complete: false`.
+reader's `MODES`, for example `packet-cc-50000` or `packet-wmbus`.
+`packet-fsk-30000` gives a checked message when the CRC-8/MAXIM-DOW check
+passes, with `frame_hex` and protected `payload_hex`; framing without that
+check remains an observation. `packet-manchester-7812` keeps checked
+`frame_hex` and `payload_hex`. `packet-repeated-ppm`, `packet-fsk-2504`,
+`packet-polled-20000` and `packet-pulse-12` keep corroborated repeated
+codewords as partial messages, with `frame_hex` in `decoded` and the reason in
+`partial_decode`. `packet-pulse-12` gives one row for each corroborated code at
+the time the transmitter is on the air, with the measured length. A carrier
+that runs on for more than six seconds after its interval is measured up to
+there, and its row says `complete: false`.
 `packet-ffsk-3b28` reports a checked message when every block and the packet
 CRC pass. Otherwise the burst remains an observation with its duration and
 no packet bytes. Use `mpt` for checked MPT 1327 codewords.
 `packet-qam-10000` gives a checked message where the code of a burst passes
-and an observation where it does not. When `observe` runs in the same pass,
-both take the place of the unknown burst on that channel. Run the reader
-on its own to keep the unknown rows beside the measurements. A
+or where an uncoded 16QAM or 64QAM CRC-16/X-25 check passes, and an observation
+where it does not. Checked bursts keep `frame_hex`. When `observe` runs in the
+same pass, both take the place of the unknown burst on that channel. Run the
+reader on its own to keep the unknown rows beside the measurements. A
 LoRa header check covers the physical header alone.
 
 Use `observe` where the reader is unknown. For offline access without

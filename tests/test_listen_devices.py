@@ -372,6 +372,8 @@ def test_repeated_frames_in_one_burst(tmp_path):
     "mode",
     [
         "cc-50000",
+        "cc-76800",
+        "manchester-7812",
         "repeated-ppm",
         "fsk-30000",
         "fsk-2504",
@@ -411,17 +413,34 @@ def test_coherent_and_observations(tmp_path, mode):
     for _ in range(2):
         assert cli.main(args) == 0
         with closing(sqlite3.connect(db)) as conn:
-            checked = conn.execute(
-                "SELECT count(*) FROM messages WHERE protocol=? AND passed=1", (mode,)
-            ).fetchone()[0]
+            rows = conn.execute(
+                "SELECT passed,raw,fields FROM messages WHERE protocol=?", (mode,)
+            ).fetchall()
+            checked = sum(row[0] == 1 for row in rows)
+            partial = sum(row[0] is None for row in rows)
             observed = conn.execute(
                 "SELECT count(*) FROM observations WHERE protocol=?", (mode,)
             ).fetchone()[0]
-            if mode == "cc-50000":
-                assert checked > 0 and observed == 0
+            if mode in {"cc-50000", "cc-76800", "manchester-7812", "fsk-30000"}:
+                assert checked > 0 and partial == 0 and observed == 0
+            elif mode == "ffsk-3b28":
+                assert checked == partial == 0 and observed > 0
             else:
-                assert checked == 0 and observed > 0
-                assert conn.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+                assert checked == 0 and partial > 0 and observed == 0
+            for _, raw, fields in rows:
+                item = json.loads(fields)
+                assert raw.hex() == item["decoded"]["frame_hex"]
+                if mode in {"cc-50000", "cc-76800"}:
+                    assert isinstance(item["decoded"]["sync_word"], int)
+                    assert item["check"] == "CRC-16/CMS"
+                if mode == "manchester-7812":
+                    assert item["check"] == "CRC-8"
+                    assert "payload_hex" in item["decoded"]
+                if mode == "fsk-30000":
+                    assert item["check"] == "CRC-8/MAXIM-DOW"
+                    assert "payload_hex" in item["decoded"]
+                if item["passed"] is None:
+                    assert item["partial_decode"]["reason"] in {"no_check", "repeat_only"}
 
 
 @pytest.mark.parametrize("continuous", [True, False])

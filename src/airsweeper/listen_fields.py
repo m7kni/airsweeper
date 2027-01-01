@@ -231,7 +231,9 @@ def _visible(mode, rows):
             if check is not None:
                 raise ValueError("partial packet cannot pass a check")
             yield delay, None, item
-        elif mode in MEASUREMENT_READERS and not (mode in {"ffsk-3b28", "qam-10000"} and check):
+        elif mode in MEASUREMENT_READERS and not (
+            mode in {"ffsk-3b28", "fsk-30000", "qam-10000"} and check
+        ):
             if check is None and item.get("certainty") == "measured":
                 yield delay, None, item
         elif check or (mode == "pocsag" and item.get("certainty") == "uncertain"):
