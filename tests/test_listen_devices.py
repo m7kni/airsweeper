@@ -438,9 +438,24 @@ def test_packet_windows(mode):
         rng = np.random.default_rng(19)
         iq += 0.001 * (rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq)))
 
-    def checked(y):
+    def checked(y, lead=0):
+        rows = list(packets(y, target, mode))
+        if mode == "mode-s":
+            # Five separate onsets, with the middle AP reply crossing the original seam.
+            assert [delay - lead / target for delay, *_ in rows] == pytest.approx(
+                [0.0011, 0.0021, 0.01995, 0.02095, 0.02195], abs=1e-6
+            )
+            assert [
+                (check, fields["df"], fields.get("squawk")) for _, check, fields, *_ in rows
+            ] == [
+                ("CRC-24", 11, None),
+                ("CRC-24/AP", 5, None),
+                ("CRC-24/AP", 5, "1234"),
+                ("CRC-24", 11, None),
+                ("CRC-24/AP", 5, "1234"),
+            ]
         result = Counter()
-        for _, check, d, *_ in packets(y, target, mode):
+        for _, check, d, *_ in rows:
             if not check:
                 assert d["certainty"] == "measured"
                 result[("measured", d.get("modulation"))] += 1
@@ -462,13 +477,13 @@ def test_packet_windows(mode):
     else:
         assert expected
     if mode in {"ads-b", "mode-s", "uat"}:
-        # Count repeated checked frames, not just one successful decode per mode.
-        # Mode S: two clean calls, one count-only AP and two matching squawks.
-        counts = {"ads-b": [2] * 5, "mode-s": [1, 2, 2], "uat": [1, 2]}
+        # Mode S has two clean calls and three byte-identical AP replies. Only the
+        # latter two replies have corroborated squawks; that does not change their bytes.
+        counts = {"ads-b": [2] * 5, "mode-s": [2, 3], "uat": [1, 2]}
         assert sorted(expected.values()) == counts[mode]
     third = len(iq) // 3
     for lead, tail in [(third, 0), (0, third), (7, 1)]:
-        assert checked(np.pad(iq, (lead, tail))) == expected
+        assert checked(np.pad(iq, (lead, tail)), lead) == expected
 
 
 def test_weak_transmissions_beside_a_louder_key_up():

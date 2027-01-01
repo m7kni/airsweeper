@@ -10,7 +10,7 @@ from binascii import crc_hqx
 import numpy as np
 from scipy import fft
 
-from airsweeper import lorawan
+from airsweeper import listen_aprs, lorawan
 from airsweeper.detectors import lora
 
 
@@ -108,7 +108,10 @@ def _decode(lines, hit, retry, soft, tones):
     sf = hit.factor
     words = list(_block(lines[:8], first, sf >= 7))[5:]
     if soft is not None and rows == sf == 8 and has_crc:
-        words.extend(soft(tones[8:], cr))
+        extra = soft(tones[8:], cr)
+        if extra is None:
+            return None
+        words.extend(extra)
     else:
         for block in lines[8:].reshape(-1, 4 + cr):
             words.extend(_block(block, rows, slow))
@@ -126,23 +129,37 @@ def _decode(lines, hit, retry, soft, tones):
     return bytes(raw[:-2])
 
 
+def _aprs(data):
+    # The first colon ends the TNC2 header. The report itself can contain colons.
+    header, _, body = data.partition(b":")
+    match = re.fullmatch(rb"<\xff\x01([A-Z0-9-]{1,9})>([A-Z0-9-]{1,9})(?:,[ -~]+)?", header)
+    if not match or not re.fullmatch(rb"[ -~]+", body):
+        return None
+    source, dest = (v.decode("ascii") for v in match.groups())
+    frame = data.hex()
+    item = {
+        "network": "lora-aprs",
+        "body_hex": frame,  # Historical reader field.
+        "frame_hex": frame,
+        "text": data[3:].decode("ascii"),
+        "parties": [
+            {"scheme": "callsign", "value": source, "role": "sender"},
+            {"scheme": "callsign", "value": dest, "role": "receiver"},
+        ],
+    }
+    if report := listen_aprs.report(body, dest):
+        item["report"] = report
+        if "latitude" in report and "longitude" in report:
+            item.update(
+                position_format="aprs", latitude=report["latitude"], longitude=report["longitude"]
+            )
+    return item
+
+
 def public(data, sync):
-    """Only parse open headers. Never interpret protected application bytes."""
-    # LoRa APRS uses the three-byte marker followed by a TNC2 text frame.
-    if sync in (None, 0x12):
-        match = re.fullmatch(
-            rb"<\xff\x01([A-Z0-9-]{1,9})>([A-Z0-9-]{1,9})(?:,[ -~]+)?:[ -~]+", data
-        )
-        if match:
-            return {
-                "network": "lora-aprs",
-                "body_hex": data.hex(),
-                "text": data[3:].decode("ascii"),
-                "parties": [
-                    {"scheme": "aprs", "value": v.decode("ascii"), "role": r}
-                    for v, r in zip(match.groups(), ("sender", "receiver"), strict=True)
-                ],
-            }
+    """Parse open headers and identified clear reports, not protected application bytes."""
+    if sync in (None, 0x12) and data.startswith(b"<\xff\x01") and (item := _aprs(data)):
+        return item
     if sync == lora.MESHTASTIC_SYNC and len(data) >= 16:
         dest = int.from_bytes(data[:4], "little")
         source = int.from_bytes(data[4:8], "little")

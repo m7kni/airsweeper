@@ -5,6 +5,7 @@ LRRP: Motorola binary XML location reports, with the element numbers published b
 (ok-dmrlib), Moto.Net and SDRTrunk projects.
 MNIS: the Motorola extended header that names an application in place of an IP header, as
 published by SDRTrunk and DSD-FME.
+IMPRES: clear battery queries and reply fields documented by node-dmr-lib's BMS parser.
 HDAP: Hytera's location, registration and text protocols, as published by OK-DMR.
 
 Every caller has already passed the packet's own CRC. A parser stops at the first field it does
@@ -42,7 +43,7 @@ _LRRP_QUERY = {
     **dict.fromkeys((0x33, 0x34, 0x3A, 0x40, 0x50, 0x51, 0x52, 0x53), 0),
     **dict.fromkeys((0x54, 0x57, 0x62, 0x64), 0),
     **dict.fromkeys((0x66, 0x69, 0x74, 0x76), 0),
-    **dict.fromkeys((0x61, 0x73), 1),
+    **dict.fromkeys((0x61, 0x6B, 0x73), 1),
     **dict.fromkeys((0x31, 0x3F, 0x42, 0x44, 0x4A, 0x55, 0x5F, 0x67, 0x71, 0x78), "u"),
     **dict.fromkeys((0x56, 0x60, 0x68, 0x72), "f"),
 }
@@ -121,6 +122,9 @@ def lrrp(data: bytes) -> dict:
                 result["request_id"] = fields.take(fields.varint()).hex()
             elif tag == 0x23:
                 result["request_id"] = fields.take(1).hex()
+            elif tag == 0x01:
+                # MBXML's global UINTVAR token, not an LRRP-specific element.
+                fields.varint()
             elif data[0] in _LRRP_REQUESTS:
                 size = _LRRP_QUERY.get(tag)
                 if size is None:
@@ -162,7 +166,7 @@ def lrrp(data: bytes) -> dict:
                 fix["speed_kmh"] = round(fields.fraction() * 3.6, 3)
             elif tag == 0x70:
                 fix["vertical_speed_ms"] = fields.fraction(signed=True)
-            elif tag in (0x65, 0x6B):
+            elif tag in (0x65, 0x6B, 0x73):
                 fields.take(1)
             else:
                 raise ValueError(f"unknown location report field {tag:#04x}")
@@ -431,17 +435,64 @@ def _declared(name: str, data: bytes) -> bytes:
     return data
 
 
+_BATTERY_QUERIES = {
+    b"\x01\x01\x01": "static",
+    b"\x01\x01\x02": "dynamic",
+    b"\x01\x02\x01\x02": "both",
+}
+
+
+def _battery(data: bytes) -> dict:
+    """Only clear IMPRES query data. Other opcodes and undocumented fields stay opaque."""
+    result: dict = {"application": "Motorola battery"}
+    if data == b"\x01\0":
+        return {**result, "action": "discovery"}
+    if data[:1] == b"\x04" and (kind := _BATTERY_QUERIES.get(data[3:])):
+        return {
+            **result,
+            "action": "query",
+            "request_id": int.from_bytes(data[1:3], "little"),
+            "battery_data": kind,
+        }
+    if data[:1] != b"\x05" or len(data) < 4:
+        return {**result, "undecoded": "unknown battery packet"}
+    result.update(action="query reply", request_id=int.from_bytes(data[1:3], "little"))
+    status = data[3]
+    result["result_code"] = status
+    length = len(data)
+    if status:
+        return result if length == 4 else {**result, "undecoded": "battery reply length"}
+    # A successful response has a six-byte serial followed by static, dynamic, or both blocks.
+    if length not in (31, 91, 92, 112, 113):
+        return {**result, "undecoded": "battery reply length"}
+    measurements = []
+    if length == 31 or length >= 112:
+        measurements.append({"name": "rated_capacity", "value": data[23] * 25, "unit": "mAh"})
+    if length > 31:
+        dynamic = data[31 if length >= 112 else 10 :]
+        voltage = int.from_bytes(dynamic[28:30], "little") / 100 + 0.135
+        temperature = dynamic[31] + dynamic[30] / 256
+        measurements.extend(
+            (
+                {"name": "battery_voltage", "value": voltage, "unit": "V"},
+                {"name": "battery_temperature", "value": temperature, "unit": "C"},
+            )
+        )
+        if dynamic[-1] <= 100:
+            measurements.append({"name": "battery_charge", "value": dynamic[-1], "unit": "%"})
+    return {**result, "measurements": measurements}
+
+
 _PORTS = {
     4004: "Motorola control",
     4008: "Motorola telemetry",
     4009: "Motorola over the air programming",
-    4012: "Motorola battery",
     4013: "Motorola job tickets",
     4069: "Motorola SCADA",
 }
 
 
-_READ_PORTS = {4001, 4005, 4007, 5007, 5016, 5017, 3002, 3003, 3004}
+_READ_PORTS = {4001, 4005, 4007, 4012, 5007, 5016, 5017, 3002, 3003, 3004}
 
 
 def udp(port, data: bytes, source=None) -> dict:
@@ -456,6 +507,8 @@ def udp(port, data: bytes, source=None) -> dict:
         return ars(data)
     if port == 4007:
         return tms(data)
+    if port == 4012:
+        return _battery(data)
     if port == 5017:
         return lip(data)
     if port in (3002, 3003, 3004):

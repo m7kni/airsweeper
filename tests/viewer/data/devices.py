@@ -43,6 +43,50 @@ def tyres() -> Recording:
     return r
 
 
+TELEMETRY_HZ = 432_125_000
+
+
+def telemetry() -> Recording:
+    """A clear multi-metric channel, neighbouring data and non-device party roles."""
+    r = Recording("telemetry", "EX-Receiver", datetime(2026, 3, 5, tzinfo=UTC), TELEMETRY_HZ)
+    for second, value in ((10, 0), (20, 12)):
+        r.heard(
+            "si443x", second, measurements=[
+                {"name": "voltage", "unit": "V", "value": value},
+                {"name": "temperature_C", "unit": "C", "value": 15 + value},
+            ],
+        )  # fmt: skip
+    for second, protocol, channel, state in (
+        (30, "si443x", 1, {}),
+        (40, "example-telemetry", 0, {}),
+        (50, "si443x", 0, {}),
+        (60, "si443x", 0, {"protected": True}),
+        (70, "si443x", 0, {"decoded": {"complete": False}}),
+        (80, "wmbus", 0, {"decoded": {"security_mode": 3}}),
+    ):
+        r.heard(protocol, second, passed=second != 50, channel=channel, measurements=[
+            {"name": "voltage", "unit": "V", "value": 99},
+        ], **state)  # fmt: skip
+    for second, (protocol, scheme, role) in enumerate((
+        ("ramses2", "ramses2", "address-0"), ("zwave", "zwave", "sender"),
+        ("knx-rf", "knx-individual", "sender"), ("enocean", "enocean", "sender"),
+        ("sigfox", "sigfox", "sender"), ("zigbee-subghz", "802.15.4-short", "sender"),
+        ("lorawan", "lorawan", "receiver"), ("meshtastic", "meshtastic", "sender"),
+        ("nav-ident", "nav-ident", "sender"),
+    ), start=100):  # fmt: skip
+        party = {"scheme": scheme, "value": "EX-Test"}
+        r.heard(protocol, second, parties=[
+            {**party, "role": role},
+            *([{**party, "role": "address-1"}] if protocol == "ramses2" else []),
+        ], measurements=[{"name": "level", "unit": "dB", "value": 3, "party": party}])  # fmt: skip
+    # Shared schemes and ordinary senders must not turn unrelated traffic into devices.
+    r.heard("example", 150, parties=[
+        {"scheme": "802.15.4-short", "value": "EX-Other", "role": "sender"},
+        {"scheme": "dmr", "value": "EX-Voice", "role": "sender"},
+    ])  # fmt: skip
+    return r
+
+
 def meter_history() -> tuple[Recording, Recording]:
     """A cumulative meter with a reset, a flat reading and a source recording gap."""
     first = Recording("counter-first", "EX-Receiver", datetime(2026, 2, 1, 6, tzinfo=UTC), SENSOR)
