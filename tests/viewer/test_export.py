@@ -1708,6 +1708,7 @@ def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
             assert data[0] >> 4 == 4 and data[9] == 17
             assert struct.unpack_from("!H", data, 22)[0] == 4729
             assert data[28] == 2 and data[29] == 4
+            assert data[40] == (5 if protocol == "tetra" else 0)
             assert data.endswith(raw)
         elif linktype == 251:
             assert data == bytes.fromhex("d6be898e") + raw
@@ -1819,6 +1820,86 @@ def test_pcapng_zwave_and_802154_link_types(exports: Exports) -> None:
     assert (261, zwave) in packets
     assert (195, with_fcs) in packets
     assert (230, without_fcs) in packets
+
+
+def test_pcapng_tetra_gsmtap_subtypes(exports: Exports) -> None:
+    bsch = b"TETRA-BSCH-FRAME"
+    aach = b"TETRA-AACH-FRAME"
+    sch_hd = b"TETRA-SCH-HD-FRAME"
+    sch_f = b"TETRA-SCH-F-FRAME"
+    gsm = b"GSM-FRAME"
+    recording = _load_extra(
+        exports,
+        "pcapng-tetra-subtypes",
+        [
+            (
+                "tetra",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "sync", "variant": "bsch", "frame_hex": bsch.hex()},
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {
+                        "type": "access-assign",
+                        "variant": "aach",
+                        "frame_hex": aach.hex(),
+                    },
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "sysinfo", "variant": "sch-hd", "frame_hex": sch_hd.hex()},
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 40,
+                    "passed": True,
+                    "decoded": {"type": "d-info", "variant": "sch-f", "frame_hex": sch_f.hex()},
+                },
+            ),
+            (
+                "gsm",
+                {
+                    "second": 50,
+                    "passed": True,
+                    "decoded": {"type": "gsm", "frame_hex": gsm.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    packets: list[bytes] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert links[interface] == 101 and caplen == origlen
+        packets.append(body[20 : 20 + caplen])
+    for payload, gsmtap_type, subtype in [
+        (bsch, 5, 0x01),
+        (aach, 5, 0x02),
+        (sch_hd, 5, 0x04),
+        (sch_f, 5, 0x05),
+        (gsm, 1, 0x00),
+    ]:
+        packet = next(data for data in packets if data.endswith(payload))
+        assert packet[28] == 2 and packet[29] == 4
+        assert packet[30] == gsmtap_type and packet[40] == subtype
+        assert packet[44:] == payload
 
 
 def test_pcapng_loratap_header_and_payload(exports: Exports) -> None:

@@ -793,6 +793,24 @@ _PROTOCOL_LINKS = {
 # assigned GSMTAP type; their frames keep a GSMTAP header with type zero so the
 # bytes still open as GSMTAP on port 4729 without pretending to be another mode.
 _GSMTAP_TYPES = {"gsm": 0x01, "tetra": 0x05, "tetra-lip": 0x05, "tetra-bsch": 0x05}
+# Wireshark drops GSMTAP TETRA frames with subtype zero, so map the reader's
+# variant (or its PDU type when an older row lacks one) to the assigned subtype.
+_GSMTAP_TETRA_SUBTYPES = {
+    "bsch": 0x01,
+    "aach": 0x02,
+    "sch-hu": 0x03,
+    "sch-hd": 0x04,
+    "sch-f": 0x05,
+    "bnch": 0x06,
+    "stch": 0x07,
+    "tch-f": 0x08,
+    "sch": 0x05,
+}
+_GSMTAP_TETRA_TYPES = {
+    "sync": "bsch",
+    "access-assign": "aach",
+    "sysinfo": "sch-hd",
+}
 # LINKTYPE_BLUETOOTH_LE_LL starts with the advertising access address. The built-in
 # reader stores only the dewhitened PDU and CRC, while other inputs may already carry it.
 _BLE_ACCESS_ADDRESS = bytes.fromhex("d6be898e")
@@ -841,7 +859,25 @@ def _ip_checksum(header: bytes) -> int:
     return (~total) & 0xFFFF
 
 
-def _gsmtap(protocol: str, raw: bytes) -> bytes:
+def _gsmtap_subtype(protocol: str, row: dict[str, Any]) -> int:
+    """The GSMTAP TETRA channel subtype for one row, or zero for other protocols."""
+    name = (protocol or "").lower()
+    if _GSMTAP_TYPES.get(name) != 0x05:
+        return 0
+    variant = _field_text(row, "variant", "channel_type", "subtype")
+    key = str(variant or "").lower().replace("/", "-").replace("_", "-")
+    if key in _GSMTAP_TETRA_SUBTYPES:
+        return _GSMTAP_TETRA_SUBTYPES[key]
+    kind = str(_field_text(row, "type") or "").lower()
+    if kind in _GSMTAP_TETRA_TYPES:
+        return _GSMTAP_TETRA_SUBTYPES[_GSMTAP_TETRA_TYPES[kind]]
+    if name == "tetra-bsch":
+        return _GSMTAP_TETRA_SUBTYPES["bsch"]
+    # Older rows without a variant still decode as SCH/F, the common TETRA block.
+    return _GSMTAP_TETRA_SUBTYPES["sch-f"]
+
+
+def _gsmtap(protocol: str, raw: bytes, subtype: int = 0) -> bytes:
     """Wrap raw protocol bytes in IPv4/UDP/GSMTAP to port 4729, as Wireshark reads it."""
     name = (protocol or "").lower()
     gsmtap = (
@@ -855,7 +891,7 @@ def _gsmtap(protocol: str, raw: bytes) -> bytes:
             0,  # signal dBm unknown
             0,  # SNR unknown
             0,  # frame number
-            0,  # sub type
+            subtype,
             0,  # antenna
             0,  # sub slot
             0,  # reserved
@@ -983,7 +1019,8 @@ def _pcapng_packet(row: dict[str, Any]) -> tuple[int, bytes] | None:
         return None
     raw = bytes.fromhex(raw_hex)
     if linktype == 101:
-        raw = _gsmtap(str(row.get("type") or ""), raw)
+        protocol = str(row.get("type") or "")
+        raw = _gsmtap(protocol, raw, _gsmtap_subtype(protocol, row))
     elif linktype == 251 and not raw.startswith(_BLE_ACCESS_ADDRESS):
         raw = _BLE_ACCESS_ADDRESS + raw
     elif linktype == 270:
