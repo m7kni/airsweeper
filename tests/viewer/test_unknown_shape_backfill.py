@@ -14,16 +14,29 @@ pytest_plugins = ["tests.test_listen_search"]
 __all__ = ["world"]
 
 
-def test_unknown_shape_backfill(world: World) -> None:
-    def cli(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "airsweeper", "viewer", "backfill-unknown-shapes", *args],
-            capture_output=True,
-            text=True,
-            timeout=40,
-            check=False,
-        )
+def cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "airsweeper", "viewer", "backfill-unknown-shapes", *args],
+        capture_output=True,
+        text=True,
+        timeout=40,
+        check=False,
+    )
 
+
+def test_unknown_shape_backfill_batch_cap(tmp_path: Path) -> None:
+    # Deliberately invalid config: even the accepted limit cannot connect to a database.
+    config = tmp_path / "viewer.toml"
+    config.write_text("[invalid")
+    args = ("--config", str(config), "--checkpoint", str(tmp_path / "progress"), "--apply")
+    accepted = cli(*args, "--batches", "1000")
+    assert accepted.returncode == 1, "viewer unknown shape backfill does not accept --batches"
+    for value in ("0", "1001"):
+        rejected = cli(*args, "--batches", value)
+        assert rejected.returncode == 2 and "batch count must be from 1 to 1000" in rejected.stderr
+
+
+def test_unknown_shape_backfill(world: World) -> None:
     assert cli("--help").returncode == 0, "viewer unknown shape backfill command is unavailable"
     pg = world.pg
     load(world, family(size=8))
@@ -96,43 +109,49 @@ def test_unknown_shape_backfill(world: World) -> None:
     before = facts(), other_tables(), layout()
     checkpoint = world.folder / "shapes.json"
 
-    def batch(path: Path, *, scanned: int, updated: int, done: bool = False) -> None:
-        result = cli(
-            "--config", str(world.config), "--checkpoint", str(path), "--batch-size", "2", "--apply"
+    def run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return cli(
+            "--config",
+            str(world.config),
+            "--checkpoint",
+            str(path),
+            "--batch-size",
+            "2",
+            "--apply",
+            *args,
         )
+
+    def batch(path: Path, *args: str, scanned: int, updated: int, done: bool = False) -> None:
+        result = run(path, *args)
         assert result.returncode == 0, result.stderr
         assert not result.stderr
         assert json.loads(result.stdout) == {"scanned": scanned, "updated": updated, "done": done}
 
-    batch(checkpoint, scanned=2, updated=0)  # An entirely unmatched page must still advance.
+    batch(checkpoint, scanned=2, updated=0)  # The default is one entirely unmatched page.
     assert S_IMODE(checkpoint.stat().st_mode) == 0o600
-    batch(checkpoint, scanned=2, updated=1)
+    unmatched = checkpoint.read_bytes()
+
+    def refused(result: subprocess.CompletedProcess[str]) -> None:
+        assert result.returncode == 1 and not result.stdout
+        assert "Could not backfill unknown shapes" in result.stderr
+        assert not any(key in result.stderr for key in keys)
+
+    # Page two commits even if page three fails in the same invocation.
+    pg.execute("ALTER TABLE viewer_derived.unknown_signal ADD CHECK (line_hz <> 96)")
+    refused(run(checkpoint, "--batches", "3"))
     assert [row[:2] for row in shapes()] == [(None, None)] * 3 + [(120, 32), (77, None)] + [
         (None, None)
     ] * 3
+    assert S_IMODE(checkpoint.stat().st_mode) == 0o600 and checkpoint.read_bytes() != unmatched
 
-    # A failed write cannot advance the file or leave part of the batch committed.
+    # Retrying a failed page cannot advance the file or leave part of that page committed.
     previous = shapes(), checkpoint.read_bytes()
-    pg.execute("ALTER TABLE viewer_derived.unknown_signal ADD CHECK (line_hz <> 96)")
-    failed = cli(
-        "--config",
-        str(world.config),
-        "--checkpoint",
-        str(checkpoint),
-        "--batch-size",
-        "2",
-        "--apply",
-    )
-    assert failed.returncode == 1 and not failed.stdout
-    assert "Could not backfill unknown shapes" in failed.stderr
-    assert not any(key in failed.stderr for key in keys)
+    refused(run(checkpoint))
     assert (shapes(), checkpoint.read_bytes()) == previous
     pg.execute(
         "ALTER TABLE viewer_derived.unknown_signal DROP CONSTRAINT unknown_signal_line_hz_check"
     )
-    batch(checkpoint, scanned=2, updated=2)
-    batch(checkpoint, scanned=2, updated=0)
-    batch(checkpoint, scanned=0, updated=0, done=True)
+    batch(checkpoint, "--batches", "10", scanned=4, updated=2, done=True)
     assert [row[:2] for row in shapes()] == [(None, None)] * 3 + [
         (120, 32),
         (77, 64),
@@ -147,7 +166,6 @@ def test_unknown_shape_backfill(world: World) -> None:
 
     result = shapes()
     retry = world.folder / "retry.json"
-    for _ in range(4):
-        batch(retry, scanned=2, updated=0)
-    batch(retry, scanned=0, updated=0, done=True)
+    batch(retry, "--batches", "2", scanned=4, updated=0)
+    batch(retry, "--batches", "10", scanned=4, updated=0, done=True)
     assert shapes() == result
