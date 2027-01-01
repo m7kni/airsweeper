@@ -66,6 +66,9 @@ def _calls(page: Page, viewer: Viewer, keyboard_only: bool, key: dict[str, str])
     expect(card(page, three)).to_have_count(1)
     expect(card(page, key["ex-night-early.mp3"])).to_have_count(0)
     expect(sort).to_have_value("most_calls")
+    press(page.get_by_role("link", name="Open in Search"))
+    settled(page)
+    assert "sort=" not in page.url and shown(page) == [three]
 
     visit(page, viewer, f"#/calls?{CALL_DATES}&call_visibility=all&item={first}")
     expect(line(page, three)).to_be_visible()
