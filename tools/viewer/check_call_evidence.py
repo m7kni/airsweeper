@@ -119,11 +119,15 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(filters.get_by_label("Talkgroup, number or name")).to_be_in_viewport()
     expect(filters.get_by_label("Radio, number or name")).to_be_in_viewport()
 
-    # Availability is separate. An encrypted call does not disclose peak or privacy evidence.
+    # Availability is separate. An encrypted call discloses its clear-header privacy
+    # evidence, not peak or another call's embedded LC.
     visit(page, viewer, f"#/calls?tab=calls&freq={DMR}&encrypted=yes&call_visibility=all")
     expect(count(page)).to_have_text("1 item")
     expect(rows(page).get_by_text("Encrypted", exact=True)).to_be_visible()
-    expect(rows(page).get_by_text("DMR privacy evidence:", exact=False)).to_have_count(0)
+    expect(rows(page).get_by_text("DMR privacy evidence: PI header", exact=True)).to_be_visible()
+    expect(rows(page).get_by_text("DMR privacy evidence: embedded LC", exact=False)).to_have_count(
+        0
+    )
     expect(rows(page).get_by_text("Audio peak", exact=False)).to_have_count(0)
 
     # A typed restriction also hides DMR controls, without clearing a loaded privacy filter.
