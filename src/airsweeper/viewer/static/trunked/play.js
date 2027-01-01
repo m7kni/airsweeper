@@ -19,7 +19,9 @@ function caller(scope, ctx, text, aria) {
     start.setAttribute("aria-busy", "true");
     status.textContent = "Finding calls…";
     try {
-      const page = await get("/trunked/items", { ...scope, kind: "call", view: "timeline", limit: 100 }, ctx.signal);
+      const page = await get("/trunked/items", {
+        ...scope, kind: "call", view: "timeline", activity: "", frame: "", limit: 100,
+      }, ctx.signal);
       if (!start.isConnected || ctx.signal.aborted) return;
       const calls = page.items.filter(playable).reverse();
       status.textContent = (calls.length ? `Playing ${calls.length} ${calls.length === 1 ? "call" : "calls"}.` : "No stored audio here.") +

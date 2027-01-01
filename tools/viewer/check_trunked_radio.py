@@ -160,6 +160,19 @@ def exercise(page: Page, viewer: Viewer, keys_only: bool) -> None:
     assert query(page)["activity"] == ["grant"]
     expect(activity.get_by_role("row").filter(has_text="Call")).to_have_count(0)
 
+    expect(audio).to_contain_text("1 playable call")
+    watch(page)
+    with page.expect_request(
+        lambda request: "/api/v1/trunked/items" in request.url and "kind=call" in request.url
+    ) as pending:
+        press(audio.get_by_role("button", name="Play calls", exact=True))
+    played = parse_qs(urlsplit(pending.value.url).query)
+    assert played["kind"] == ["call"]
+    assert "activity" not in played and "frame" not in played
+    until(page, "key => window.starts[0]?.[0] === key", arg=clear)
+    expect(audio.get_by_role("status")).to_contain_text("Playing 1 call.")
+    close_player(page)
+
     press(quick.get_by_role("link", name="Voice calls", exact=True))
     expect(quick.get_by_role("link", name="Voice calls", exact=True)).to_have_attribute(
         "aria-current", "page"

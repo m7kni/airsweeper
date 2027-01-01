@@ -467,14 +467,15 @@ function activity(view, ctx, selected, href, filters) {
       async function loadAudio() {
         if (!scoped) return;
         try {
-          const audioQuery = { ...filters, ...ctx.range, marker, view: "timeline", kind: "call", activity: "", frame: "" };
+          const audioScope = { ...filters, ...ctx.range, marker, kind: "", activity: "", frame: "" };
+          const audioQuery = { ...audioScope, view: "timeline", kind: "call" };
           const callsPage = await get("/trunked/items", audioQuery, ctx.signal);
           if (ctx.signal.aborted) return;
           const calls = callsPage.items.filter(playable);
           if (!calls.length) return;
           audio.replaceChildren(h("section", { class: "card trunk-audio-bar", "aria-label": "Channel audio" },
             h("b", {}, `${count(calls.length)} playable ${calls.length === 1 ? "call" : "calls"}`),
-            ...selectionPlayer({ ...filters, ...ctx.range, marker }, ctx),
+            ...selectionPlayer(audioScope, ctx),
             anchor("Open in Calls", callsTarget(filters), { cls: "btn small" }),
             callsPage.after && h("span", { class: "small quiet" }, "Latest page only")));
         } catch (error) {
