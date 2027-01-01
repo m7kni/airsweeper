@@ -252,6 +252,22 @@ def test_consecutive_files_hold_what_one_file_would(library: c.CDLL, tmp_path: P
     assert first.gain is not None and first.rf_chain
 
 
+def test_an_error_after_the_last_sample_rejects_a_whole_file(
+    library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_SOAPY_FAULT", "overflow")
+    rate = 2_000_000
+    with closing(sources.open_source(Radio("test", "soapy"))) as source:
+        files = Stay([tmp_path / "one"], [rate // 10], rate, 8)
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(
+                source.capture, 50_050_000, rate, 0.1, 12, tmp_path / "one", stay=files
+            )
+            with pytest.raises(SourceError, match="overflow"):
+                next(files.captures(job))
+    assert (tmp_path / "one").stat().st_size == rate // 10 * 8
+
+
 def test_clock_reports_a_persistent_gap(
     library: c.CDLL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -32,7 +32,7 @@ class Stay(io.RawIOBase):
         self.pace: Pace | None = None  # None: this source cannot lose samples
         self.facts: dict[str, Any] = {}  # what the driver knows at the start, for each Capture
         self._stop = Event()
-        self._whole = self._written = 0
+        self._whole = self._written = self._total = 0
         self._lost = 0
         # Open the first file here: a radio must never start without a place for its samples.
         self._file: IO[bytes] | None = self.paths[0].open("wb")
@@ -53,6 +53,7 @@ class Stay(io.RawIOBase):
             piece = left[: self.ends[self._whole] * self.unit - self._written]
             self._file.write(piece)
             self._written += len(piece)
+            self._total += len(piece)
             left = left[len(piece) :]
             if self._written == self.ends[self._whole] * self.unit:
                 self._file.close()
@@ -75,20 +76,21 @@ class Stay(io.RawIOBase):
         """Whether a driver that waits for samples should give up."""
         return self._stop.is_set() or time.monotonic() - self._heard > QUIET_S
 
-    def _ready(self, number: int, done: bool) -> bool:
+    def _ready(self, number: int, job: Future[Capture]) -> bool:
         if self._whole <= number:
             return False
-        return (
-            done
-            or self.pace is None
-            or self.pace.kept >= self.ends[number] + round(LOOK_S * self.rate_hz)
-        )
+        if job.done() and job.exception() is None:
+            return True
+        # A driver can report a loss after the samples it concerns. Until it has finished without an
+        # error, only samples well past the end show that a file is good, and the last has none.
+        kept = self.pace.kept if self.pace else self._total // self.unit
+        return kept >= self.ends[number] + round(LOOK_S * self.rate_hz)
 
     def captures(self, job: Future[Capture]) -> Iterator[Capture]:
         """Each file as soon as it is whole and its losses are known, in order."""
         for number in range(len(self.paths)):
-            while not self._ready(number, done := job.done()):
-                if done:
+            while not self._ready(number, job):
+                if job.done():
                     job.result()  # the driver says what went wrong
                     raise SourceError("the radio stopped before the end of the recording")
                 wait([job], timeout=0.05)
