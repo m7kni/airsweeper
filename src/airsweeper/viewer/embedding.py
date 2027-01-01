@@ -159,10 +159,17 @@ async def passages(
     events: list[int] | None = None,
     candidates: dict[bytes, int] | None = None,
     vector_state: bool = True,
+    selected: match.Match | None = None,
 ):
     """Recheck current source flags and original text, optionally without the vector ledger."""
     speech = options["speech"] and bool(await refresh.existing(conn, "radio.transcript"))
     found = match.Match(Filter(), None)
+    if selected is not None and selected.where:
+        # Apply the caller's compiled filter inside the source query so a narrow
+        # search does not read, validate or retain unrelated passages.
+        names = {name: found.value(value) for name, value in selected.params.items()}
+        condition = re.sub(r"%\(([^)]+)\)s", lambda ref: names[ref.group(1)], selected.where)
+        found.add(f"({condition})")
     found.add(f"p.name=ANY({found.value(options['allowed'])}::text[])")
     if recording is not None:
         found.add(f"r.uid={found.value(recording)}")
@@ -237,7 +244,10 @@ async def ranked(
     """Page distinct texts and check that each hearing is still eligible."""
     live = live or not options.get("price", sender.PRICE)
     if live:
-        keys = {(row["id"], row["digest"], row["t"]) async for row in passages(conn, options)}
+        keys = {
+            (row["id"], row["digest"], row["t"])
+            async for row in passages(conn, options, selected=found)
+        }
         if not keys:
             return [], False, None
         events, digests, times = zip(*keys, strict=True)
