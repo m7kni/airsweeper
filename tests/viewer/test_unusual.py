@@ -7,7 +7,7 @@ from starlette.testclient import TestClient
 
 from tests.viewer.data import Recording
 from tests.viewer.data.unusual import HZ, START, weeks
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_receptions import _choose, _read, catch_up, load
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -79,6 +79,34 @@ def test_unequal_hours_and_late_import(world: World) -> None:
     assert [r["identity"]["value"] for r in refreshed["busier"]] == ["EX-1", "EX-4"]
     assert client.get("/api/v1/unusual?date=not-a-date").status_code == 400
     assert client.get("/api/v1/unusual?date=2026-04-11&zone=Unknown/Zone").status_code == 400
+
+
+def test_custom_overnight_window_includes_quiet_named_identity(world: World) -> None:
+    current, *earlier = weeks()
+    for rec in earlier:
+        rec.heard("dmr", 6, channel=4, decoded={"text": "invented baseline", "source": "EX-QUIET"})
+    for rec in (current, *earlier):
+        load(world, rec)
+    catch_up(world)
+    client = world.browser()
+    change(client, "name", "Example quiet radio", subject="dmr-radio::EX-QUIET")
+    response = client.get("/api/v1/unusual?date=2026-04-11&start=17:30&end=00:30")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["complete"]
+    assert data["periods"][0]["from"].startswith("2026-04-11T16:30:")
+    assert data["periods"][0]["to"].startswith("2026-04-11T23:30:")
+    assert data["busier"][0]["identity"]["value"] == "EX-1"
+    [channel] = data["quieter_channels"]
+    assert (channel["hz"], channel["increase"]) == (HZ + 50000, -1)
+    [quiet] = data["quieter_identities"]
+    assert quiet["identity"]["id"] == "dmr-radio::EX-QUIET"
+    assert quiet["identity"]["name"] == "Example quiet radio"
+    assert quiet["increase"] == -1
+    assert [s["transmissions"] for s in quiet["samples"]] == [0, 1, 1, 1, 1]
+    assert quiet["samples"][0]["seconds"] == 7200
+    for query in ("start=24:00", "end=00", "start=00:00", "end=18:00"):
+        assert client.get(f"/api/v1/unusual?date=2026-04-11&{query}").status_code == 400
 
 
 def test_copies_and_too_little_history(world: World) -> None:

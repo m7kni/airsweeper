@@ -5,6 +5,7 @@ import { h } from "../core/dom.js";
 import { mhz, seconds } from "../core/format.js";
 import { button, field, FieldError, fieldErrors, note } from "../core/parts.js";
 import { describe, megahertz, question, retype } from "../core/results.js";
+import { completeQuery } from "../core/search-complete.js";
 import { date, dateOf, day, full, moments, time, zone, zoneName } from "../core/time.js";
 
 const stamp = (t) => new Date(t).toISOString();
@@ -30,16 +31,28 @@ function band(text) {
   return edges.map((v) => v ? megahertz(v) : "").join("..");
 }
 
-function controls(filters, { latest, receivers }, ctx) {
+async function controls(filters, ctx) {
   const { from, to, receiver, freq, secondFrom, secondTo, secondReceiver, secondFreq, independent, q, ...rest } = filters;
   if ([from, to, secondFrom, secondTo].some((v) => v?.length > 1)) throw new Error("Give each time only once.");
-  const last = dateOf(latest || Date.now());
-  const ranges = [evening(dateOf(day(last)[0] - 1)), evening(last)];
   const periods = [
-    { from: from?.[0] || ranges[0][0], to: to?.[0] || ranges[0][1], receiver, freq },
-    { from: secondFrom?.[0] || ranges[1][0], to: secondTo?.[0] || ranges[1][1],
+    { from: from?.[0], to: to?.[0], receiver, freq },
+    { from: secondFrom?.[0], to: secondTo?.[0],
       receiver: secondReceiver || (independent ? undefined : receiver), freq: secondFreq || (independent ? undefined : freq) },
   ];
+  const scopes = periods.map(({ receiver, freq }) => question({ receiver, freq, recording: rest.recording, q }));
+  const same = scopes[0].filter === scopes[1].filter;
+  const readChoices = (scope) => get("/analysis/choices", scope, ctx.signal);
+  const first = readChoices(scopes[0]);
+  const choices = await Promise.all([first, same ? first : readChoices(scopes[1])]);
+  const { receivers, latest } = choices[0];
+  const last = dateOf(latest || Date.now());
+  const evenings = [evening(dateOf(day(last)[0] - 1)), evening(last)];
+  periods.forEach((p, i) => {
+    const recorded = choices[i].periods || [];
+    const fallback = recorded[!i && same ? 1 : 0] || recorded[0];
+    p.from ||= fallback?.from || evenings[i][0];
+    p.to ||= fallback?.to || evenings[i][1];
+  });
   const problem = h("p", { class: "problem", role: "alert", hidden: true });
   const errors = fieldErrors(problem);
   const form = h("form", { class: "card periods", on: { input: errors.edited } });
@@ -89,10 +102,11 @@ function controls(filters, { latest, receivers }, ctx) {
   }
   form.addEventListener("submit", submit);
   form.append(...rows, h("div", { class: "acts" },
-    field("Search both periods", { name: "q", value: q?.join(" "), placeholder: "Words or filters, e.g. kind:call" }),
+    field("Search both periods", { id: "analysis-query", name: "q", value: q?.join(" "), placeholder: "Words or filters, e.g. kind:call" }),
     h("button", { class: "btn main" }, "Compare"),
     receivers.length < 2 && h("small", { class: "quiet" }, receivers.length ? "Only one receiver recorded. Receiver comparison is off." : "No receivers recorded."),
     Object.entries(rest).flatMap(([name, values]) => values.map((v) => h("span", { class: "tag" }, describe(name, v))))), problem);
+  completeQuery(form.elements.q, ctx.signal);
   return { form, questions: periods.map((p) => ({ ...rest, q, ...p })) };
 }
 
@@ -108,6 +122,9 @@ function search({ filters, data }, cell) {
   if (cell.seconds != null) {
     next.kind = "call";
     narrowed.push("kinds");
+  }
+  if (cell.seconds == null && !data.read.some((part) => "kinds" in part.filter)) {
+    next.kind = data.filter.kinds;
   }
   let q = question(filters).q;
   let removed;
@@ -157,24 +174,100 @@ function results(series) {
       : h("p", { class: "quiet" }, "No measurable gap on the same channel."));
 }
 
+const columns = ["Channel", "Period 1 rate", "Period 2 rate", "Delta", "Change (%)"];
+const signed = (n) => `${n > 0 ? "+" : ""}${rate(n)}`;
+
+function difference(cells, hz = null) {
+  const [a, b] = cells.map((c) => c.transmissions_per_hour);
+  const delta = a === null || b === null ? null : b - a;
+  return { cells, values: [hz, a, b, delta, a && delta !== null ? 100 * delta / a : null] };
+}
+
+function downloadComparison(series, rows) {
+  const [a, b] = series.map(({ data }) => data.total);
+  // Every cell is a fixed heading, an ISO timestamp, or a number.
+  const text = [
+    ["channel_hz", "period_1_transmissions_per_hour", "period_2_transmissions_per_hour", "delta_per_hour", "change_percent",
+      "period_1_start", "period_1_end", "period_2_start", "period_2_end"],
+    ...rows.map(({ values }) => [...values, a.from, a.to, b.from, b.to]),
+  ].map((row) => row.join(",")).join("\r\n");
+  const href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  h("a", { href, download: "comparison.csv" }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 30000);
+}
+
+function comparison(series, channels, matched) {
+  const total = difference(series.map(({ data }) => data.total));
+  const rows = channels.map((hz) => difference(matched.map((m) => m.get(hz)), hz));
+  const body = h("tbody", {});
+  let sort = 0;
+  let descending = false;
+  const arrows = columns.map(() => h("span", { "aria-hidden": "true" }));
+  const heads = columns.map((label, i) => h("th", { scope: "col" }, button(label, () => {
+    descending = sort === i ? !descending : i !== 0;
+    sort = i;
+    redraw();
+  }, { cls: "link" }), arrows[i]));
+
+  function row({ cells, values: [hz, a, b, delta, percent] }) {
+    return h("tr", {}, h("th", { scope: "row" }, hz === null ? "All selected bands" : mhz(hz)),
+      [a, b].map((n, i) => h("td", {}, n === null ? "n/a" : h("a", { href: search(series[i], cells[i]) }, rate(n)))),
+      h("td", {}, signed(delta)), h("td", {}, percent === null ? "n/a" : `${signed(percent)}%`));
+  }
+  function redraw() {
+    heads.forEach((head, i) => {
+      if (i === sort) head.setAttribute("aria-sort", descending ? "descending" : "ascending");
+      else head.removeAttribute("aria-sort");
+      arrows[i].textContent = i === sort ? (descending ? " ↓" : " ↑") : "";
+    });
+    rows.sort(({ values: a }, { values: b }) => {
+      if (a[sort] === null || b[sort] === null) return (a[sort] === null) - (b[sort] === null) || a[0] - b[0];
+      return (a[sort] - b[sort]) * (descending ? -1 : 1) || a[0] - b[0];
+    });
+    body.replaceChildren(...rows.map(row));
+  }
+  redraw();
+  return h("section", { class: "card scroll" }, h("h2", {}, "Period comparison"),
+    h("p", { class: "quiet" }, "Transmissions per covered hour. Channel rows include the busiest channels from either period. Percentage change is unavailable without coverage in both periods or when Period 1 has a zero rate."),
+    button("Download comparison CSV", () => downloadComparison(series, [total, ...rows])),
+    h("table", { class: "num", "aria-label": "Period totals" },
+      h("thead", {}, h("tr", {}, ["Scope", ...columns.slice(1)].map((label) => h("th", { scope: "col" }, label)))),
+      h("tbody", {}, row(total))),
+    rows.length ? h("table", { class: "num", "aria-label": "Channel comparison" }, h("thead", {}, h("tr", {}, heads)), body) : null);
+}
+
+async function aligned(series, ctx) {
+  const channels = [...new Set(series.flatMap(({ data }) => data.channels.map((c) => c.hz)))];
+  const matched = await Promise.all(series.map(async ({ data, filters }) => {
+    const cells = new Map(data.channels.map((c) => [c.hz, c]));
+    const missing = channels.filter((hz) => !cells.has(hz));
+    if (missing.length) {
+      const extra = await get("/analysis", { ...question(filters), channel: missing }, ctx.signal);
+      if (!extra.complete) throw new Error(extra.message);
+      if (!extra.comparison_channels) throw new Error("Channel comparison is not available yet.");
+      for (const cell of extra.comparison_channels) cells.set(cell.hz, cell);
+    }
+    return cells;
+  }));
+  return comparison(series, channels, matched);
+}
+
 async function render(view, ctx) {
   const status = h("div", { role: "status" }, "Reading the recordings…");
   view.append(...ctx.head(`Compare two periods in ${zone()}. Evening runs from 18:00 to midnight. Band and time ranges exclude the upper edge.`), status);
   try {
-    const choices = await get("/analysis/choices", {}, ctx.signal);
-    const filters = { ...ctx.address.filters };
-    const { form, questions } = controls(filters, choices, ctx);
+    const { form, questions } = await controls(ctx.address.filters, ctx);
+    if (ctx.signal.aborted) return;
     view.insertBefore(form, status);
     const slots = ["First", "Second"].map((title) => h("div", { class: "card period", role: "status" }, `${title}: reading the recordings…`));
     const pair = h("div", { class: "comparisons" }, slots);
     const complete = [];
-    status.replaceChildren(h("span", { class: "quiet small" }, "Choose a count to open its receptions in Search. ¹ Sent counts distinct transmissions in each row. Rates use time recorded in any selected band, counting overlaps once."));
+    status.replaceChildren(h("span", { class: "quiet small" }, "Choose a count to open its receptions in Search. ¹ Sent counts distinct transmissions in each row. Rates use time recorded in any selected band, counting overlaps once. Add kind:signal to compare unknown signals."));
     view.append(pair);
-    // Start with the latest evening by default. Keep each finished period usable
-    // even if the other needs a shorter range. Rescale without replacing a focused link.
-    await Promise.all([1, 0].map(async (i) => {
+    // Keep each finished period usable even if the other needs a shorter range.
+    // Rescale without replacing a focused link.
+    const series = await Promise.all(questions.map(async (filters, i) => {
       const title = i ? "Second" : "First";
-      const filters = questions[i];
       try {
         const data = await get("/analysis", question(filters), ctx.signal);
         if (ctx.signal.aborted) return;
@@ -186,14 +279,22 @@ async function render(view, ctx) {
           pair.style.setProperty(`--max-${key}`, max);
         }
         slots[i].replaceWith(section);
+        return { filters, title, data };
       } catch (error) {
         if (!ctx.signal.aborted) slots[i].replaceChildren(note(`${title}: ${error.message}`));
       }
     }));
     if (ctx.signal.aborted) return;
     if (complete.some((data) => data.loading)) status.append(note("Recordings and copies are still being checked. These figures may change."));
-    if (complete.length === 2 && complete[0].total.covered_seconds !== complete[1].total.covered_seconds) {
-      status.append(note("Unequal coverage. Compare the rates per covered hour."));
+    if (series.every(Boolean)) {
+      const [a, b] = series.map(({ data }) => data.total.covered_seconds);
+      if (a !== b) status.append(note("Unequal coverage. Compare the rates per covered hour."));
+      try {
+        const table = await aligned(series, ctx);
+        if (!ctx.signal.aborted) view.insertBefore(table, pair);
+      } catch (error) {
+        if (!ctx.signal.aborted) status.append(note(error.message));
+      }
     }
   } catch (error) {
     if (!ctx.signal.aborted) status.replaceChildren(note(error.message));
