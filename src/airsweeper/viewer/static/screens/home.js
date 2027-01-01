@@ -256,19 +256,31 @@ function quickFollows(ctx, when) {
 }
 
 function actions(ctx, when) {
-  const action = (label, href, load, extra) => ({
-    load,
-    show: (data) => h("div", {}, h("a", { class: "home-action", href, "aria-label": `${label}: ${count(data.unread)}` },
-      h("span", {}, label), h("b", { class: "num" }, count(data.unread))), extra?.(data)),
+  const action = (label, href, load, extra) => region(ctx, {
+    load: async (signal) => {
+      try {
+        return await load(signal);
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "not_migrated") return { unavailable: true };
+        throw error;
+      }
+    },
+    show: (data) => data.unavailable ? h("p", { class: "quiet small" }, `${label}: not set up`)
+      : h("div", {}, h("a", { class: "home-action", href, "aria-label": `${label}: ${count(data.unread)}` },
+        h("span", {}, label), h("b", { class: "num" }, count(data.unread))), extra?.(data)),
   });
-  return [
-    action("Unread alerts", link("alerts"), (signal) => get("/alerts/count", {}, signal)),
-    action("Unread following items", link("following"), following, ({ empty }) => empty && quickFollows(ctx, when)),
-    action("Open name suggestions", link("tags", { tab: "names" }), async (signal) => {
-      const { suggestions: rows } = await get(suggestions, {}, signal);
-      return { unread: rows.length };
-    }),
-  ];
+  const alerts = action("Unread alerts", link("alerts"), (signal) => get("/alerts/count", {}, signal));
+  const follows = action("Unread following items", link("following"), following, ({ empty }) => empty && quickFollows(ctx, when));
+  const names = action("Open name suggestions", link("tags", { tab: "names" }), async (signal) => {
+    const { suggestions: rows } = await get(suggestions, {}, signal);
+    return { unread: rows.length };
+  });
+  // These tables are optional on read-only search copies. A follow count also runs searches.
+  const more = h("details", { on: { toggle: ({ target }) => {
+    if (target.open) { follows.reload(); names.reload(); }
+  } } }, h("summary", {}, "Following and name suggestions"), follows.node, names.node);
+  alerts.reload();
+  return h("section", { class: "card home-queue" }, h("h2", {}, "Action queue"), alerts.node, more);
 }
 
 export default {
@@ -312,8 +324,6 @@ export default {
     const loadCounts = shared(() => get("/summary/counts", when, ctx.signal));
     const counts = region(plain, totals(when, isNight, loadCounts));
     counts.reload();
-    const queue = card("Action queue", ...actions(plain, when));
-    queue.classList.add("home-queue");
     const status = card("System status", parts(ctx), summaryStatus(when, loadCounts));
     status.classList.add("home-status");
     view.append(
@@ -324,7 +334,7 @@ export default {
       ...(older ? [note("Nothing was recorded last night. This is the newest night with a recording.")] : []),
       counts.node,
       card("Hour by hour", hourly(when, window, loadCounts, loadTimeline)),
-      queue,
+      actions(plain, when),
       card("Heard for the first time", first(when, expanded, heard)),
       card("Top protocols", protocols(when, loadCounts)),
       status,

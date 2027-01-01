@@ -134,6 +134,8 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     expect(protocols.get_by_role("link", name="DMR", exact=True)).to_be_visible()
     expect(status.get_by_text("Faint bursts", exact=True).locator("+ dd")).to_have_text("17")
     expect(status.get_by_text("Energy-only windows", exact=True).locator("+ dd")).to_have_text("3")
+    more = queue.get_by_text("Following and name suggestions", exact=True)
+    press(more)
     expect(queue.get_by_role("link", name="Open name suggestions: 3")).to_be_visible()
     expect(queue.get_by_role("link", name="Unread following items: 0")).to_be_visible()
     press(queue.get_by_text("Find something to follow"))
@@ -171,6 +173,7 @@ def exercise(page: Page, viewer: Viewer, *, keys: bool) -> None:
     )
     page.reload()
     expect(queue.get_by_role("link", name="Unread alerts: 1")).to_be_visible()
+    press(more)
     expect(queue.get_by_role("link", name="Unread following items: 6")).to_be_visible()
     expect(queue.get_by_text("Find something to follow")).to_have_count(0)
 
