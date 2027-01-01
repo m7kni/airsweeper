@@ -502,7 +502,9 @@ def _packets(
 
     mode = decoder.removeprefix("packet-")
     counts = None
-    if mode in listen_fields.MEASUREMENT_READERS:
+    if decoder in _PACKET_SEAMS:
+        raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
+    elif mode in listen_fields.MEASUREMENT_READERS:
         from scipy.signal import resample_poly
 
         target = 48000 if mode == "nav-ident" else channel.rate_hz
@@ -519,8 +521,6 @@ def _packets(
             raw = read(samples, target, mode)
         else:
             raw = read(samples, target, mode, history=history, origin=channel.times[0].start)
-    elif decoder in _PACKET_SEAMS:
-        raw = _seam_packets(meta, channel.iq, channel.rate_hz, decoder, retain)
     elif mode == "iridium":
         raw = listen_fields.packets(
             channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz

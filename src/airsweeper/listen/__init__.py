@@ -572,18 +572,18 @@ def decode_channel(
                 (delay, check, fields, mode, listen_air_cli.VERSION)
                 for delay, check, fields in listen_air_cli.read(iq, rate, mode, hz=hz)
             )
-        else:
-            options = {}
-            if mode == "mains-energy":
-                from airsweeper.detectors.base import Context
+        elif mode == "mains-energy":
+            from airsweeper.detectors.base import Context
 
-                if cut.source_samples is None:
-                    return batch  # Cannot charge an unknown recording extent.
-                options["mains_context"] = Context(
-                    cut.source_centre or cut.centre, cut.rate, cut.source_samples / cut.rate
-                )
+            if cut.source_samples is None:
+                return batch  # Cannot charge an unknown recording extent.
+            context = Context(
+                cut.source_centre or cut.centre, cut.rate, cut.source_samples / cut.rate
+            )
+            reports, batch.checks = packets_with_checks(iq, rate, mode, mains_context=context)
+        else:
             reports, batch.checks = packets_with_checks(
-                iq, rate, mode, start=start_utc, hz=hz, work=work, **options
+                iq, rate, mode, start=start_utc, hz=hz, work=work
             )
         partials: dict[int, int] = {}
         for index, (delay, check, fields, name, version) in enumerate(reports):
