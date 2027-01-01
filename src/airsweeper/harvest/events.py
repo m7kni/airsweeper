@@ -299,7 +299,7 @@ def _seam_packets(meta, iq, rate, decoder, retain, owned=None):
     if decoder == "packet-navtex":
         return listen_navtex.read(iq, rate, "navtex", retain=retain, owned=owned)
     context = Context(meta.centre_hz, meta.rate_hz, meta.seconds)
-    return listen_mains.read(iq, rate, "mains-energy", context=context, retain=retain)
+    return listen_mains.read(iq, rate, "mains-energy", context=context, retain=retain, owned=owned)
 
 
 class LongPacketJoin:
