@@ -400,6 +400,31 @@ curl -fsS "$api/recordings/timeline?$span"
 curl -fsS "$api/summary/counts?$span"
 ```
 
+## Fill missing shapes on existing Unknown rows
+
+Use this optional operator command after the viewer has applied `0108_unknown-shape`.
+It copies measured occupied width and line spacing onto existing Unknown rows without
+rebuilding the index. It leaves non-empty measurements, group membership and refresh
+stamps alone. Rows without matching clear measurements stay as they are.
+
+On a disposable search copy, use the normal viewer configuration with its non-superuser
+`edit_dsn_file`. Keep the loader and refresh worker stopped if you need a pass over an
+unchanging copy. Create a private checkpoint directory once:
+
+```sh
+shape_state=$(mktemp -d)
+airsweeper viewer backfill-unknown-shapes --config viewer.toml \
+    --checkpoint "$shape_state/continue.json" --batch-size 250 --apply
+```
+
+Run the same command until it reports `"done": true`. Each invocation examines up to
+250 existing Unknown rows by default (choose 1 to 1000), even when none can be updated.
+It commits the batch before advancing the checkpoint. After an interruption, run it with
+the same checkpoint. If a batch committed before the checkpoint was saved, it can be
+repeated without writing the same values again. Use a fresh checkpoint for each database
+or to run another pass from the beginning. Keep the checkpoint private and do not share it
+with the command output, which reports only counts and completion.
+
 ## Roll back
 
 Check that the earlier worker can still write to the derived tables. After migration `0061_unknown`, do not restart a worker that copies faint bursts into the unknown signal table. The table now requires a family for every row. Keep the matching viewer and worker running, or move forward to a compatible release.
