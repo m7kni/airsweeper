@@ -87,8 +87,8 @@
 #panel .hex-byte[data-group="info"], #panel .hex-ascii-char[data-group="info"], #panel .hex-pill[data-group="info"] { --span: light-dark(#257de014, #338ced26); }
 #panel .hex-byte[data-group="other"], #panel .hex-ascii-char[data-group="other"], #panel .hex-pill[data-group="other"] { --span: var(--wash); }
 @container (max-width: 440px) {
-  .hex-row { display: block; }
-  .hex-half-row { display: flex; }
-  .hex-half-row + .hex-half-row { margin-left: 0; }
-  .hex-offset-second { display: inline; }
+  #panel .hex-row { display: block; }
+  #panel .hex-half-row { display: flex; }
+  #panel .hex-half-row + .hex-half-row { margin-left: 0; }
+  #panel .hex-offset-second { display: inline; }
 }

@@ -139,6 +139,14 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(inspector.locator('.hex-byte[data-offset="0"]')).to_have_text("41")
     expect(inspector.locator('.hex-ascii-char[data-offset="0"]')).to_have_text("A")
     expect(inspector.locator(".hex-offset").first).to_have_text("0000")
+    # The inspector collapses to 8 bytes per row when its container is narrow.
+    page.evaluate("document.body.style.setProperty('--detail-width', '400px')")
+    expect(inspector.locator(".hex-row").first).to_have_css("display", "block")
+    expect(inspector.locator(".hex-offset-second").first).to_be_visible()
+    page.evaluate("document.body.style.setProperty('--detail-width', '600px')")
+    expect(inspector.locator(".hex-row").first).to_have_css("display", "flex")
+    expect(inspector.locator(".hex-offset-second").first).to_be_hidden()
+    page.evaluate("document.body.style.setProperty('--detail-width', '410px')")
     for label in LABELS["ramses2"]:
         assert label in _pills(panel), label
     # Synchronised hex/ASCII hover and value readout.
