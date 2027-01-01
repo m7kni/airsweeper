@@ -701,6 +701,31 @@ def test_ramses_31da_heater_fan_and_flow_valid_readings():
     persisted(row, "ramses2")
 
 
+def test_ramses_31da_air_quality_percentage_and_faults():
+    body = bytearray(29)
+    body[1:3] = b"\x80\x20"
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["air_quality"] == 0.64
+    assert telemetry["air_quality_basis"] == "co2"
+    assert "air_quality_fault" not in telemetry
+    readings = {item["name"]: item["value"] for item in row["measurements"]}
+    assert readings["air_quality_pct"] == 64.0
+    persisted(row, "ramses2")
+
+    body = bytearray(29)
+    body[1:3] = b"\xf0\x20"
+    row = listen_home.parse_frame(_ram_frame("31DA", bytes(body)))
+    assert row is not None
+    telemetry = row["telemetry"]
+    assert telemetry["air_quality_fault"] == "short_circuit"
+    assert "air_quality" not in telemetry
+    readings = {item["name"]: item["value"] for item in row["measurements"]}
+    assert "air_quality_pct" not in readings
+    persisted(row, "ramses2")
+
+
 def test_ramses_31da_percentage_fields_accept_0x80():
     body = bytearray(29)
     for idx in (19, 20, 23, 24):

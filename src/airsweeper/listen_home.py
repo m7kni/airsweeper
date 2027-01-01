@@ -250,23 +250,7 @@ def _parse_31da(body):
         high = aq_raw[0]
         if high == 0xEF:
             facts["air_quality"] = None
-        elif high in (
-            0xF0,
-            0xF1,
-            0xF2,
-            0xF3,
-            0xF4,
-            0xF5,
-            0x80,
-            0x81,
-            0x82,
-            0x83,
-            0x84,
-            0x85,
-            0xFD,
-            0xFE,
-            0xFF,
-        ):
+        elif high in (0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xFD, 0xFE, 0xFF):
             facts["air_quality_fault"] = {
                 0xF0: "short_circuit",
                 0xF1: "open_circuit",
@@ -274,12 +258,6 @@ def _parse_31da(body):
                 0xF3: "out_of_range_high",
                 0xF4: "out_of_range_low",
                 0xF5: "unreliable",
-                0x80: "short_circuit",
-                0x81: "open_circuit",
-                0x82: "unavailable",
-                0x83: "out_of_range_high",
-                0x84: "out_of_range_low",
-                0x85: "unreliable",
                 0xFD: "stuck_valve",
                 0xFE: "stuck_actuator",
                 0xFF: "other_fault",
