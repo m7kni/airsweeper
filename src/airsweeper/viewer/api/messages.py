@@ -28,18 +28,10 @@ _THREAD_LIMIT = 100
 _THREAD_MOST = 200
 _THREAD_WINDOW = 24 * 60 * 60
 _THREAD_WINDOW_MOST = 7 * 24 * 60 * 60
-_THREAD_TARGETS = frozenset(
-    (
-        "receiver",
-        "destination",
-        "recipient",
-        "group",
-        "talkgroup",
-        "channel",
-        "address",
-        "address-0",
-    )
-)
+_THREAD_SENDERS = frozenset(("sender", "source", "device"))
+_THREAD_GROUP = frozenset(("group", "talkgroup", "channel", "address", "address-0"))
+_THREAD_DIRECT = frozenset(("receiver", "destination", "recipient"))
+_THREAD_TARGETS = _THREAD_GROUP | _THREAD_DIRECT
 _THREAD_META = (
     "type", "function", "speed", "address", "hop_limit", "channel", "blocks", "blocks_received",
     "payload_state", "destination", "source", "pdu_type", "service", "zone", "paging_area",
@@ -170,7 +162,9 @@ async def _thread_rows(
     conn: AsyncConnection, seed: dict[str, Any], limit: int, window: timedelta
 ) -> list[dict[str, Any]]:
     parties = await _thread_parties(conn, seed["id"])
-    target_ids = sorted({p["party_id"] for p in parties if p["role"] in _THREAD_TARGETS})
+    senders = [p for p in parties if p["role"] in _THREAD_SENDERS]
+    targets = [p for p in parties if p["role"] in _THREAD_TARGETS]
+    group_targets = [p for p in targets if p["role"] in _THREAD_GROUP]
     all_ids = sorted({p["party_id"] for p in parties})
     values: dict[str, Any] = {
         "protocol": seed["protocol"],
@@ -179,23 +173,38 @@ async def _thread_rows(
         "seed_t": seed["t"],
         "seed_id": seed["id"],
     }
-    if target_ids:
-        match = (
-            "EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id = ANY(%(ids)s))"
-        )
-        by, values["ids"] = "recipient", target_ids
+    if group_targets:
+        by = "recipient"
+        values["ids"] = sorted({p["party_id"] for p in group_targets})
+        values["roles"] = sorted(_THREAD_GROUP)
+        match = """EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+            AND x.party_id = ANY(%(ids)s) AND x.role = ANY(%(roles)s))"""
+    elif senders and targets:
+        by = "party"
+        values["sender_ids"] = sorted({p["party_id"] for p in senders})
+        values["target_ids"] = sorted({p["party_id"] for p in targets})
+        values["sender_roles"] = sorted(_THREAD_SENDERS)
+        values["target_roles"] = sorted(_THREAD_DIRECT)
+        match = """((EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+                AND x.party_id = ANY(%(sender_ids)s) AND x.role = ANY(%(sender_roles)s))
+            AND EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+                AND x.party_id = ANY(%(target_ids)s) AND x.role = ANY(%(target_roles)s)))
+        OR (EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+                AND x.party_id = ANY(%(target_ids)s) AND x.role = ANY(%(sender_roles)s))
+            AND EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+                AND x.party_id = ANY(%(sender_ids)s) AND x.role = ANY(%(target_roles)s))))"""
+    elif targets:
+        by = "recipient"
+        values["ids"] = sorted({p["party_id"] for p in targets})
+        values["roles"] = sorted({p["role"] for p in targets})
+        match = """EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+            AND x.party_id = ANY(%(ids)s) AND x.role = ANY(%(roles)s))"""
     elif all_ids:
         by = "party"
         values["ids"] = all_ids
-        if len(all_ids) > 1:
-            match = """(SELECT count(DISTINCT x.party_id) FROM event_party x
-                WHERE x.event_id=e.id AND x.party_id = ANY(%(ids)s)) = %(need)s"""
-            values["need"] = len(all_ids)
-        else:
-            match = (
-                "EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id"
-                " AND x.party_id = ANY(%(ids)s))"
-            )
+        values["roles"] = sorted({p["role"] for p in parties})
+        match = """EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id
+            AND x.party_id = ANY(%(ids)s) AND x.role = ANY(%(roles)s))"""
     else:
         by = "channel"
         match = "e.freq_hz IS NOT DISTINCT FROM %(freq)s"
@@ -227,13 +236,13 @@ async def _thread_rows(
         f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             p.name AS protocol,e.fields,e.checked::text AS checked,
             coalesce({content.MARKED},false) AS encrypted,
-            NULL::text AS path,NULL::text AS mp3,
+            r.path,c.mp3,
             (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='message' LIMIT 1) AS text,
             (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value,
                     'party_id',q.id) ORDER BY x.role NOT IN ('sender','source'),x.role,q.scheme,q.value)
                 FROM event_party x JOIN party q ON q.id=x.party_id WHERE x.event_id=e.id) AS parties
             FROM event e JOIN recording r ON r.id=e.recording_id
-            JOIN protocol p ON p.id=e.protocol_id
+            JOIN protocol p ON p.id=e.protocol_id LEFT JOIN call c ON c.event_id=e.id
             WHERE e.id = ANY(%(ids)s) ORDER BY e.t,e.id""",
         {"ids": [one["id"] for one in picked]},
     )

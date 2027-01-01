@@ -107,6 +107,56 @@ def load_threads(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[str, s
     return recording, dict(rows.fetchall())
 
 
+def load_pair_roles(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[str, str]]:
+    """A direct party pair in both directions, a third party, and a group with a message from it."""
+    made = data.Recording(
+        "example-roles", "EX-Receiver-6", datetime(2025, 10, 28, 14, tzinfo=UTC), data.PAGER
+    )
+
+    def dmr(role: str, value: str) -> dict[str, str]:
+        return {"scheme": "dmr-radio", "role": role, "value": value}
+
+    def tetra(role: str, value: str, scheme: str = "tetra-ssi") -> dict[str, str]:
+        return {"scheme": scheme, "role": role, "value": value}
+
+    for second, text, parties in [
+        (1, "A to B", [dmr("sender", "EX-A"), dmr("receiver", "EX-B")]),
+        (2, "B to A", [dmr("sender", "EX-B"), dmr("receiver", "EX-A")]),
+        (3, "B to C", [dmr("sender", "EX-B"), dmr("receiver", "EX-C")]),
+        (4, "C to B", [dmr("sender", "EX-C"), dmr("receiver", "EX-B")]),
+        (5, "A to B again", [dmr("sender", "EX-A"), dmr("receiver", "EX-B")]),
+    ]:
+        made.heard(
+            "dmr-data",
+            second,
+            decoded={
+                "type": "UDT",
+                "payload_state": "complete",
+                "blocks": 1,
+                "text": text,
+                "parties": parties,
+            },
+        )
+    group = tetra("group", "EX-G1", "tetra-group")
+    for second, text, parties in [
+        (10, "to group one", [tetra("sender", "EX-A"), group]),
+        (11, "to group two", [tetra("sender", "EX-B"), group]),
+        (12, "from group", [tetra("sender", "EX-G1", "tetra-group"), tetra("receiver", "EX-C")]),
+    ]:
+        made.heard("tetra", second, decoded={"pdu_type": "SDS", "text": text, "parties": parties})
+    path = folder / "roles.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+    listen_search.sync(pg, path)
+    recording = made.source["uid"][:32]
+    rows = pg.execute(
+        """SELECT d.text,e.event_key FROM event e JOIN recording r ON r.id=e.recording_id
+        JOIN document d ON d.event_id=e.id WHERE r.uid=%s""",
+        (recording,),
+    )
+    return recording, dict(rows.fetchall())
+
+
 def load(pg: psycopg.Connection, folder: Path) -> tuple[str, dict[int, str]]:
     """Return the public recording and the key at each fixture offset in seconds."""
     made = data.Recording(

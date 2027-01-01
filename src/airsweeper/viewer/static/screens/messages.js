@@ -31,7 +31,10 @@ const FORM = {
 };
 const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete", encrypted: "Encrypted" };
 
-const THREAD_TARGETS = ["receiver", "destination", "recipient", "group", "talkgroup", "channel", "address", "address-0"];
+const THREAD_SENDERS = ["sender", "source", "device"];
+const THREAD_GROUPS = ["group", "talkgroup", "channel", "address", "address-0"];
+const THREAD_DIRECT = ["receiver", "destination", "recipient"];
+const THREAD_TARGETS = [...THREAD_GROUPS, ...THREAD_DIRECT];
 let threadChosen = false;
 const PAGER_TYPES = ["pocsag", "flex"];
 const isPager = (type) => PAGER_TYPES.includes(type);
@@ -205,10 +208,15 @@ function reportGallery() {
 /** Which thread a message row belongs to, by the same rule as the service's thread view. */
 export function threadKey(row) {
   const people = row.identities || [];
+  const ids = (list) => [...new Set(list.map((who) => who.id))].sort().join(",");
+  const senders = people.filter((who) => THREAD_SENDERS.includes(who.role));
+  const groups = people.filter((who) => THREAD_GROUPS.includes(who.role));
   const targets = people.filter((who) => THREAD_TARGETS.includes(who.role));
-  const chosen = targets.length ? targets : people;
-  const ids = [...new Set(chosen.map((who) => who.id))].sort();
-  return [row.type, ...ids].join("|") || row.type;
+  if (groups.length) return `${row.type}|to|${ids(groups)}`;
+  if (senders.length && targets.length) return `${row.type}|pair|${ids([...senders, ...targets])}`;
+  if (targets.length) return `${row.type}|to|${ids(targets)}`;
+  if (people.length) return `${row.type}|party|${ids(people)}`;
+  return row.type;
 }
 
 function threadPreview(row) {

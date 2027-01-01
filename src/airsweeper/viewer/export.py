@@ -868,6 +868,100 @@ def _gsmtap(protocol: str, raw: bytes) -> bytes:
     return ip + udp + gsmtap
 
 
+def _field_number(row: dict[str, Any], *names: str) -> float | None:
+    """A numeric decoder field, looking in the row fields and their decoded/facts levels."""
+    raw_fields = row.get("fields")
+    fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        for name in names:
+            value = level.get(name)
+            if value is None or isinstance(value, bool):
+                continue
+            if isinstance(value, int | float) and math.isfinite(value):
+                return float(value)
+            if isinstance(value, str):
+                try:
+                    number = float(value)
+                except ValueError:
+                    continue
+                if math.isfinite(number):
+                    return number
+    return None
+
+
+def _field_text(row: dict[str, Any], *names: str) -> Any:
+    raw_fields = row.get("fields")
+    fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        for name in names:
+            if level.get(name) is not None:
+                return level[name]
+    return None
+
+
+def _loratap(row: dict[str, Any], raw: bytes) -> bytes | None:
+    """Prefix payload bytes with a LoRaTap version 0 header, or None if no frequency is known."""
+    frequency = row.get("freq_hz")
+    if not isinstance(frequency, int | float) or isinstance(frequency, bool):
+        frequency = _field_number(row, "frequency_hz", "freq_hz")
+    if frequency is None or not (0 < frequency <= 0xFFFFFFFF):
+        return None
+    frequency = round(frequency)
+    bandwidth_hz = row.get("bandwidth_hz")
+    if not isinstance(bandwidth_hz, int | float) or isinstance(bandwidth_hz, bool):
+        bandwidth_hz = _field_number(row, "bandwidth_hz", "bandwidth")
+    bandwidth = 0
+    if bandwidth_hz is not None and bandwidth_hz > 0:
+        steps = round(bandwidth_hz / 125_000)
+        if 0 <= steps <= 255:
+            bandwidth = steps
+    factor = _field_number(row, "factor", "spreading_factor", "sf")
+    if factor is None and bandwidth_hz and bandwidth_hz > 0:
+        symbol_rate = _field_number(row, "symbol_rate")
+        if symbol_rate is not None and symbol_rate > 0:
+            factor = round(math.log2(bandwidth_hz / symbol_rate))
+    spreading = int(factor) if factor is not None and 5 <= int(factor) <= 12 else 0
+    snr = row.get("snr_db")
+    if not isinstance(snr, int | float) or isinstance(snr, bool):
+        snr = _field_number(row, "snr_db", "snr")
+    snr_byte = 0
+    if snr is not None and math.isfinite(snr):
+        snr_byte = max(-128, min(127, round(snr * 4))) & 0xFF
+    sync = _field_text(row, "sync", "sync_word")
+    sync_byte = None
+    if isinstance(sync, int) and not isinstance(sync, bool) and 0 <= sync <= 255:
+        sync_byte = sync
+    elif isinstance(sync, str):
+        try:
+            parsed = int(sync, 0)
+        except ValueError:
+            parsed = None
+        if parsed is not None and 0 <= parsed <= 255:
+            sync_byte = parsed
+    if sync_byte is None:
+        sync_byte = 0x34 if (row.get("type") or "").lower() == "lorawan" else 0x12
+    # Version 0 has no coding-rate field: that was added in LoRaTap version 1.
+    header = struct.pack(
+        ">BBHIBBBBBBB",
+        0,  # version
+        0,  # padding
+        15,  # header length in bytes
+        frequency,
+        bandwidth,
+        spreading,
+        255,  # packet RSSI unknown
+        255,  # max RSSI unknown
+        255,  # current RSSI unknown
+        snr_byte,
+        sync_byte,
+    )
+    return header + raw
+
+
 def _pcapng_packet(row: dict[str, Any]) -> tuple[int, bytes] | None:
     """The link type and bytes of one clear row, or None when it has no usable raw frame."""
     if row.get("state") != "present" or row.get("encrypted"):
@@ -886,6 +980,11 @@ def _pcapng_packet(row: dict[str, Any]) -> tuple[int, bytes] | None:
     raw = bytes.fromhex(raw_hex)
     if linktype == 101:
         raw = _gsmtap(str(row.get("type") or ""), raw)
+    elif linktype == 270:
+        wrapped = _loratap(row, raw)
+        if wrapped is None:
+            return None
+        raw = wrapped
     return linktype, raw
 
 

@@ -782,15 +782,31 @@ test("message threads group by recipient or party pair", async () => {
   const who = (role, value) => ({ id: `example::${value}`, role, scheme: "example", value });
   assert.equal(
     threadKey({ type: "pocsag", identities: [who("receiver", "EX-1")] }),
-    "pocsag|example::EX-1",
+    "pocsag|to|example::EX-1",
+  );
+  const ab = threadKey({
+    type: "dmr-data",
+    identities: [who("sender", "EX-1"), who("receiver", "EX-2")],
+  });
+  assert.equal(ab, "dmr-data|pair|example::EX-1,example::EX-2");
+  assert.equal(
+    threadKey({ type: "dmr-data", identities: [who("sender", "EX-2"), who("receiver", "EX-1")] }),
+    ab,
+  );
+  assert.notEqual(
+    threadKey({ type: "dmr-data", identities: [who("sender", "EX-2"), who("receiver", "EX-3")] }),
+    ab,
   );
   assert.equal(
-    threadKey({ type: "dmr-data", identities: [who("sender", "EX-1"), who("receiver", "EX-2")] }),
-    "dmr-data|example::EX-2",
+    threadKey({
+      type: "tetra",
+      identities: [who("sender", "EX-1"), who("group", "EX-G")],
+    }),
+    "tetra|to|example::EX-G",
   );
   assert.equal(
     threadKey({ type: "aprs", identities: [who("sender", "EX-1")] }),
-    "aprs|example::EX-1",
+    "aprs|party|example::EX-1",
   );
 });
 

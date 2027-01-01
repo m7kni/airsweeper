@@ -42,7 +42,7 @@ The viewer checks a file each time that a download starts. If an item whose cont
 
 JSONL writes one JSON object for each row, with no wrapper, so line tools such as `jq` can read it. Each line has the same row fields as JSON.
 
-PCAPNG writes a Section Header Block, one Interface Description Block for each link type in use, and one Enhanced Packet Block for each clear raw frame. The link type follows the protocol: Bluetooth LE advertising, IEEE 802.15.4 without FCS, Z-Wave R1/R2, LoRaTap, AX.25, and GSMTAP over UDP port 4729 for GSM, TETRA, DMR and DECT. Rows without raw bytes, and encrypted or withheld frames, are skipped; `skipped` in the export status counts them.
+PCAPNG writes a Section Header Block, an Interface Description Block for each supported link type, and one Enhanced Packet Block for each clear raw frame. The link type follows the protocol: Bluetooth LE advertising, IEEE 802.15.4 without FCS, Z-Wave R1/R2, LoRaTap, AX.25, and GSMTAP over UDP port 4729 for GSM, TETRA, DMR and DECT. A LoRaTap version 0 header is added around stored LoRa, LoRaWAN, Meshtastic and MeshCore payload bytes, with frequency, bandwidth, spreading factor, SNR and sync word where the row has them. Rows without raw bytes or a known frequency, and encrypted or withheld frames, are skipped; `skipped` in the export status counts them.
 
 ## Limits
 

@@ -1709,8 +1709,98 @@ def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
             assert struct.unpack_from("!H", data, 22)[0] == 4729
             assert data[28] == 2 and data[29] == 4
             assert data.endswith(raw)
+        elif linktype == 270:
+            assert data[:4] == b"\x00\x00\x00\x0f"
+            assert data[15:] == raw
         else:
             assert data == raw
+
+
+def test_pcapng_loratap_header_and_payload(exports: Exports) -> None:
+    mesh = b"\x14MESH-PAYLOAD"
+    lora = b"\x08LORA-PAYLOAD"
+    missing = b"NO-FREQUENCY-PAYLOAD"
+    recording = _load_extra(
+        exports,
+        "pcapng-loratap",
+        [
+            (
+                "meshtastic",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "snr_db": 8.5,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": mesh.hex(),
+                        "bandwidth_hz": 125_000,
+                        "factor": 9,
+                        "coding_rate": "4/5",
+                        "sync": "0x2b",
+                        "symbol_rate": 244.140625,
+                    },
+                },
+            ),
+            (
+                "lora",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "snr_db": -5.25,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": lora.hex(),
+                        "bandwidth_hz": 250_000,
+                        "factor": 8,
+                        "sync": "0x12",
+                    },
+                },
+            ),
+            (
+                "lora",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": missing.hex(),
+                        "bandwidth_hz": 500_000,
+                        "factor": 7,
+                    },
+                },
+            ),
+        ],
+    )
+    exports.world.pg.execute(
+        "UPDATE radio.event SET freq_hz=0 WHERE raw=decode(%s,'hex')", (missing.hex(),)
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 1 and missing not in content
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    assert 270 in links
+    packets: list[bytes] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert links[interface] == 270 and caplen == origlen
+        packets.append(body[20 : 20 + caplen])
+    assert len(packets) == 2
+    for payload, bandwidth, spreading, snr, sync in [
+        (mesh, 1, 9, 34, 0x2B),
+        (lora, 2, 8, 235, 0x12),
+    ]:
+        packet = next(data for data in packets if data.endswith(payload))
+        assert len(packet) == 15 + len(payload)
+        version, padding, length, frequency, bw, sf, prssi, mrssi, crssi, snr_byte, sync_byte = (
+            struct.unpack(">BBHIBBBBBBB", packet[:15])
+        )
+        assert (version, padding, length) == (0, 0, 15)
+        assert (frequency, bw, sf) == (433_000_000, bandwidth, spreading)
+        assert (prssi, mrssi, crssi) == (255, 255, 255)
+        assert (snr_byte, sync_byte) == (snr, sync)
+        assert packet[15:] == payload
 
 
 def test_pcapng_refuses_a_row_that_turns_encrypted(exports: Exports) -> None:

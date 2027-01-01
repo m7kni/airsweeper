@@ -166,6 +166,63 @@ def test_handset_texts_keep_header_state_without_inventing_text(tmp_path: Path) 
                 assert row["identities"] == complete["identities"]
 
 
+def test_threads_match_roles_and_withhold_stored_paths(tmp_path: Path) -> None:
+    if os.getenv("TEST_PARADEDB") != "1":
+        pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
+    with servers.paradedb() as (_, dsn), servers.connect(dsn) as pg:
+        listen_search.initialise(pg)
+        threads, texts = messages.load_threads(pg, tmp_path)
+        roles, role_keys = messages.load_pair_roles(pg, tmp_path)
+        named = texts[messages.THREAD_TEXTS["pocsag"][0]]
+        pg.execute(
+            """UPDATE radio.document d SET text=r.path FROM radio.event e
+            JOIN radio.recording r ON r.id=e.recording_id
+            WHERE d.event_id=e.id AND e.event_key=%s""",
+            (named,),
+        )
+        reader = servers.reader(pg, dsn)
+        with pg.transaction():
+            for group in migrate.SCHEMAS:
+                migrate.apply(pg, group)
+            migrate._let_read(pg, servers.READER)
+        with servers.viewer(tmp_path, reader) as url:
+
+            def get(path: str, **params):
+                with urlopen(f"{url}api/v1/{path}?{urlencode(params)}", timeout=5) as reply:
+                    return json.load(reply)
+
+            def thread(recording: str, key: str, **params):
+                return get(f"items/{key}/thread", recording=recording, **params)
+
+            # A document naming its own recording path stays hidden in the thread, as in the item.
+            found = thread(threads, texts[messages.THREAD_TEXTS["pocsag"][1]])
+            by_key = {item["key"]: item for item in found["items"]}
+            assert by_key[named]["text"] is None and by_key[named]["text_state"] == "hidden"
+            assert "example-threads.iq" not in json.dumps(found)
+            [part] = get(f"items/{named}", recording=threads)["texts"]
+            assert part["hidden"] and part["text"] is None
+
+            # A direct thread follows the pair in both directions, never a third party.
+            pair = thread(roles, role_keys["A to B"])
+            assert pair["thread"]["by"] == "party"
+            assert [one["text"] for one in pair["items"]] == [
+                "A to B",
+                "B to A",
+                "A to B again",
+            ]
+            reverse = thread(roles, role_keys["B to A"])
+            assert [one["key"] for one in reverse["items"]] == [one["key"] for one in pair["items"]]
+            third = thread(roles, role_keys["B to C"])
+            assert [one["text"] for one in third["items"]] == ["B to C", "C to B"]
+            assert "A to B" not in json.dumps(third)
+
+            # A group thread only matches the group as recipient, not when it is the sender.
+            group = thread(roles, role_keys["to group one"])
+            assert group["thread"]["by"] == "recipient"
+            assert [one["text"] for one in group["items"]] == ["to group one", "to group two"]
+            assert "from group" not in json.dumps(group)
+
+
 def test_message_threads_follow_recipient_or_pair_and_redact(tmp_path: Path) -> None:
     if os.getenv("TEST_PARADEDB") != "1":
         pytest.skip("set TEST_PARADEDB=1 with Docker and the search extra")
