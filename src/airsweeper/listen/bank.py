@@ -125,6 +125,15 @@ def extract(
     return paths
 
 
+def extract_band(cut: Cut, folder: Path) -> Path:
+    """Stage the contiguous band once, keeping its RF centre and sample clock."""
+    path = folder / f"{cut.centre}.iq"
+    with path.open("wb") as stream:
+        for block in _blocks(cut, 1 << 19):
+            stream.write(block.tobytes())
+    return path
+
+
 def stretches(iq: IQ) -> Iterator[tuple[int, int]]:
     """Only split on sustained silence or broad, noise-like samples.
 

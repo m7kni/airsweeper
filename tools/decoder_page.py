@@ -441,8 +441,8 @@ MODE_NOTES = {
         "checked packet boundaries only. See [fallback limits](listen.md#writing-results-from-a-recording)",
         "Public signalling fields. Fallback: measured bulletin fields and clear geographic "
         "SafetyNET service and priority only; no text, addresses or frame bytes",
-        "Coordinator tested installed fallback on private recordings: only bulletin observations "
-        "confirmed. SafetyNET headers tested on invented frames at 1 dB Es/N0",
+        "Coordinator independently confirmed geographic SafetyNET service and priority from the "
+        "installed fallback on private recordings, with no message output. Synthetic headers at 1 dB Es/N0",
     ),
     "inmarsat-aero-1200": Detail(
         "Inmarsat Aero at 1200 bit/s",
@@ -458,8 +458,8 @@ MODE_NOTES = {
     ),
     "iridium": Detail(
         "Iridium satellite signalling",
-        "External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing",
-        "Checked broadcast fields or measured simplex timing. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
+        "External burst extraction and parser; standalone listen reads the available band, including simplex",
+        "Checked broadcast and time fields. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice",
         "Fixture checks; no image reception proof",
     ),
     "sat-telemetry": Detail(
@@ -1010,7 +1010,9 @@ TABLE = (
 def mode_list(modes: list[str]) -> str:
     rates: dict[int | None, list[str]] = defaultdict(list)
     for mode in modes:
-        rates[LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES else None].append(mode)
+        # Standalone Iridium uses the recording rate, not the tuned reader's rate.
+        rate = LISTEN_DEVICES[mode][1] if mode in LISTEN_DEVICES and mode != "iridium" else None
+        rates[rate].append(mode)
     return (
         "; ".join(
             code_list(names) + (f" ({rate / 1000:g} kS/s)" if rate else "")

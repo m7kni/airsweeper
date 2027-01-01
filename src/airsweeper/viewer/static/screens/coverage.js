@@ -91,23 +91,40 @@ function summary(data, run, filters) {
       anchor("Back to search", link("search", { filters }))));
 }
 
+function coverageTable(title, headings, rows) {
+  return h("table", { "aria-label": title },
+    h("thead", {}, h("tr", {}, headings.map((label) => h("th", { scope: "col" }, label)))),
+    h("tbody", {}, rows.map(([name, ...values]) => h("tr", {},
+      h("th", { scope: "row" }, name), values.map((value) => h("td", {}, value))))));
+}
+
 function vectorIndex(replica) {
-  const { matched, orphaned, documents } = replica;
+  const { matched, orphaned, incompatible = 0, health_as_of: asOf, model_health: models, passages } = replica;
+  const missing = passages && Object.values(passages).some((row) => row.matched < row.possible);
+  const measured = instant(asOf);
+  const minutes = measured === null ? 0 : Math.floor((Date.now() - measured) / 60_000);
   return h("section", { class: "card scroll" }, h("h2", {}, "Shared vector index"),
     h("p", {}, "Indexing and typed queries share one budget with the listener."),
-    documents && h("div", {},
-      h("p", {}, `${count(matched)} matched vectors · ${count(orphaned)} orphaned (no current document hash)`),
-      replica.vectors_sampled && note(`Vector counts cover the first ${count(matched + orphaned)} vectors by hash, not the whole index.`),
-      orphaned > (matched + orphaned) / 10 && note("More than 10% of the checked vectors have no matching document and may be stale."),
-      h("p", { class: "quiet" }, "An unmatched vector can also be a cached query or an indexed passage whose text differs from the full document."),
-      h("table", { "aria-label": "Document hash coverage" },
-        h("thead", {}, h("tr", {}, ["Document kind", "With a matching vector", "Checked", "Coverage"].map((title) => h("th", { scope: "col" }, title)))),
-        h("tbody", {}, Object.entries(documents).map(([kind, row]) => h("tr", {},
-          h("th", { scope: "row" }, kind === "message" ? "Message" : "Transcript"),
-          h("td", {}, count(row.matched)), h("td", {}, count(row.possible)), h("td", {}, row.percent == null ? "Not applicable" : `${count(row.percent)}%`))))),
-      h("p", { class: "quiet" }, `${replica.documents_sampled ? "Only the first documents by hash were checked. " : ""}A match is to any stored model, not necessarily the one used for meaning search.`)),
-    replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${stamp(replica.as_of)}.`),
-    replica.models.map((model) => h("p", {}, `${model.name} (${count(model.dimensions)} dimensions): ${model.texts == null ? "Pending" : count(model.texts)} stored vectors`)));
+    asOf && h("p", { class: "quiet" }, "Whole index as of ", h("time", { datetime: asOf }, stamp(asOf)),
+      minutes > 0 ? ` · ${count(minutes)} min ago` : ""),
+    minutes >= 6 && note("The last whole-index count may be out of date. Refresh coverage to check again."),
+    replica.health_pending && note("Waiting for the viewer worker’s first whole-index count."),
+    passages && h("div", {},
+      h("p", {}, `${count(matched)} matched vectors`, orphaned != null && ` · ${count(orphaned)} orphaned (no matching current passage)`),
+      incompatible > 0 && h("p", { class: "quiet" }, `${count(incompatible)} vectors share a passage hash but have no matching model and dimensions.`),
+      replica.vectors_sampled && note("Vector counts cover a sample by hash, not the whole index."),
+      replica.passages_sampled && note("Only a sample of passages was checked. Unmatched vectors cannot be classified against this sample."),
+      missing && note("Some current passages have no compatible vector."),
+      h("p", { class: "quiet" }, "Retained vectors can be cached queries or older passages. They do not mean current text is missing."),
+      coverageTable("Passage coverage", ["Passage kind", "With a matching vector", "Distinct passages", "Coverage"],
+        Object.entries(passages).map(([kind, row]) => [kind === "message" ? "Message" : "Transcript",
+          count(row.matched), count(row.possible), row.percent == null ? "Not applicable" : `${count(row.percent)}%`])),
+      h("p", { class: "quiet" }, "Coverage can use any compatible model, not necessarily the one used for meaning search.")),
+    models?.length ? coverageTable("Vector coverage by model", ["Model", "Matched", "Orphaned", "Incompatible"],
+      models.map((model) => [model.dimensions == null ? model.name : `${model.name} (${count(model.dimensions)} dimensions)`,
+        count(model.matched), count(model.orphaned), count(model.incompatible)])) : !asOf && h("div", {},
+      replica.as_of && h("small", { class: "quiet" }, replica.as_of === "pending" ? "Waiting for the viewer worker." : `Stored totals counted ${stamp(replica.as_of)}.`),
+      replica.models.map((model) => h("p", {}, `${model.name} (${count(model.dimensions)} dimensions): ${model.texts == null ? "Pending" : count(model.texts)} stored vectors`))));
 }
 
 function hourly(day, select, signal) {
@@ -189,9 +206,11 @@ function render(view, ctx) {
         || data.rows.find((row) => ["Message", "Transcript"].includes(row.field))?.day
         || data.rows[0]?.day || dateOf(Date.now());
       const waiting = !data.enabled && data.preview.rows.some((row) => row.waiting > 0);
+      const missing = data.enabled && data.preview.rows.some((row) => row.ready < row.possible);
       content.replaceChildren(...(data.loading ? [note(`Coverage is incomplete. ${count(data.counted)} of ${count(data.recordings)} recordings counted, ${count(data.failures)} failed. Waiting for the viewer worker.`)] : []),
         h("div", { class: "two" }, batch, draft || choices(data, run, changed)),
         ...(waiting ? [note("Meaning indexing is off. Eligible passages are waiting for vectors.")] : []),
+        ...(missing ? [note("Some eligible passages have no vector for the selected model.")] : []),
         ...(replica ? [vectorIndex(replica)] : []),
         hourly(hourDay, (value) => { hourDay = value; ctx.remember({ hourDay }); }, ctx.signal),
         ...(data.as_of ? [h("p", { class: "quiet" }, `Oldest recording count: ${stamp(data.as_of)}. Speech changes can take a worker pass to appear.`)] : []),

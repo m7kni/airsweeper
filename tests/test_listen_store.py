@@ -647,7 +647,6 @@ def test_reader_metadata(tmp_path):
 
 def test_replay_matches_clean_export(tmp_path, monkeypatch):
     """An independent model of the rows, including coincident calls on one slot."""
-    import hashlib
     import random
     from datetime import UTC, datetime, timedelta
 
@@ -794,6 +793,31 @@ def test_replay_matches_clean_export(tmp_path, monkeypatch):
         "replay.db", replay + [job for job in replay if not job[2]["positions"]], 5
     )
 
+
+def test_aprs_reuses_legacy_checkpoint(tmp_path, monkeypatch):
+    import hashlib
+    from datetime import UTC, datetime
+
+    from airsweeper import listen
+
+    source = tmp_path / "invented.iq"
+    source.touch()
+    hz = 440_000_000
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    cut = listen.Cut(
+        source,
+        start,
+        48000,
+        hz,
+        48000,
+        "cf32_le",
+        1.0,
+        0,
+        4800,
+        (),
+        "test",
+        source_samples=9600,
+    )
     # Freeze the loose export key as it was before recording metadata was added.
     out = tmp_path / "old"
     out.mkdir(mode=0o700)
