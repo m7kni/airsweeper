@@ -453,8 +453,8 @@ Check that you may receive at the chosen centre and at 48 and 96 kHz above it.
 Pin holds the first centre. Resume cycles through all three. The viewer cannot choose
 other frequencies. This mode discards samples and does not accept `--spool`.
 A planned recording takes priority. Restart the agent after it yields the receiver or
-reports a connection or input failure. The assignment path was tested with an invented
-Airspy input, not hardware.
+reports a connection or input failure. See the [Airspy R2 viewer checks](../radios.md#airspy-r2-viewer-checks)
+for the configured agent's assignment evidence and its limits.
 
 The Queues panel counts work across the viewer, harvest, transcription and embedding stores.
 It can pause and resume a viewer job between committed steps. A pause puts the job back in
@@ -1321,8 +1321,9 @@ to stream a selected receiver. The sample clock then runs between commands. End 
 it. Combine `--pinned` with `--roving` to run a watchlist on other radios at the same time.
 The pinned label, planned recordings and other live users take precedence. The roving pool checks
 presence and claims again for each slice and retries a failed slice on a different eligible radio.
-A configured antenna cannot be overridden by its watchlist tag. These paths have been exercised
-with invented inputs and a stand-in library, not hardware.
+A configured antenna cannot be overridden by its watchlist tag. These command-line paths were exercised
+with invented inputs and a stand-in library. The [Airspy R2 viewer checks](../radios.md#airspy-r2-viewer-checks)
+cover Operations assignments for a configured agent.
 
 Streaming drivers return an iterator from `start(config)`. One owner reads it and applies controls
 between chunks. An index jump signals loss, not silence. The recording wrapper refuses to publish

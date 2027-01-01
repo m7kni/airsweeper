@@ -39,8 +39,8 @@ Radios sharing a pass divide the work. If the wider radio covers the whole range
 Airspy R2 and Mini use a continuous callback for live and agent sessions. A reported loss fails
 the session rather than joining samples across the gap. The RTL-SDR program runs without a sample
 limit. It cannot change tuning or gain in place, so open another session for those changes. Neither
-driver restarts for a recording trigger. For these drivers, tests of [live use](viewer/live.md), recording triggers,
-in-place retuning and sharing an agent input used stand-ins, not real radios.
+driver restarts for a recording trigger. The [Airspy R2 viewer checks](#airspy-r2-viewer-checks) used
+hardware. Airspy Mini and RTL-SDR live and agent tests used stand-ins.
 
 Airspy R2, Mini and RTL-SDR in tuner mode cover 24 MHz to 1,766 MHz. For unsupported radios, [import](operations.md#import-recordings) what other programs record as SigMF.
 
@@ -52,6 +52,21 @@ passed. Pauses of 0.16 to 2.75 seconds between watches mean this was not an unin
 after a forced stop was checked separately.
 
 In an Airspy R2 sweep with the published `:main` image, the radio was unplugged and plugged back in mid-pass. The recorder reported a USB error, retried after 2 s and 4 s, and resumed without intervention. It completed all 36 ten-second slices with no lost samples reported. The container needed a [USB bus bind mount and device rule](getting-started.md#keep-usb-access-after-reconnecting) to see the reconnected radio.
+
+### Airspy R2 viewer checks
+
+Receive-only checks used an isolated amd64 candidate image with networking off and `bias_t = false` in
+the settings. Aerial power off was a setting, not a measurement.
+
+- **Operations:** The configured agent ran at 2.5 MS/s. In two pin and resume cycles, the page confirmed
+  that the receiver held one tuning when pinned and returned to three when resumed. A clean interrupt
+  released the receiver. Neither unplugging the receiver nor losing the database during an assignment
+  was tested.
+- **Live:** At the same sample rate, Chromium carried wideband FM stereo audio and waterfall updates
+  during a 30-second recording and accepted a retune. Audio kept streaming on Search while the
+  waterfall stopped, then the waterfall returned on Live. The recording showed no clipping.
+  Dropped samples were not counted. Listening by ear, a second receiver, CW and takeover by a planned
+  recording were not checked.
 
 ## Native receivers
 
