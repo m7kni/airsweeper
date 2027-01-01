@@ -135,7 +135,10 @@ def test_wmbus_header_formats(monkeypatch, ci):
         assert item.get("protected") is True
         assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(item)
         assert frames and all(frame.encrypted is True for _, frame, _ in frames)
-        assert not rows
+        [row] = rows
+        header = row[2]
+        assert header.get("protected") is True and header["ci"] == ci and header["complete"]
+        assert not {"body_hex", "frame_hex", "records", "measurements"}.intersection(header)
 
 
 def _clear_wire(body, layout="B"):

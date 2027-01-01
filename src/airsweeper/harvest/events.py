@@ -672,6 +672,31 @@ def _aprs_fix(decoded: dict) -> tuple[float, float] | None:
     return None
 
 
+_DMR_CLEAR_FIELDS = (
+    "protected",
+    "type",
+    "slot_type",
+    "slot",
+    "colour",
+    "level_db",
+    "width_hz",
+    "crc",
+    # Who sent an encrypted message, to whom and how much. Never its content.
+    "source",
+    "destination",
+    "group",
+    "sap",
+    "extended_sap",
+    "packet_format",
+    "manufacturer",
+    "algorithm",
+    "key_id",
+    "blocks",
+    "sequence",
+    "payload_state",
+)
+
+
 def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> list[Event]:
     from airsweeper import listen_store
     from airsweeper.listen_fields import clear_headers
@@ -698,10 +723,13 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                 output.append(("messages", marked))
             continue
         if decoded.get("encrypted") or decoded.get("protected"):
-            if mode == "dmr" and not check:
-                continue
-            # Who sent it, to whom and how it was protected, never its payload.
-            decoded = clear_headers(decoded)
+            if mode == "dmr":
+                if not check:
+                    continue
+                decoded = {key: decoded[key] for key in _DMR_CLEAR_FIELDS if key in decoded}
+            else:
+                # Who sent it, to whom and how it was protected, never its payload.
+                decoded = clear_headers(decoded)
         if decoded.get("certainty") == "measured" and not check:
             item.update(
                 timing="measurement",
