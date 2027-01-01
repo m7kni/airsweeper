@@ -351,9 +351,6 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
     scene.write_scene(tmp_path, "invented", iq.astype("c8"), hz, rate)
     path = tmp_path / "results" / "harvest.db"
     args = [
-        "harvest",
-        "--data",
-        str(path.parent),
         "--jobs",
         "1",
         "--worker-timeout",
@@ -362,7 +359,17 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
         f"{hz}:{width}:packet-{mode}",
         str(tmp_path / "invented.sigmf-meta"),
     ]
-    assert cli.main([*args, "--retain"]) == 0
+    assert cli.main(["harvest", "--data", str(path.parent), *args, "--retain"]) == 0
+    if mode == "vdl2":
+        # Without the opt-in, harvest still checks frames but saves only counts.
+        summary = tmp_path / "summary"
+        assert cli.main(["harvest", "--data", str(summary), *args]) == 0
+        with closing(sqlite3.connect(summary / "harvest.db")) as db:
+            assert db.execute("SELECT sum(passed), sum(failed) FROM packet_checks").fetchone() == (
+                len(expected),
+                1,
+            )
+            assert not db.execute("SELECT 1 FROM messages").fetchone()
     with closing(sqlite3.connect(path)) as db:
         local = db.execute(
             "SELECT passed, raw, json_extract(fields, '$.decoded.frame_hex') FROM messages ORDER BY utc"
@@ -378,15 +385,6 @@ def test_clear_frame_roundtrip(mode, postgres, tmp_path, monkeypatch):
     assert [raw_hex for _, _, raw_hex in local] == [
         raw.hex() if raw is not None else None for raw in expected
     ]
-
-    if mode == "vdl2":
-        # Same saved frames without the explicit content opt-in.
-        summary = tmp_path / "summary"
-        assert cli.main([*args[:2], str(summary), *args[3:]]) == 0
-        with closing(sqlite3.connect(summary / "harvest.db")) as db:
-            assert db.execute("SELECT passed, raw FROM messages ORDER BY utc").fetchall() == [
-                (1, None)
-            ] * len(expected)
 
 
 def test_partial_raw_replica(postgres, tmp_path):
