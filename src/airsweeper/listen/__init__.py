@@ -652,6 +652,14 @@ def decode_channel(
                     and "latitude" in fields
                 ):
                     positions.append(_packet_position(row, mode, fields))
+                elif (
+                    mode in ("lora", "meshtastic", "meshcore")
+                    and (position_format := fields.get("position_format"))
+                    in listen_store.POSITION_CHECKS
+                    and "latitude" in fields
+                    and "longitude" in fields
+                ):
+                    positions.append(_packet_position(row, position_format, fields))
                 else:
                     batch.messages.append(row)
             else:

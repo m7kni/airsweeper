@@ -19,7 +19,7 @@ const kinds = {
   "knx-serial-or-domain": "KNX serial number or domain", "lj1200-address": "LJ-1200 address",
   "lj1200-site": "LJ-1200 site", lorawan: "LoRaWAN device", "lorawan-netid": "LoRaWAN network",
   "mains-energy": "Mains energy device",
-  mdc1200: "MDC1200 unit", meshtastic: "Meshtastic node", mmsi: "Maritime identity (MMSI)",
+  mdc1200: "MDC1200 unit", meshcore: "MeshCore node", meshtastic: "Meshtastic node", mmsi: "Maritime identity (MMSI)",
   "nav-ident": "Navigation beacon", navtex: "NAVTEX station",
   "p25-system": "P25 system", pocsag: "POCSAG pager", ramses2: "RAMSES II device",
   registration: "Aircraft registration",

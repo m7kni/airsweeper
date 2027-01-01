@@ -123,8 +123,21 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         *_LORA_PHY,
         *_names("device_address dev_addr device_eui join_eui network_id direction port"),
     ),
-    "meshtastic": (*_LORA_PHY, *_names("source destination packet_id channel_hash next_hop relay")),
-    "meshcore": _LORA_PHY,
+    "meshtastic": (
+        *_LORA_PHY,
+        *_names(
+            """source destination packet_id channel_hash channel next_hop relay
+            hop_limit hop_start want_ack via_mqtt port portnum node_id long_name
+            short_name hw_model role telemetry_variant store_forward_type precision_bits"""
+        ),
+    ),
+    "meshcore": (
+        *_LORA_PHY,
+        *_names(
+            """route_type payload_type payload_version path_hops path_hash_size
+            channel_hash channel node_type node_name public_key"""
+        ),
+    ),
     # Public broadcast system metadata.
     "lte": _names("pci plmn plmns tac cell_id band"),
     "nr": _names("pci plmn plmns tac cell_id band"),
