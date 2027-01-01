@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -632,6 +633,52 @@ def test_redaction_padding_stays_bounded(exports: Exports, format_: str) -> None
     reply = exports.client.get(found["file"])
     assert reply.status_code == 200 and len(reply.content) == found["bytes"]
     assert text not in reply.text
+
+
+@pytest.mark.parametrize("format_", ["json", "csv"])
+def test_redaction_keeps_the_disk_reserve(
+    exports: Exports, monkeypatch: pytest.MonkeyPatch, format_: str
+) -> None:
+    pg = exports.world.pg
+    items = exports.items(
+        "e.kind='message' AND EXISTS(SELECT FROM radio.document d "
+        "WHERE d.event_id=e.id AND d.part='message')"
+    )[:4]
+    made = exports.ask(format=format_, items=items)
+    assert exports.claim() == UUID(made["id"])
+    exports.finish(made)
+    exports.tidy()
+    found = exports.show(made)
+    path = exports.folder / f"{made['id']}.{format_}"
+    original = path.read_bytes()
+    pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (items[0]["key"],))
+    # CSV writes the rewritten file and a full-sized padded copy beside it.
+    needed = found["bytes"] * (2 if format_ == "csv" else 1)
+
+    monkeypatch.setattr(
+        export.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(free=needed + export.SPARE_BYTES - 1),
+    )
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 503
+    assert reply.json()["error"]["code"] == "disk_full"
+    assert path.read_bytes() == original
+    assert {one.name for one in exports.folder.iterdir()} <= {
+        path.name,
+        f"{made['id']}.withheld",
+        f"{made['id']}.redact",
+    }
+
+    monkeypatch.setattr(
+        export.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(free=needed + export.SPARE_BYTES),
+    )
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200, reply.text
+    assert len(reply.content) == found["bytes"]
+    assert path.stat().st_size == found["bytes"]
 
 
 def test_a_row_without_content_is_no_reason_to_refuse(exports: Exports) -> None:

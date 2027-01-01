@@ -538,12 +538,17 @@ def withheld(settings: Settings, number: UUID) -> Path:
     return folder(settings) / f"{number}.withheld"
 
 
+def _reserve(folder: Path, extra: int) -> None:
+    """Refuse to write "extra" bytes when the disk would be left below its export reserve."""
+    if shutil.disk_usage(folder).free < extra + SPARE_BYTES:
+        raise Problem("disk_full", "The disk for exports is nearly full.", 503, retry=True)
+
+
 def _put(place: Path, size: int, data: bytes) -> int:
     """Write after the first "size" bytes, which were saved with the job. Gives the new size."""
     if size + len(data) > MOST_BYTES:
         raise Problem("too_large", f"A file can have up to {MOST_BYTES >> 30} GiB.")
-    if shutil.disk_usage(place.parent).free < len(data) + SPARE_BYTES:
-        raise Problem("disk_full", "The disk for exports is nearly full.")
+    _reserve(place.parent, len(data))
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
     with os.fdopen(os.open(place, flags, 0o600), "r+b") as file:
         fcntl.flock(file, fcntl.LOCK_EX)  # a worker that was thought dead may still write
@@ -1313,6 +1318,8 @@ def _redact(
         info = target.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_size != expected:
             raise Problem("file_changed", "The file of this export was changed.")
+        # JSON pads its rewritten copy in place; CSV writes a padded copy beside it.
+        _reserve(here, expected * (2 if format_ == "csv" else 1))
         fd, raw_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
         raw = Path(raw_name)
         final = None
@@ -1336,6 +1343,7 @@ def _redact(
             if padding < 0:
                 raise Problem("file_changed", "The file of this export was changed.")
             if format_ == "json":
+                _reserve(here, padding)
                 with raw.open("r+b") as output:
                     output.seek(0, os.SEEK_END)
                     end = output.tell()
@@ -1355,6 +1363,7 @@ def _redact(
                     raise Problem("file_changed", "The file of this export was changed.")
                 os.replace(raw, target)
             elif padding:
+                _reserve(here, expected)
                 fd, final_name = tempfile.mkstemp(prefix=f"{number}.", dir=here)
                 final = Path(final_name)
                 with raw.open("rb") as source, os.fdopen(fd, "wb") as output:
