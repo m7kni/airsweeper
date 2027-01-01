@@ -43,9 +43,12 @@ class Element extends EventTarget {
   attributes = new Map();
   dataset = {};
   parent = null;
-  hidden = false;
   open = false;
   style = { setProperty() {} };
+  classList = { add: (...tokens) => {
+    const existing = this.getAttribute("class")?.match(/\S+/g) || [];
+    this.setAttribute("class", [...new Set([...existing, ...tokens])].join(" "));
+  } };
   constructor(tag) {
     super();
     this.tag = tag;
@@ -73,7 +76,6 @@ class Element extends EventTarget {
   }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
-    if (name === "hidden") this.hidden = true;
     if (name === "value") this.value = String(value);
   }
   removeAttribute(name) {
@@ -84,6 +86,13 @@ class Element extends EventTarget {
   }
   get id() {
     return this.getAttribute("id") ?? "";
+  }
+  get hidden() {
+    return this.attributes.has("hidden");
+  }
+  set hidden(value) {
+    if (value) this.setAttribute("hidden", "");
+    else this.removeAttribute("hidden");
   }
   get isConnected() {
     return this === document.body || Boolean(this.parent?.isConnected);
@@ -467,13 +476,18 @@ test("a failed save keeps the dialog, the typed value and the reason, and can be
     title: "Name EX-101", body: field("Name", { name: "name" }),
     onSave: async () => { if (fail) throw new Error("That name is taken."); },
   });
+  const problem = box.querySelector("[role=alert]");
+  assert.equal(problem.hidden, false);
+  assert.equal(problem.textContent, "");
   box.querySelector("input").value = "Example";
   await enter(box);
   assert.equal(box.open, true);
   assert.equal(box.querySelector("input").value, "Example");
-  assert.match(box.textContent, /That name is taken/);
+  assert.equal(problem.textContent, "That name is taken.");
+  assert.equal(problem.hidden, false);
   fail = false;
   await enter(box);
+  assert.equal(problem.textContent, "");
   assert.equal(box.open, false);
 });
 
