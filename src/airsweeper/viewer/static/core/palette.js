@@ -67,8 +67,14 @@ function show(screens) {
   }
   input.addEventListener("input", draw);
   box.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing) return;
     const target = event.target;
+    // Chromium clears a filled search field on Escape instead of closing its dialog.
+    if (!onlySaved && target === input && event.key === "Escape") {
+      event.preventDefault();
+      box.close();
+      return;
+    }
     if (event.key === "Enter" && target === input) {
       event.preventDefault();
       list.firstElementChild?.click();
