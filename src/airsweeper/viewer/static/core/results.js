@@ -90,6 +90,20 @@ export function question(filters) {
     if (Object.hasOwn(made, key)) refuse(`The filter ${name} is given twice.`);
     made[key] = value;
   };
+  // This Calls control is a numeric field comparison, not a level_db range.
+  if (Object.hasOwn(filters, "audio_peak_min")) {
+    const { audio_peak_min, ...other } = filters;
+    const peaks = values(audio_peak_min);
+    if (peaks.length) {
+      const [min] = peaks;
+      const value = Number(min);
+      if (peaks.length !== 1 || !/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(min) || value < -100 || value > 0) {
+        refuse("The minimum audio peak is one number from -100 to 0 dBFS.");
+      }
+      add("fields", { name: "audio_peak_dbfs", op: ">=", value });
+    }
+    filters = other;
+  }
   for (const [name, given] of Object.entries(filters)) {
     for (const value of ["q", "mode", "hybrid"].includes(name) ? [] : values(given)) {
       if (Object.hasOwn(LISTS, name)) add(LISTS[name], value);
@@ -144,6 +158,10 @@ export function identityLabel(id) {
 export function describe(name, value) {
   if (name === "id") return identityLabel(value);
   if (name === "field.status" && !/^\d+$/.test(value)) return statusName(value);
+  if (name === "field.ctcss_hz") return `CTCSS tone: ${value} Hz`;
+  if (name === "field.dcs_code") return `DCS code: ${value}`;
+  if (name === "audio_peak_min") return `Audio peak: at least ${value} dBFS`;
+  if (name === "field.privacy_evidence") return `DMR privacy evidence: ${value}`;
   if (name === "kind") return KINDS[value] || value;
   if (name === "message_group") return MESSAGE_GROUPS[value] || value;
   if (name === "check") return STATES[value] || value;
@@ -247,6 +265,19 @@ export function asRow(row, extra) {
     after: row.kind === "call" && !row.encrypted && playButton({ key: row.key, rec: row.recording }, title(row).slice(0, 60)),
     ...extra,
   });
+}
+
+/** Use only observations the service chose to show. A card carries one matching call's facts. */
+function callBadges({ call_metadata, members }) {
+  if (!call_metadata) return;
+  const { ctcss_hz, dcs_code, audio_peak_dbfs, privacy_evidence } = call_metadata;
+  const labels = [Number.isFinite(ctcss_hz) && `CTCSS ${ctcss_hz} Hz`,
+    typeof dcs_code === "string" && dcs_code && `DCS ${dcs_code}`,
+    Number.isFinite(audio_peak_dbfs) && `Audio peak ${audio_peak_dbfs} dBFS`,
+    typeof privacy_evidence === "string" && privacy_evidence && `DMR privacy evidence: ${privacy_evidence}`,
+  ].filter(Boolean);
+  if (labels.length) return h("span", { class: "call-evidence-badges" },
+    members && h("span", {}, "Matching call evidence:"), labels.map((label) => badge(label)));
 }
 
 const COUNTS = (one, items = (n) => many(n, one)) => ({
@@ -642,6 +673,10 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     // At the end the list itself is the count.
     if (run.after === null || of.page) run.count = { state: run.after ? "at least" : run.behind ? "stale" : "exact", count: run.shown };
     drawCounts();
+    if (callList) made.forEach((element, i) => {
+      const evidence = callBadges(reply.items[i]);
+      if (evidence) element.querySelector(".row-sub")?.append(evidence);
+    });
     if (restoring && (run.shown >= run.want || run.after === null)) recover();
     else if (made.length && run.shown > PAGE) remember();
   }
