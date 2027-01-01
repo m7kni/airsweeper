@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -10,7 +11,9 @@ from scipy import fft, signal
 
 from airsweeper import cli
 from airsweeper.model import Certainty
+from airsweeper.sigmf import Reader, meta_path, read_meta
 from airsweeper.storage import Folder
+from airsweeper.survey import make_survey
 from airsweeper.synth import satellite
 from airsweeper.synth.base import Generator, random_bits, rrc_taps, shape, unit
 from airsweeper.synth.scene import Placement, mix, write_scene
@@ -139,3 +142,37 @@ def test_inmarsat_raster_scan_plans_all_usable_channels(tmp_path, capsys, late):
     assert sorted(line for line in channels if line.endswith(":packet-inmarsat-c")) == sorted(
         f"{centre}:{width}:packet-inmarsat-c" for centre, width, _, _ in rows
     )
+
+
+def test_inmarsat_raster_scan_persists_in_band_strength(tmp_path):
+    # The channel straddles DC in the recording, and the adjacent tone is inside
+    # the search cut but outside the channel whose strength is reported.
+    hz = CENTRE + 210
+    placements = [
+        replace(RAISED, centre_hz=hz),
+        Placement(STD_C, hz, 7),
+        Placement(TONE, hz + 1_900, 17),
+    ]
+    folder, rows = _scan(tmp_path, placements, seed=97)
+    [(centre, width, certainty, inside)] = rows
+    assert abs(centre - hz) <= 100 and certainty == Certainty.MEASURED and not inside
+    with closing(sqlite3.connect(folder.catalogue)) as db:
+        [(peak_db, snr_db, origin)] = db.execute(
+            "SELECT peak_db, snr_db, found FROM observation WHERE type = 'inmarsat-c'"
+        ).fetchall()
+    assert origin == "detector"
+
+    meta = read_meta(meta_path(folder.recordings, "invented"))
+    ref_rate = 8_000
+    with Reader(folder.recordings, meta) as reader:
+        survey = make_survey(reader, burst_map=False)
+        iq = signal.resample_poly(reader.read(0, meta.samples), 1, RATE // ref_rate)
+    # Independently measure the reported band on the archived IQ with a time-domain FIR.
+    iq = iq * np.exp(-2j * np.pi * (centre - CENTRE) / ref_rate * np.arange(iq.size))
+    taps = signal.firwin(4097, width / 2, fs=ref_rate)
+    power = float(np.mean(np.abs(signal.fftconvolve(iq, taps, mode="valid")) ** 2))
+    noise = width * survey.noise_density(centre - width / 2, centre + width / 2)
+    assert peak_db == pytest.approx(10 * np.log10(power), abs=0.15), (
+        "peak power includes energy outside the reported channel"
+    )
+    assert snr_db == pytest.approx(10 * np.log10(power / noise - 1), abs=0.2)
