@@ -52,7 +52,7 @@ export function speechScope(filters, { rows, sort, during }) {
   if (!hasSpeech(filters)) return undefined;
   const view = rows ? "rows" : "cards";
   const reading = () => selector(filters.speech);
-  function ask(effective) {
+  function scoped(effective) {
     const conflict = speechConflict(filters, sort, during);
     if (conflict) throw invalid(conflict);
     // The service already restricts to calls. An explicit non-call kind was refused above.
@@ -60,10 +60,18 @@ export function speechScope(filters, { rows, sort, during }) {
     const query = question(structural);
     const selected = reading();
     if (!rows || query.filter !== "{}" || query.q) delete selected.generation;
-    return { ...query, speech: JSON.stringify(selected), view };
+    return { ...query, speech: selected, view };
   }
   return {
-    view, ask, of: rows ? callWorkRows(SPEECH_PATH) : undefined, label: speechFilterLabel, play: playSpeech,
+    view, of: rows ? callWorkRows(SPEECH_PATH) : undefined, label: speechFilterLabel, play: playSpeech,
+    ask(effective) {
+      const request = scoped(effective);
+      return { ...request, speech: JSON.stringify(request.speech) };
+    },
+    expiryAction(effective) {
+      // Reloading the same address cannot replace an expired archive generation.
+      if (scoped(effective).speech.generation) return anchor("Open current speech totals", link("coverage"), { cls: "btn main" });
+    },
     check(reply, marker) {
       // An older viewer can silently ignore unknown query parameters and return an ordinary page.
       const { model } = reading();
@@ -74,8 +82,7 @@ export function speechScope(filters, { rows, sort, during }) {
       return reply;
     },
     freeze(effective, marker) {
-      const request = ask(effective);
-      return { ...request, speech: JSON.parse(request.speech), marker };
+      return { ...scoped(effective), marker };
     },
   };
 }
