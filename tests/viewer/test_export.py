@@ -592,12 +592,8 @@ def test_csv_redaction_survives_large_padding_on_a_later_download(exports: Expor
             assert not row["texts.message"]
             assert not row["raw_hex"]
     assert chunk not in first.text and chunk not in second.text
-    last = after[-1]
-    assert last["key"] not in changed
-    assert {k: v for k, v in last.items() if k != "tags"} == {
-        k: v for k, v in original[last["key"]].items() if k != "tags"
-    }
-    assert json.loads(last["tags"]) == json.loads(original[last["key"]]["tags"])
+    unchanged = [row for row in after if row["key"] not in changed]
+    assert unchanged and all(row == original[row["key"]] for row in unchanged)
 
 
 @pytest.mark.parametrize("format_", ["json", "csv"])
