@@ -1,7 +1,7 @@
 // Group the shown rows, not the search. The list still owns its cursors, count and selection.
-import { h } from "../core/dom.js";
-import { redraw } from "../core/focus.js";
-import { anchor, check } from "../core/parts.js";
+import { h } from "../../core/dom.js";
+import { redraw } from "../../core/focus.js";
+import { anchor, check } from "../../core/parts.js";
 
 let chosen = false;
 

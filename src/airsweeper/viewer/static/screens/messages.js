@@ -7,7 +7,7 @@ import { roleHeading } from "../core/names.js";
 import { anchor, badge, CHECKS, field, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
 import { date, full, time } from "../core/time.js";
-import { recipientGroups } from "./message-groups.js";
+import { recipientGroups } from "./messages/groups.js";
 
 const views = new WeakMap();
 const CHECK = [["", "Any"], ["passed", "Passed"], ["failed", "Failed"], ["none", "No check"]];
