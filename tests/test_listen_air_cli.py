@@ -85,7 +85,7 @@ def events(program):
         (
             "acarsdec",
             {"error": 0, "level": -12.5, "mode": "2", "text": None, "tail": None},
-            {"level_db": -12.5, "errors": 0, "mode": "2"},
+            {"level_db": -12.5, "errors": 0},
             "-m 4 --sndfile file=/dev/stdin,subtype=2,endian=little --output json:file:path=-",
             2,
         ),
@@ -129,13 +129,13 @@ def test_air_cli_public_signal_metadata(install, program, key, rate_field, value
     assert damaged == (0, None, common)
 
 
-def test_readsb_checks_raw_frames_and_decodes_headers(install):
+def test_readsb_checks_raw_frames_without_retaining_addresses(install):
     head = np.zeros(88, dtype=np.uint8)
     head[0] = head[4] = 1  # DF17, empty fields
     good = np.packbits(modes._frame(head, 0))
     bad = good.copy()
     bad[-1] ^= 1
-    call = np.packbits(modes._acquisition(modes.AIRCRAFT[0]))
+    call = np.packbits(modes._acquisition(0))
     output = "\n".join(f"*{frame.tobytes().hex()};" for frame in (good, bad, call))
     install(
         "readsb",
@@ -144,9 +144,7 @@ def test_readsb_checks_raw_frames_and_decodes_headers(install):
     )
     rows = events("readsb")
     assert [(check, data["df"]) for _, check, data in rows] == [("CRC-24", 17), ("CRC-24", 11)]
-    assert set(rows[0][2]) == {"timing", "time_window_s", "df"}
-    assert rows[1][2]["frame_hex"] == call.tobytes().hex()
-    assert rows[1][2]["icao"] == "F00001"
+    assert all(set(data) == {"timing", "time_window_s", "df"} for _, _, data in rows)
 
 
 @pytest.mark.parametrize("program", PROGRAMS)
@@ -332,119 +330,3 @@ def test_offline_cli_store(tmp_path, monkeypatch, install, capsys):
     assert (protocol, hz) == ("acarsdec", 131550000)
     data = json.loads(fields)["decoded"]
     assert data["level_db"] == -10 and "text" not in data
-
-
-def test_air_cli_structured_outputs(install):
-    # acarsdec structured ACARS JSON
-    acars_row = {
-        "error": 0,
-        "level": -14.2,
-        "noise": -28.0,
-        "freq": 131.55,
-        "mode": "2",
-        "label": "H1",
-        "block_id": "3",
-        "ack": False,
-        "tail": ".0TEST",
-        "flight": "INVENTED",
-        "msgno": "M01A",
-        "text": "INVENTED REPORT",
-        "depa": "TEST-A",
-        "dsta": "TEST-B",
-        "assstat": "complete",
-        "libacars": {"arinc622": {"type": "cpdlc"}},
-    }
-    install("acarsdec", json.dumps(acars_row))
-    [(_, check, fields)] = events("acarsdec")
-    assert check is None
-    assert fields == {
-        "timing": "window",
-        "time_window_s": len(samples()) / 48000,
-        "errors": 0,
-        "level_db": -14.2,
-        "mode": "2",
-        "freq_mhz": 131.55,
-        "noise_db": -28.0,
-    }
-    install("acarsdec", json.dumps({**acars_row, "freq": 10**400, "noise": float("nan")}))
-    [(_, _, damaged)] = events("acarsdec")
-    assert "freq_mhz" not in damaged and "noise_db" not in damaged
-
-    # dumpvdl2 structured AVLC + embedded ACARS JSON
-    vdl_row = {
-        "vdl2": {
-            "freq": 136975000,
-            "burst_len_octets": 112,
-            "sig_level": -11.0,
-            "avlc": {
-                "src": {"addr": "F000A1", "type": "Aircraft", "status": "Airborne"},
-                "dst": {"addr": "F000B1", "type": "Ground station"},
-                "cr": "Command",
-                "frame_type": "I",
-                "acars": {
-                    "err": False,
-                    "crc_ok": True,
-                    "reg": ".0TEST",
-                    "flight": "INVENTED",
-                    "label": "B6",
-                    "msg_text": "INVENTED VDL",
-                },
-            },
-        }
-    }
-    install("dumpvdl2", json.dumps(vdl_row))
-    [(_, check, vfields)] = events("dumpvdl2")
-    assert check is None
-    assert vfields["freq_hz"] == 136975000
-    assert set(vfields) == {"timing", "time_window_s", "freq_hz", "sig_level", "burst_len_octets"}
-
-    # dumphfdl structured LPDU + HFNPDU position + ACARS JSON
-    hfdl_row = {
-        "hfdl": {
-            "freq": 10081000,
-            "bit_rate": 1200,
-            "lpdu": {
-                "err": False,
-                "src": {"id": 42, "type": "Aircraft"},
-                "dst": {"id": 5, "type": "Ground station", "name": "TEST-GS"},
-                "type": {"id": 13, "name": "Unnumbered data"},
-                "ac_info": {"icao": "F000A2"},
-                "hfnpdu": {
-                    "flight_id": "INVENTED",
-                    "pos": {"lat": 51.25, "lon": -1.75},
-                    "acars": {"reg": ".0TEST", "label": "80", "msg_text": "INVENTED HFDL"},
-                },
-            },
-        }
-    }
-    install("dumphfdl", json.dumps(hfdl_row))
-    [(_, check, hfields)] = events("dumphfdl")
-    assert check is None
-    assert hfields["freq_hz"] == 10081000
-    assert set(hfields) == {"timing", "time_window_s", "freq_hz", "bit_rate"}
-
-    # readsb structured Mode S DF17 identification + airborne CPR global position
-    from airsweeper.synth import listen_modes as synth_modes
-
-    name_me = int.from_bytes(np.packbits(modes._name()).tobytes())
-    id_frame = np.packbits(synth_modes.squitter(name_me))
-    even_frame = np.packbits(synth_modes.squitter(synth_modes.position(0)))
-    odd_frame = np.packbits(synth_modes.squitter(synth_modes.position(1)))
-    bad_frame = id_frame.copy()
-    bad_frame[-1] ^= 1
-    non_adsb = np.packbits(synth_modes.squitter(name_me, df=18, control=4))
-    raw_out = "\n".join(
-        f"*{f.tobytes().hex()};" for f in (id_frame, bad_frame, even_frame, odd_frame, non_adsb)
-    )
-    install("readsb", raw_out)
-    rrows = events("readsb")
-    assert len(rrows) == 4
-    assert rrows[3][2] == {"df": 18, "timing": "window", "time_window_s": len(samples()) / 2400000}
-    assert rrows[0][1] == "CRC-24"
-    assert rrows[0][2]["icao"] == "F00001"
-    assert rrows[0][2]["callsign"] == "TEST1"
-    assert rrows[0][2]["frame_hex"] == id_frame.tobytes().hex()
-    assert rrows[0][2]["parties"] == [{"scheme": "icao24", "role": "sender", "value": "F00001"}]
-    assert rrows[2][2]["latitude"] == pytest.approx(-45.0, abs=0.05)
-    assert rrows[2][2]["longitude"] == pytest.approx(-135.0, abs=0.05)
-    assert rrows[2][2]["altitude_ft"] == 10000

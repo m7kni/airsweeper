@@ -16,7 +16,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
 
 NAME = "listen_space"
-VERSION = 5
+VERSION = 4
 MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
 
 # A stalled tool may leave no diagnostic. Keep a time limit for those runs.
@@ -141,154 +141,49 @@ def _checked(packet):
     return (total | acc) & 255 == 0
 
 
-# Inmarsat-C System Definition Manual, SatDump pkt_structs.cpp: explicitly
-# public all-ships and geographical SafetyNET calls. A FleetNET, system or
-# group-provisioning address is not proof of a public broadcast.
-PUBLIC_EGC = {
-    0x00: (3, "EGC", "all_ships"),
-    0x04: (7, "SafetyNET", "nav_met_rectangular"),
-    0x13: (6, "SafetyNET", "coastal_warning"),
-    0x14: (7, "SafetyNET", "distress_circular"),
-    0x24: (7, "SafetyNET", "nav_met_circular"),
-    0x31: (4, "SafetyNET", "navarea_metarea"),
-    0x34: (7, "SafetyNET", "sar_rectangular"),
-    0x44: (7, "SafetyNET", "sar_circular"),
-}
-_EGC_PRIORITIES = ("routine", "safety", "urgency", "distress")
-# ORBCOMM STX ephemeris constants: Serial Interface Specification E80050015-Rev F
-# via MIT fbieberly/ORBCOMM-receiver and SatDump module_orbcomm_plotter.cpp.
-_ORBCOMM_MAX_R_M = 8378155.0
-_ORBCOMM_MAX_V_M_S = 7700.0
-_ORBCOMM_SCALE_20 = 1048576.0
-_WGS84_A = 6378137.0
-_WGS84_F = 1.0 / 298.257223563
-_WGS84_E2 = _WGS84_F * (2.0 - _WGS84_F)
-
-
-def _ecef_to_lla(x_m: float, y_m: float, z_m: float) -> tuple[float, float, float] | None:
-    """Convert ECEF metres to WGS-84 (latitude_deg, longitude_deg, altitude_m)."""
-    radius = math.sqrt(x_m * x_m + y_m * y_m + z_m * z_m)
-    if not math.isfinite(radius) or radius < 1_000_000.0:
-        return None
-    p = math.hypot(x_m, y_m)
-    lon = math.degrees(math.atan2(y_m, x_m))
-    lat = math.atan2(z_m, p * (1.0 - _WGS84_E2)) if p > 0 else math.copysign(math.pi / 2, z_m)
-    for _ in range(5):
-        sin_lat = math.sin(lat)
-        n = _WGS84_A / math.sqrt(1.0 - _WGS84_E2 * sin_lat * sin_lat)
-        lat = math.atan2(z_m + _WGS84_E2 * n * sin_lat, p) if p > 0 else lat
-    sin_lat = math.sin(lat)
-    cos_lat = math.cos(lat)
-    n = _WGS84_A / math.sqrt(1.0 - _WGS84_E2 * sin_lat * sin_lat)
-    alt = (
-        (p / cos_lat - n)
-        if abs(cos_lat) > 1e-6
-        else (abs(z_m) / abs(sin_lat) - n * (1.0 - _WGS84_E2))
-    )
-    return math.degrees(lat), lon, alt
-
-
-def _orbcomm_ephemeris(packet: bytes) -> dict | None:
-    """Decode a 24-byte Fletcher-16 checked ORBCOMM 0x1F ephemeris packet."""
-    body = packet[2:22][::-1]
-    gps_week = int.from_bytes(body[0:2], "big")
-    gps_tow_s = int.from_bytes(body[2:5], "big")
-    if gps_tow_s >= 604800:
-        return None
-    packed = int.from_bytes(body[5:20], "big")
-    vz_raw = (packed >> 100) & 0xFFFFF
-    vy_raw = (packed >> 80) & 0xFFFFF
-    vx_raw = (packed >> 60) & 0xFFFFF
-    z_raw = (packed >> 40) & 0xFFFFF
-    y_raw = (packed >> 20) & 0xFFFFF
-    x_raw = packed & 0xFFFFF
-    x_m = 2.0 * x_raw * _ORBCOMM_MAX_R_M / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_R_M
-    y_m = 2.0 * y_raw * _ORBCOMM_MAX_R_M / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_R_M
-    z_m = 2.0 * z_raw * _ORBCOMM_MAX_R_M / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_R_M
-    vx = 2.0 * vx_raw * _ORBCOMM_MAX_V_M_S / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_V_M_S
-    vy = 2.0 * vy_raw * _ORBCOMM_MAX_V_M_S / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_V_M_S
-    vz = 2.0 * vz_raw * _ORBCOMM_MAX_V_M_S / _ORBCOMM_SCALE_20 - _ORBCOMM_MAX_V_M_S
-    fields = {
-        "type": "orbcomm",
-        "variant": "ephemeris",
-        "scid": packet[1],
-        "gps_week": gps_week,
-        "gps_tow_s": gps_tow_s,
-        "ecef_x_m": round(x_m, 2),
-        "ecef_y_m": round(y_m, 2),
-        "ecef_z_m": round(z_m, 2),
-        "ecef_vx_m_s": round(vx, 3),
-        "ecef_vy_m_s": round(vy, 3),
-        "ecef_vz_m_s": round(vz, 3),
-        "frame_hex": packet.hex(),
-    }
-    if (lla := _ecef_to_lla(x_m, y_m, z_m)) is not None:
-        fields["latitude"] = round(lla[0], 5)
-        fields["longitude"] = round(lla[1], 5)
-        fields["altitude_m"] = round(lla[2], 1)
-    return fields
-
-
-def _public_egc(packet: bytes):
-    if len(packet) < 10 or packet[7] != 0 or (spec := PUBLIC_EGC.get(packet[2])) is None:
-        return None
-    address_length, variant, service_name = spec
-    end = 8 + address_length
-    if len(packet) < end + 2 or packet[-2:] == bytes(2) or not _checked(packet):
-        return None
-    text = "".join(chr(byte & 0x7F) for byte in packet[end:-2])
-    if any(not (ch.isprintable() or ch in "\r\n") for ch in text):
-        return None
-    ctrl = packet[3]
-    priority = (ctrl >> 5) & 3
-    return {
-        "type": "inmarsat-c",
-        "variant": variant,
-        "descriptor": f"0x{packet[0]:02X}",
-        "service": packet[2],
-        "service_name": service_name,
-        "priority": priority,
-        "priority_name": _EGC_PRIORITIES[priority],
-        "continuation": bool(ctrl & 0x80),
-        "repetition": ctrl & 0x1F,
-        "message_sequence": int.from_bytes(packet[4:6], "big"),
-        "packet_sequence": packet[6],
-        "presentation": 0,
-        "address_hex": packet[8:end].hex(),
-        "frame_hex": packet.hex(),
-        "content": text.strip(),
-        "certainty": "measured",
-        "wire_check": "Fletcher-16",
-    }
-
-
-def _inmarsat_c_packets(frame: bytes):
-    """Parse sequential Fletcher-16 checked Bulletin Board and EGC packets."""
-    pos = 0
-    while pos < len(frame):
-        b0 = frame[pos]
-        if b0 == 0x00:
-            break
-        if b0 >> 7 == 0:
-            length = (b0 & 0x0F) + 1
-        elif b0 >> 6 == 2:
-            if pos + 2 > len(frame):
-                break
-            length = frame[pos + 1] + 2
+def signalling(data, mode):
+    """ORBCOMM STX system packets and Inmarsat-C bulletin boards only."""
+    size = 600 if mode == "orbcomm" else 640
+    for start in range(0, len(data) - size + 1, size):
+        frame = data[start : start + size]
+        if mode == "orbcomm":
+            at = 0
+            while at < len(frame):
+                kind = frame[at]
+                length = 24 if kind == 0x65 else 12
+                packet = frame[at : at + length]
+                if kind in (0x65, 0x1C) and len(packet) == length and _checked(packet):
+                    fields = {
+                        "type": mode,
+                        "variant": "sync" if kind == 0x65 else "channel list",
+                        "frame_hex": packet.hex(),
+                    }
+                    if kind == 0x65:
+                        slot = packet[5]
+                        fields["channel_hz"] = 137000000 + 2500 * (
+                            slot + 256 if slot <= 64 else slot
+                        )
+                    else:
+                        fields["list_index"] = packet[1] & 15
+                        fields["channels"] = [
+                            (int.from_bytes(packet[2:10], "little") >> shift) & 4095
+                            for shift in range(48, -1, -12)
+                        ]
+                    yield fields
+                at += length
         else:
-            if pos + 3 > len(frame):
-                break
-            length = int.from_bytes(frame[pos + 1 : pos + 3], "big") + 3
-        if length < 4 or pos + length > len(frame):
-            break
-        packet = frame[pos : pos + length]
-        if b0 == 0x7D:
-            if packet[-2:] == bytes(2) or not _checked(packet):
-                break
+            n = (frame[0] & 15) + 1
+            packet = frame[:n]
             number = int.from_bytes(packet[2:4], "big")
-            if number < 10000:
+            if (
+                frame[0] >> 4 == 7
+                and n >= 14
+                and packet[-2:] != bytes(2)
+                and _checked(packet)
+                and number < 10000
+            ):
                 yield {
-                    "type": "inmarsat-c",
+                    "type": mode,
                     "variant": "bulletin",
                     "network_version": packet[1],
                     "frame": number,
@@ -298,56 +193,6 @@ def _inmarsat_c_packets(frame: bytes):
                     "services": int.from_bytes(packet[9:11], "big"),
                     "frame_hex": packet.hex(),
                 }
-        elif b0 in (0xB0, 0xB1, 0xB2) and (fields := _public_egc(packet)) is not None:
-            yield fields
-        pos += length
-
-
-def signalling(data, mode):
-    """ORBCOMM STX system packets and Inmarsat-C bulletin and EGC packets."""
-    size = 600 if mode == "orbcomm" else 640
-    for start in range(0, len(data) - size + 1, size):
-        frame = data[start : start + size]
-        if mode == "orbcomm":
-            at = 0
-            while at < len(frame):
-                kind = frame[at]
-                length = 24 if kind in (0x65, 0x1F) else 12
-                packet = frame[at : at + length]
-                if kind in (0x65, 0x1C, 0x1F, 0x1B) and len(packet) == length and _checked(packet):
-                    if kind == 0x65:
-                        slot = packet[5]
-                        yield {
-                            "type": mode,
-                            "variant": "sync",
-                            "channel_hz": 137000000 + 2500 * (slot + 256 if slot <= 64 else slot),
-                            "frame_hex": packet.hex(),
-                        }
-                    elif kind == 0x1C:
-                        yield {
-                            "type": mode,
-                            "variant": "channel list",
-                            "list_index": packet[1] & 15,
-                            "channels": [
-                                (int.from_bytes(packet[2:10], "little") >> shift) & 4095
-                                for shift in range(48, -1, -12)
-                            ],
-                            "frame_hex": packet.hex(),
-                        }
-                    elif kind == 0x1F:
-                        if (fields := _orbcomm_ephemeris(packet)) is not None:
-                            yield fields
-                    elif kind == 0x1B:
-                        yield {
-                            "type": mode,
-                            "variant": "uplink info",
-                            "list_index": packet[1] & 15,
-                            "list_total": packet[1] >> 4,
-                            "frame_hex": packet.hex(),
-                        }
-                at += length
-        else:
-            yield from _inmarsat_c_packets(frame)
 
 
 def _one(work, suffix):
@@ -545,16 +390,7 @@ def read(
         else:
             raise ValueError("unknown satellite mode")
         for item in signalling(_one(work, ".frm").read_bytes(), mode):
-            # One short checksum is not a recording-level noise bound. Keep
-            # new variants as measured while retaining their actual wire check.
-            measured = item["variant"] not in {"bulletin", "sync", "channel list"}
-            if measured:
-                item.update(certainty="measured", wire_check="Fletcher-16")
-            yield (
-                0.0,
-                None if measured else "Fletcher-16",
-                dict(item, timing="window", time_window_s=len(iq) / rate),
-            )
+            yield 0.0, "Fletcher-16", dict(item, timing="window", time_window_s=len(iq) / rate)
 
 
 def _iridium_rows(rows):

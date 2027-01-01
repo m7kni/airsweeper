@@ -60,11 +60,10 @@ BLE advertisements, 2.4 GHz IEEE 802.15.4 frames, DECT system information and ER
 stay `measured` in listen and harvest, even when a frame check passes. A frame check alone
 does not prove that noise passes less than once in a million recordings.
 
-Use `--save-data` with a private `--database` for the listen-only satellite fields and the
-optional DAB, RDS2 and aviation adapters below. Clear Inmarsat-C Enhanced Group Call (EGC)
-text fragments and RDS2 RadioText stay in that private store, not in the command summary.
-The sweep does not export these reader fields, and harvest without `--retain` does not keep
-message content.
+Use `--save-data` with a private `--database` for the listen-only Ring Alert fields and the
+optional DAB and RDS2 adapters below. RDS2 RadioText stays in that private store, not in
+the command summary or sweep output. Harvest without `--retain` does not keep message
+content.
 
 The [legacy Mode A/C interrogation detector](detectors.md#interrogation) measures pulse timing
 during a sweep only. It has no listen mode or harvest channel reader.
@@ -212,10 +211,10 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | High Resolution Picture Transmission | `hrpt` (6000 kS/s) | `packet-hrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | Yes | Private weather image and checked frame counts | Fixture checks; no image reception proof |
 | Inmarsat Aero at 1200 bit/s | `inmarsat-aero-1200` (50 kS/s) | `packet-inmarsat-aero-1200` | Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units | `satframe` | Yes | Checked unit count and window duration only; no messages, positions or audio | Synthetic unit checks and Linux adapter stand-ins |
-| Inmarsat-C marine satellite signalling | `inmarsat-c` (12 kS/s) | `packet-inmarsat-c` | External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Checked bulletin board fields. Listen only: measured all-ships and geographical SafetyNET headers, frame bytes and clear IA5 text fragments. No FleetNET, addressed traffic or audio | Fixture checks; no image reception proof |
+| Inmarsat-C marine satellite signalling | `inmarsat-c` (12 kS/s) | `packet-inmarsat-c` | External PSK demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Public signalling fields; no messages or audio | Fixture checks; no image reception proof |
 | Iridium satellite signalling | `iridium` (1000 kS/s) | `packet-iridium` | External burst extraction then BCH/parity parser; built-in broadcast filters and limited simplex timing | `gnuradio-config-info`, `iridium-extractor`, `iridium-parser.py`, `python3` | Yes | Checked broadcast fields or measured simplex timing. Listen only: measured Ring Alert satellite, beam and coordinates. No paging or voice | Fixture checks; no image reception proof |
 | Low Rate Picture Transmission | `lrpt` (1000 kS/s) | `packet-lrpt` | External demodulation and image products; built-in transfer-frame checks | `satdump` | Yes | Private weather image and checked frame counts | Fixture checks; no image reception proof |
-| ORBCOMM satellite signalling | `orbcomm` (48 kS/s) | `packet-orbcomm` | External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Checked sync and downlink channel list. Listen only: measured `0x1F` ephemeris and `0x1B` uplink packet indices and bytes, without estimating uplink frequencies | Fixture checks; no image reception proof |
+| ORBCOMM satellite signalling | `orbcomm` (48 kS/s) | `packet-orbcomm` | External STX demodulation and deframing; built-in Fletcher-16 check and signalling filter | `satdump` | Yes | Checked signalling fields only | Fixture checks; no image reception proof |
 | Amateur satellite telemetry | `sat-telemetry` (96 kS/s) | `packet-sat-telemetry` | External SatYAML demodulation and deframing; built-in admission of known checked formats | `gnuradio-config-info`, `gr_satellites` | Yes | Checked fields or length observations for the selected transmitter. For CCSDS, listen reports lengths only; the profile alone does not verify the bytes | Fixture checks; no image reception proof |
 
 ### Satellite
@@ -386,7 +385,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 | FT8 / FT4 via ft8_lib | `ft4-lib`, `ft8-lib` | None | Built-in USB audio and slot extraction; external synchronisation, correction and CRC | `decode_ft8` | No; supply missing tools | Checked slots; sync score is not signal-to-noise ratio | Synthetic or stand-in; not an installed decoder check |
 | IMET4 weather radiosonde (IQ adapter) | `imet4` | `packet-imet4` | External IQ decoder and its frame checks | `imet4iq` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | IMET54 weather radiosonde (IQ adapter) | `imet54` | `packet-imet54` | External IQ decoder and its frame checks | `imet54mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
-| Inmarsat public broadcast headers (explicit sniffer) | `inmarsat-sniffer` | None | External demodulation; no checksum evidence in this output | `inmarsat-sniffer` | No; supply missing tools | Measured public EGC and bulletin board headers; no text, mobile positions or addressed traffic | Synthetic or stand-in; not an installed decoder check |
+| Inmarsat SafetyNET headers (explicit sniffer) | `inmarsat-sniffer` | None | External demodulation; no checksum evidence in this output | `inmarsat-sniffer` | No; supply missing tools | Public service and priority measurements only | Synthetic or stand-in; not an installed decoder check |
 | Iridium broadcast (explicit sniffer) | `iridium-sniffer` | None | External burst extraction and parser with built-in signalling filters; no voice | `iridium-parser.py`, `python3`, `iridium-sniffer` | No; supply missing tools | Broadcast timing, satellite and beam fields, plus Ring Alert coordinates and geocentric radius when present; no paging or voice | Synthetic or stand-in; not an installed decoder check |
 | LMS6 weather radiosonde (IQ adapter) | `lms6` | `packet-lms6` | External IQ decoder and its frame checks | `lms6Xmod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
 | MEISEI weather radiosonde (IQ adapter) | `meisei` | `packet-meisei` | External IQ decoder and its frame checks | `meisei100mod` | No; supply missing tools | Weather fields and checked positions | Synthetic or stand-in; not an installed decoder check |
@@ -397,10 +396,10 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ACARS measurement adapter | `acarsdec` | None | Built-in AM input preparation; external message reader; no frames retained | `acarsdec` | No; supply missing tools | AM level, error count, reported frequency, noise and link mode; no addressed messages or application data | Synthetic or stand-in; not an installed decoder check |
-| HF Data Link measurement adapter | `dumphfdl` | None | External frame reader; no frames retained | `dumphfdl` | No; supply missing tools | Bit rate and reported radio measurements; no addresses, positions or message data | Synthetic or stand-in; not an installed decoder check |
-| VDL Mode 2 measurement adapter | `dumpvdl2` | None | External frame reader; no frames retained | `dumpvdl2` | No; supply missing tools | Burst length and reported radio measurements; no addresses, positions or message data | Synthetic or stand-in; not an installed decoder check |
-| Mode S offline adapter | `readsb` | None | External raw frame reader; built-in zero-remainder CRC-24 check | `readsb` | No; supply missing tools | Downlink format; frame bytes and identities for acquisition and supported public ADS-B only, with callsign, velocity and paired positions when available | Synthetic or stand-in; not an installed decoder check |
+| ACARS measurement adapter | `acarsdec` | None | Built-in AM input preparation; external message reader; no frames retained | `acarsdec` | No; supply missing tools | AM level and error count only | Synthetic or stand-in; not an installed decoder check |
+| HF Data Link measurement adapter | `dumphfdl` | None | External frame reader; no frames retained | `dumphfdl` | No; supply missing tools | Bit rate only | Synthetic or stand-in; not an installed decoder check |
+| VDL Mode 2 measurement adapter | `dumpvdl2` | None | External frame reader; no frames retained | `dumpvdl2` | No; supply missing tools | Burst length only | Synthetic or stand-in; not an installed decoder check |
+| Mode S measurement adapter | `readsb` | None | External raw frame reader; built-in zero-remainder CRC check | `readsb` | No; supply missing tools | Downlink format counts, not positions or messages | Synthetic or stand-in; not an installed decoder check |
 
 ### Other harvest readers
 

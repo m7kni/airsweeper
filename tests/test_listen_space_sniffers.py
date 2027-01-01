@@ -127,11 +127,10 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
     else:
         install(
             "import json\n"
-            "for kind, service, extra in [('message', 4, {}), ('egc', 2, {}), ('egc', 0x72, {}), "
-            "('egc', 0x33, {}), ('egc', 4, {'mes_id': 123}), ('egc', 4, {'encrypted': True}), "
-            "('egc', 4, {'protected': True}), ('egc', 4, {'presentation': 7}), ('egc', 4, {})]:\n"
+            "for kind, service, extra in [('message', 4, {}), ('egc', 2, {}), "
+            "('egc', 4, {'mes_id': 123}), ('egc', 4, {})]:\n"
             "    print(json.dumps(dict(source='inmarsat-sniffer', type=kind, descriptor='0xB1', "
-            "service=service, priority=1, text='public bulletin', station='omitted', **extra)))\n"
+            "service=service, priority=1, text='omitted', station='omitted', **extra)))\n"
         )
         rows = decode()
         assert rows == [
@@ -148,7 +147,7 @@ def test_space_sniffer_public_headers_only(channel, tmp_path):
                     "time_window_s": 0.09,
                     "certainty": "measured",
                 },
-            ),
+            )
         ]
 
     batch = listen()
@@ -184,55 +183,28 @@ def test_space_sniffer_errors(channel, failure):
             decode()
 
 
-def test_space_sniffer_structured_ira_and_egc(channel, tmp_path):
-    tool, install, decode, _ = channel
-    if tool == "iridium-sniffer":
-        install(
-            "print('RAW: invented 0910.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
-        )
-        parser = tmp_path / "parser.py"
-        parser.write_text(
-            f"#!{sys.executable}\n"
-            "import sys, json\n"
-            "kind = sys.argv[4]\n"
-            "if kind == 'IridiumRAMessage':\n"
-            "    print(json.dumps(dict(type=kind, timestamp=910, ra_sat=14, ra_cell=22, "
-            "ra_int=4, ra_ts=1, ra_bc_sb=3, ra_lat=52.25, ra_lon=-1.5, ra_alt=7158.137, "
-            "paging=[{'tmsi': 999}], payload='omitted')))\n"
-        )
-        parser.chmod(0o700)
-        [(delay, check, fields)] = decode()
-        assert delay == 0 and check == "IRA BCH and parity"
-        assert fields["sv_id"] == 14
-        assert fields["beam_id"] == 22
-        assert fields["latitude"] == 52.25
-        assert fields["longitude"] == -1.5
-        assert fields["geocentric_radius_km"] == 7158.137
-        assert "paging" not in fields and "payload" not in fields
-    else:
-        install(
-            "import json\n"
-            "rows = [\n"
-            "  dict(source='inmarsat-sniffer', type='egc', satellite='AF1', descriptor='0xB1', "
-            "service=4, priority=1, sat_id=1, sat_name='AOR-E', les_id=12, les_name='TEST', "
-            "text='INVENTED SAFETYNET', lat=50.5, lon=-2.5),\n"
-            "  dict(source='inmarsat-sniffer', type='bulletin', satellite='AF1', descriptor='0x7D', "
-            "sat_id=1, sat_name='AOR-E', les_id=12, les_name='TEST', text='Bulletin Board: frame=42'),\n"
-            "  dict(source='inmarsat-sniffer', type='egc', satellite='AF1', descriptor='0xB1', "
-            "service=4, priority=1, mes_id=12345, text='addressed must drop'),\n"
-            "]\n"
-            "for row in rows:\n"
-            "    print(json.dumps(row))\n"
-        )
-        rows = decode()
-        assert len(rows) == 2
-        egc_fields = rows[0][2]
-        assert egc_fields["variant"] == "SafetyNET"
-        assert egc_fields["satellite"] == "AF1"
-        assert egc_fields["les_id"] == 12
-        assert egc_fields["certainty"] == "measured"
-        assert rows[1][2]["variant"] == "bulletin"
-        assert all(
-            check is None and not {"text", "content", "latitude", "longitude"} & fields.keys()
-            for _, check, fields in rows
-        )
+@pytest.mark.parametrize("channel", ["iridium"], indirect=True)
+def test_space_sniffer_structured_ira(channel, tmp_path):
+    _, install, decode, _ = channel
+    install(
+        "print('RAW: invented 0910.0000 1624500000 N:01.00-01.00 I:00000000000 100% 1.0 2 0011')"
+    )
+    parser = tmp_path / "parser.py"
+    parser.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, json\n"
+        "kind = sys.argv[4]\n"
+        "if kind == 'IridiumRAMessage':\n"
+        "    print(json.dumps(dict(type=kind, timestamp=910, ra_sat=14, ra_cell=22, "
+        "ra_int=4, ra_ts=1, ra_bc_sb=3, ra_lat=52.25, ra_lon=-1.5, ra_alt=7158.137, "
+        "paging=[{'tmsi': 999}], payload='omitted')))\n"
+    )
+    parser.chmod(0o700)
+    [(delay, check, fields)] = decode()
+    assert delay == 0 and check == "IRA BCH and parity"
+    assert fields["sv_id"] == 14
+    assert fields["beam_id"] == 22
+    assert fields["latitude"] == 52.25
+    assert fields["longitude"] == -1.5
+    assert fields["geocentric_radius_km"] == 7158.137
+    assert "paging" not in fields and "payload" not in fields

@@ -9,10 +9,10 @@ from airsweeper import decoder_programs, diagnostics
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_space_sniffers"
-VERSION = 2
-# alphafox02 options.c, satellites.c, stdc_decode.c and feed.c. Neither CLI
-# publishes versioned tags. Check the actual interface before handing it a file:
-# --feed on the wrong executable can mean a network connection instead of JSON.
+VERSION = 1
+# alphafox02 options.c and satellites.c. Neither CLI publishes versioned tags.
+# Check the actual interface before handing it a file: --feed on the wrong
+# executable can mean a network connection instead of JSON on stdout.
 SNIFFERS = ("iridium-sniffer", "inmarsat-sniffer")
 _STDC = {1537700000: "4F3", 1541450000: "3F5", 1537100000: "AF1"}
 
@@ -92,58 +92,37 @@ def _headers(rows, tool):
         yield item
 
 
-def _stdc_public_meta(item, fields):
-    if item.get("satellite") in _STDC.values():
-        fields["satellite"] = item["satellite"]
-    for key, upper in (("sat_id", 3), ("les_id", 63)):
-        value = item.get(key)
-        if type(value) is int and 0 <= value <= upper:
-            fields[key] = value
-
-
 def _safetynet(rows, duration):
-    from airsweeper.listen_space import PUBLIC_EGC
-
     # stdc_decode.c accepts packets with an absent (zero) checksum and feed.c
-    # does not expose that distinction or the presentation. Keep only headers.
+    # does not expose that distinction. Never claim a checked message.
     for item in _headers(rows, "inmarsat-sniffer"):
         if item.get("source") != "inmarsat-sniffer":
             raise ReaderError("incompatible inmarsat-sniffer output")
-        if (
-            {"mes_id", "recipient", "destination"} & item.keys()
-            or any(item.get(key) for key in ("addressed", "encrypted", "protected"))
-            or item.get("presentation", 0) != 0
-        ):
-            continue
-        kind = item["type"]
+        service, priority = item.get("service"), item.get("priority")
         descriptor = item.get("descriptor")
-        if kind == "egc" and descriptor in ("0xB1", "0xB2"):
-            service, priority = item.get("service"), item.get("priority")
-            spec = PUBLIC_EGC.get(service) if type(service) is int else None
-            if spec is not None and type(priority) is int and 0 <= priority <= 3:
-                fields = {
+        if (
+            item["type"] == "egc"
+            and descriptor in ("0xB1", "0xB2")
+            and "mes_id" not in item
+            and type(service) is int
+            and service in (0x04, 0x13, 0x24, 0x31)
+            and type(priority) is int
+            and 0 <= priority <= 3
+        ):
+            yield (
+                0.0,
+                None,
+                {
                     "type": "inmarsat-c",
-                    "variant": spec[1],
+                    "variant": "SafetyNET",
                     "descriptor": descriptor,
                     "service": service,
                     "priority": priority,
                     "timing": "window",
                     "time_window_s": duration,
                     "certainty": "measured",
-                }
-                _stdc_public_meta(item, fields)
-                yield 0.0, None, fields
-        elif kind == "bulletin" and descriptor == "0x7D":
-            fields = {
-                "type": "inmarsat-c",
-                "variant": "bulletin",
-                "descriptor": descriptor,
-                "timing": "window",
-                "time_window_s": duration,
-                "certainty": "measured",
-            }
-            _stdc_public_meta(item, fields)
-            yield 0.0, None, fields
+                },
+            )
 
 
 def _broadcasts(parser, bursts, work, duration):
