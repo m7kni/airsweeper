@@ -185,3 +185,155 @@ def test_coverage_speech_matches_queue(world: World, monkeypatch) -> None:
         assert before == after, "speech revisited events after the call probe hit its limit"
 
     world.run(bounded)
+
+
+def test_calls_speech_filter(world: World, monkeypatch) -> None:
+    from airsweeper.viewer import speech_status
+
+    pg = world.pg
+    first = data.Recording("speech-review", "EX-Receiver-1", calls.DAY, calls.CHANNEL)
+    for second, name in (
+        (10, "zero"), (15, "high"), (30, "low"), (45, "absent"), (60, "old"),
+        (75, "stale"), (90, "new"), (105, "quiet"), (120, "failed"), (135, "barred"),
+        (150, "file"),
+    ):  # fmt: skip
+        first.add("calls", "dmr", **calls.lamp(second, name, source=f"EX-{second}"))
+    first.add("calls", "airband-am", 160, seconds=4, status="audio", file="air.mp3")
+    copy = data.Recording("speech-review-copy", "EX-Receiver-2", calls.DAY, calls.CHANNEL)
+    copy.add("calls", "dmr", **calls.lamp(10.05, "copy", source="EX-10"))
+    load(world, first)
+    load(world, copy)
+    listen_conversations.rebuild(pg, replica=True)
+    refs = {
+        Path(mp3).stem.removeprefix("ex-lamp-"): (key, recording)
+        for mp3, key, recording in pg.execute(
+            """SELECT c.mp3,e.event_key,replace(r.uid::text,'-','') FROM call c
+            JOIN event e ON e.id=c.event_id JOIN recording r ON r.id=e.recording_id"""
+        )
+    }
+    client = world.browser()
+    path = "/api/v1/calls/conversations"
+
+    def ask(state=None, *, model=GENERAL, **query):
+        speech = {"model": model} | ({"state": state} if state else {})
+        return {"speech": json.dumps(speech), "view": "rows", **query}
+
+    def page(**query):
+        response = client.get(path, params=query)
+        assert response.status_code == 200, "Calls speech filter did not return a page"
+        return response.json()
+
+    def refs_of(rows):
+        return [(row["key"], row["recording"]) for row in rows]
+
+    unavailable = client.get(path, params=ask("waiting"))
+    assert unavailable.status_code == 503, "Calls speech filter did not report unavailable"
+    assert unavailable.json()["error"]["code"] == "speech_unavailable"
+    transcript_queue.register(pg, "invented")
+
+    def save(name, state, score=None, *, version="invented", text="Invented reading"):
+        pg.execute(
+            """INSERT INTO radio.transcript (event_key,model,version,state,text,score,failure,
+                attempts,priority,settings,run_started,source,digest)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,1,1,'{}',now(),'openvino',%s)""",
+            (
+                refs[name][0],
+                GENERAL,
+                version,
+                state,
+                text if state == "done" else None,
+                score,
+                "invalid_audio" if state == "failed" else None,
+                name,
+            ),
+        )
+
+    for name, score in (("zero", 0), ("high", 0.5), ("low", 0.25), ("absent", None)):
+        save(name, "done", score)
+    save("copy", "done", 0)
+    pg.execute(
+        """UPDATE transcript SET settings=jsonb_build_object('copy_of',%s::text,'source_digest','zero')
+        WHERE event_key=%s""",
+        (refs["zero"][0], refs["copy"][0]),
+    )
+    save("old", "done", 0, version="earlier")
+    save("stale", "done", 0, text="Outdated invented reading")
+    save("barred", "done", 0, text="Withheld invented reading")
+    save("file", "done", 0, text="Play ex-lamp-file.mp3")
+    save("quiet", "no speech")
+    save("failed", "failed")
+    catch_up(world)
+    pg.execute("UPDATE call SET mp3='replaced.mp3' WHERE mp3 LIKE '%ex-lamp-stale.mp3'")
+    pg.execute("UPDATE transcript SET settings='{\"audio\":\"old-audio\"}' WHERE digest='stale'")
+    pg.execute("UPDATE call SET restricted=true WHERE mp3 LIKE '%ex-lamp-barred.mp3'")
+
+    review = {"model": GENERAL, "version": "invented", "score_below": 0.5}
+    query = {"speech": json.dumps(review)}
+    newest = page(**query, view="rows", limit=1)
+    assert refs_of(newest["items"]) == [refs["low"]]
+    assert newest["after"] and newest["total"] == 2
+    last = page(**query, view="rows", after=newest["after"], limit=1)
+    assert refs_of(last["items"]) == [refs["zero"]]
+    assert last["items"][0]["speech"]["score"] == 0
+    assert not last["after"] and newest["marker"] == last["marker"]
+    cards = page(**query)
+    assert refs_of(cards["items"]) == [refs["low"], refs["zero"]]
+    members = [member for card in cards["items"] for member in card["members"]]
+    assert refs_of(members) == [refs["low"], refs["zero"]]
+    assert all(member["sound"] for member in members)
+    assert all(card["first_words"] is None and card["found"] is None for card in cards["items"])
+    assert page(**(query | {"filter": json.dumps({"recordings": [refs["copy"][1]]})}))["total"] == 0
+
+    for state, names in (
+        ("waiting", {"new", "stale"}), ("no_speech", {"quiet"}), ("failed", {"failed"}),
+        ("not_allowed", {"barred"}), ("done", {"zero", "high", "low", "absent", "old", "file"}),
+    ):  # fmt: skip
+        reply = page(**ask(state))
+        assert set(refs_of(reply["items"])) == {refs[name] for name in names}
+        assert reply["total"] == len(names)
+        assert all(
+            row["speech"]["state"] == state and row["text"] is None for row in reply["items"]
+        )
+        assert all("failure" not in row["speech"] for row in reply["items"])
+        if state == "not_allowed":
+            [barred] = reply["items"]
+            assert not barred["sound"] and "score" not in barred["speech"]
+    assert refs_of(page(**ask("waiting", model=AIR))["items"]) == [refs["air"]]
+    coverage = client.get("/api/v1/coverage").json()["speech_queue"]
+    [general] = [model for model in coverage["models"] if model["model"] == GENERAL]
+    for state in ("waiting", "failed", "not_allowed", "done", "no_speech"):
+        assert general[state] == page(**ask(state))["total"]
+
+    count = client.get(path + "/count", params=query | {"marker": cards["marker"]})
+    assert count.json() == {"count": 2, "state": "exact", "after": None}
+    frozen = client.post(path + "/freeze", json={"speech": review, "marker": cards["marker"]})
+    assert frozen.status_code == 200, frozen.text
+    selection = frozen.json()
+    assert selection["items"] == 2
+    assert set(
+        pg.execute(
+            """SELECT key,replace(recording::text,'-','') FROM viewer.selection_item WHERE selection=%s""",
+            (selection["selection"],),
+        )
+    ) == {refs["zero"], refs["low"]}
+    pg.execute("UPDATE transcript SET score=1 WHERE digest='low'")
+    assert (
+        client.get(path, params=query | {"view": "rows", "after": newest["after"]}).status_code
+        == 410
+    )
+    assert (
+        client.post(
+            path + "/freeze", json={"speech": review, "marker": cards["marker"]}
+        ).status_code
+        == 410
+    )
+
+    # The probe must refuse the whole request, not return a plausible but partial zero.
+    monkeypatch.setattr(speech_status, "_CALL_LIMIT", 2)
+    for url, params in ((path, query), (path + "/count", query)):
+        response = client.get(url, params=params)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "speech_too_large"
+    response = client.post(path + "/freeze", json={"speech": review})
+    assert response.status_code == 409 and response.json()["error"]["code"] == "speech_too_large"
+    assert client.get(path).status_code == 200  # ordinary Calls remains available
