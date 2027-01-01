@@ -1,5 +1,6 @@
 """Follow invented text from the viewer to a loopback vector service and back."""
 
+import hashlib
 import json
 import os
 import socket
@@ -162,6 +163,94 @@ def test_local_meaning(world, dimensions, monkeypatch):
         other = report | {"model": "another"}
         rows, waiting, _ = world.run(lambda conn: embedding.summary(conn, other))
         assert len(waiting) == 2 and rows[0]["ready"] == 0
+
+
+def test_local_same_time_waiting_continuation_visits_every_passage(world, monkeypatch):
+    """201 waiting passages at one timestamp page without overlap or a skipped event."""
+    pg = world.pg
+    allow(pg)
+    pg.execute("TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget")
+    pg.execute(
+        """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+        speech=DEFAULT,allowed=DEFAULT"""
+    )
+    short = "Please move the vehicle"
+    long_texts = [f"Please move the vehicle to gate {i:03d}" for i in range(1, 202)]
+    made = data.Recording("same-time-waiting", "EX-Receiver-7", NOON, data.PAGER)
+    for i, text in enumerate(long_texts):
+        made.heard("dmr", 10, event_index=i, decoded={"text": text})
+    for i in range(1001):
+        made.heard("example", 10, event_index=i, decoded={"type": "state", "sequence": i})
+    load(world, made)
+    try:
+        # Make the earliest event id the only passage that fits the daily allowance.
+        (first_event,) = pg.execute(
+            """SELECT e.id FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+            JOIN radio.document d ON d.event_id=e.id
+            WHERE r.radio=%s AND e.kind='message' ORDER BY e.id LIMIT 1""",
+            (made.receiver,),
+        ).fetchone()
+        pg.execute(
+            """UPDATE radio.document SET text=%s,
+            text_hash=substr(encode(sha256(convert_to(%s,'UTF8')),'hex'),1,32)::uuid
+            WHERE event_id=%s AND part='message'""",
+            (short, short, first_event),
+        )
+        catch_up(world)
+        texts = [
+            text
+            for (text,) in pg.execute(
+                """SELECT d.text FROM radio.event e JOIN radio.recording r ON r.id=e.recording_id
+                JOIN radio.document d ON d.event_id=e.id
+                WHERE r.radio=%s AND e.kind='message' ORDER BY e.id""",
+                (made.receiver,),
+            )
+        ]
+        assert len(texts) == 201 and texts[0] == short
+        with _viewer_gateway(
+            world, model="example/local:small", dimensions=512, price="0"
+        ) as received:
+            server = json.loads((world.folder / "embedding.json").read_bytes())
+            monkeypatch.setattr(world, "settings", replace(world.settings, embedding=server))
+            client = world.browser()
+            options = {
+                "server": True,
+                "enabled": True,
+                "allowed": ["dmr"],
+                "daily": len(short.encode()),
+                "speech": False,
+            }
+            assert client.post(BASE + "meaning/settings", json=options).is_success
+            report = client.get(BASE + "coverage").json()
+            expected = {hashlib.sha256(text.encode()).digest() for text in texts}
+            _, first, after = world.run(lambda conn: embedding.summary(conn, report))
+            assert after is not None and len(first) == 200
+            _, second, following = world.run(lambda conn: embedding.summary(conn, report, after))
+            assert following is None
+            assert first.keys().isdisjoint(second), "continuation repeated scanned passages"
+            assert set(first) | set(second) == expected
+            assert first[hashlib.sha256(short.encode()).digest()] == first_event
+            assert report["preview"]["count"] == 1
+            assert report["preview"]["tokens"] == len(short.encode())
+            quote = report["preview"]["quote"]
+            assert client.post(BASE + "meaning/index", json={"quote": quote}).json() == {
+                "indexed": 1
+            }
+            assert received == [short]
+            assert client.post(BASE + "meaning/settings", json=options | {"daily": 1000}).is_success
+            result = client.post(BASE + "meaning/query", json={"q": "vehicle", "send": True}).json()
+            assert [item["passage"] for item in result["items"]] == [short]
+            assert received == [short, "vehicle"]
+    finally:
+        remove(world, made.name)
+        catch_up(world)
+        pg.execute(
+            "TRUNCATE radio.embedding,radio.embedding_model,radio.embedding_send,radio.budget"
+        )
+        pg.execute(
+            """UPDATE radio.embedding_control SET enabled=DEFAULT,daily=DEFAULT,
+            speech=DEFAULT,allowed=DEFAULT"""
+        )
 
 
 def test_radio_queries_and_voice_protocols(browser):
