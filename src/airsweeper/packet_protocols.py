@@ -45,15 +45,30 @@ def _device(
 
 
 _CLEAR_BROADCASTS = (
-    _device("ble-adv", "ble", 4_000_000, "channel pdu_type manufacturer_id tx_power_dbm"),
-    _device("ieee802154", "802154", 4_000_000, "mac.frame_type mac.sequence mac.source_pan"),
+    _device(
+        "ble-adv",
+        "ble",
+        4_000_000,
+        "channel pdu_type adva tx_address_type manufacturer_id local_name tx_power_dbm",
+    ),
+    _device(
+        "ieee802154",
+        "802154",
+        4_000_000,
+        "mac.frame_type mac.version mac.sequence mac.source_pan mac.destination_pan mac.source mac.destination mac.security_level",
+    ),
     _device(
         "dect",
         "dect",
         4_608_000,
-        "ari_class emc physical_mac_capabilities higher_layer_capabilities multiframe_number",
+        "ari_class rfpi pari emc eic poc fpn fps rpn physical_mac_capabilities higher_layer_capabilities multiframe_number",
     ),
-    _device("ermes", "ermes", 50_000, "country_code operator_code paging_area zone batch"),
+    _device(
+        "ermes",
+        "ermes",
+        50_000,
+        "country_code operator_code paging_area zone batch cycle subsequence",
+    ),
 )
 CLEAR_BROADCAST_RATES = {item.mode: item.device_rate for item in _CLEAR_BROADCASTS}
 

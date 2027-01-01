@@ -1,9 +1,15 @@
 """Public legacy LE 1M advertisements (Bluetooth Core 5.4, Vol 6, Part B).
 
-Sections 2.1, 2.3, 3.1 and 3.2 specify PHY, PDU, CRC and whitening; the
-Core Supplement Part A specifies AD elements. No connection or auxiliary PDU
-is read. Do not export advertiser addresses, names, bytes or opaque AD data.
+Sections 2.1, 2.3, 3.1 and 3.2 specify PHY, advertising PDUs, CRC-24 and
+channel whitening; the Bluetooth Core Specification Supplement (CSS) Part A
+specifies AD structures (Local Name, Service UUIDs, TX Power, Manufacturer
+Specific Data and Encrypted Advertising Data). Connection PDUs and Encrypted
+Advertising Data (AD type 0x31) are rejected.
+
+CRC-checked advertisements stay measured without a recording-level noise bound.
 """
+
+from uuid import UUID
 
 import numpy as np
 from scipy import ndimage
@@ -12,10 +18,11 @@ from airsweeper.channel import _to_rate
 from airsweeper.detectors.ble_adv import _CHANNELS, _PREFIX, _RATE, _matches
 
 NAME = "ble-adv"
-VERSION = 1
+VERSION = 2
 MODES = ("ble-adv",)
 RATE = 4_000_000
-_PDU_TYPES = {0: "ADV_IND", 2: "ADV_NONCONN_IND", 6: "ADV_SCAN_IND"}
+_MAX_BIAS_RAD = 0.75
+_PDU_TYPES = {0: "ADV_IND", 2: "ADV_NONCONN_IND", 4: "SCAN_RSP", 6: "ADV_SCAN_IND"}
 _UUID_WIDTHS = {2: 2, 3: 2, 4: 4, 5: 4, 6: 16, 7: 16}
 
 
@@ -46,11 +53,34 @@ def _packet(bits, channel):
     return pdu, raw[: stop + 3]
 
 
+def _local_name(body: bytes) -> str | None:
+    if not body:
+        return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return None
+    return text
+
+
 def _advertisement(pdu, raw, channel) -> dict | None:
-    row = {"certainty": "measured", "channel": channel, "pdu_type": pdu}
+    adva = ":".join(f"{byte:02x}" for byte in raw[7:1:-1])
+    row: dict = {
+        "certainty": "measured",
+        "channel": channel,
+        "pdu_type": pdu,
+        "adva": adva,
+        "tx_address_type": "random" if raw[0] & 0x40 else "public",
+        "parties": [{"scheme": "ble-addr", "role": "sender", "value": adva}],
+        "frame_hex": raw.hex(),
+    }
     data = raw[8:-3]
     pos = 0
     uuids: list[str] = []
+    short_name: str | None = None
+    complete_name: str | None = None
     while pos < len(data):
         length = data[pos]
         end = pos + 1 + length
@@ -62,22 +92,27 @@ def _advertisement(pdu, raw, channel) -> dict | None:
             return None
         kind, body = data[pos + 1], data[pos + 2 : end]
         pos = end
-        if kind == 0x31:  # Encrypted Advertising Data
+        if kind == 0x31:  # Encrypted Advertising Data (CSS Part A §1.23)
             return None
         if kind in _UUID_WIDTHS:
             width = _UUID_WIDTHS[kind]
             if len(body) % width:
                 return None
-            # Assigned service identifiers only, not arbitrary 128-bit vendor labels.
-            if width != 16:
-                for at in range(0, len(body), width):
-                    uuids.append(body[at : at + width][::-1].hex())
+            for at in range(0, len(body), width):
+                chunk = body[at : at + width][::-1]
+                uuids.append(str(UUID(bytes=chunk)) if width == 16 else chunk.hex())
+        elif kind == 0x08 and short_name is None:
+            short_name = _local_name(body)
+        elif kind == 0x09 and complete_name is None:
+            complete_name = _local_name(body)
         elif kind == 0x0A and len(body) == 1:
             row["tx_power_dbm"] = int.from_bytes(body, signed=True)
         elif kind == 0xFF and len(body) >= 2:
             row.setdefault("manufacturer_id", int.from_bytes(body[:2], "little"))
     if uuids:
         row["service_uuids"] = list(dict.fromkeys(uuids))
+    if (name := complete_name or short_name) is not None:
+        row["local_name"] = name
     return row
 
 
@@ -118,7 +153,11 @@ def read(iq, rate, mode, *, centre_hz):
         phase = np.angle(wave[at + 3] * wave[at].conj())
         high, low = phase[:, _PREFIX > 0].mean(axis=1), phase[:, _PREFIX < 0].mean(axis=1)
         bias, swing = (high + low) / 2, (high - low) / 2
-        good = np.flatnonzero(((phase - bias[:, None]) * _PREFIX > 0).all(axis=1) & (swing > 0.5))
+        good = np.flatnonzero(
+            ((phase - bias[:, None]) * _PREFIX > 0).all(axis=1)
+            & (swing > 0.5)
+            & (np.abs(bias) <= _MAX_BIAS_RAD)
+        )
         for i in good[np.argsort(-swing[good])]:
             first = int(prefix_at[i])
             at = np.arange(first + 4 * len(_PREFIX), stop - 3, 4)[: 8 * 42]

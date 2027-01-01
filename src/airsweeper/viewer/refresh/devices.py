@@ -13,7 +13,7 @@ STEP = "devices-v3"
 PREVIOUS = "devices-v2"
 # These are stored protocol, scheme and role names, not labels inferred from payloads.
 # Some schemes (such as eui64) are shared with traffic that is not device telemetry.
-_DEVICE_ROLES = """(VALUES
+DEVICE_ROLES = """(VALUES
     ('ramses2','ramses2','address-0'),('ramses2','ramses2','address-1'),
     ('zwave','zwave','sender'),('zwave','zwave','receiver'),
     ('knx-rf','knx-individual','sender'),('knx-rf','knx-individual','receiver'),
@@ -24,8 +24,8 @@ _DEVICE_ROLES = """(VALUES
     ('lora','lorawan','sender'),('lora','lorawan','receiver'),('lora','eui64','sender'),
     ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender')
 ) AS roles(protocol,scheme,role)"""
-PROTOCOLS = f"SELECT protocol FROM {_DEVICE_ROLES}"
-EXTRA_DEVICE = f"""EXISTS (SELECT FROM {_DEVICE_ROLES}
+PROTOCOLS = f"SELECT protocol FROM {DEVICE_ROLES}"
+EXTRA_DEVICE = f"""EXISTS (SELECT FROM {DEVICE_ROLES}
     WHERE (protocol,scheme)=(k.name,p.scheme) AND role=ANY(x.roles))"""
 FRAME = "e.kind IN ('frame','message')"
 # Navigation measurements are stored as signal observations, not decoded frames.
@@ -70,7 +70,7 @@ NO_DEVICES = f"""EXISTS (SELECT FROM viewer_derived.loaded p
     AND NOT EXISTS (SELECT FROM viewer_derived.identity_hour h
         JOIN viewer_derived.identity i ON i.id=h.identity WHERE h.recording=s.recording
         AND (h.kind IN ('frame','message') AND 'device'=ANY(h.roles)
-            OR h.kind IN ('frame','message','signal') AND EXISTS (SELECT FROM {_DEVICE_ROLES}
+            OR h.kind IN ('frame','message','signal') AND EXISTS (SELECT FROM {DEVICE_ROLES}
                 WHERE scheme=i.scheme AND role=ANY(h.roles))))"""
 
 
