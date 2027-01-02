@@ -175,6 +175,40 @@ def test_neighbours_in_a_wide_slice_keep_their_names_and_edges() -> None:
     assert kept_nr[0].facts["sync_ms"] == 20
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("rate", [6_000_000, 10_000_000])
+@pytest.mark.parametrize("type_id", ["lte", "nr"])
+def test_wide_signal_edges_belong_to_the_named_signal(type_id: str, rate: int, seed: int) -> None:
+    signal = Placement(generators()[type_id], CENTRE, 15)
+    found = analyse([signal], CENTRE, 0.5, seed, rate, OWN)
+    visible = [o for o in found if not o.inside]
+    assert [o.named.type for o in visible] == [type_id], "wide signal left separate edge strips"
+    assert visible[0].named.certainty == Certainty.MEASURED
+    assert visible[0].candidate.centre_hz == pytest.approx(CENTRE, abs=10_000)
+
+
+@pytest.mark.parametrize(("type_id", "half_hz"), [("lte", 2_250_000), ("nr", 2_250_000)])
+@pytest.mark.parametrize(("offset_hz", "snr_db"), [(-45_000, 21), (60_000, 28)])
+@pytest.mark.parametrize("rate", [6_000_000, 10_000_000])
+def test_wide_signal_edges_leave_a_narrow_neighbour(
+    type_id: str, half_hz: int, offset_hz: int, snr_db: int, rate: int
+) -> None:
+    # A nearby carrier can raise the smoothed spectrum past the cellular band edge.
+    neighbour = CENTRE + (half_hz + offset_hz if offset_hz > 0 else offset_hz - half_hz)
+    scene = [
+        Placement(generators()[type_id], CENTRE, 15),
+        Placement(analogue("carrier"), neighbour, snr_db),
+    ]
+    found = analyse(scene, CENTRE, 1.35, 1, rate, [*OWN, "carrier"])
+    visible = [o for o in found if not o.inside]
+    assert sorted(o.named.type or "unknown" for o in visible) == sorted([type_id, "carrier"]), (
+        "wide signal must absorb edge strips but keep the narrow neighbour"
+    )
+    (carrier,) = [o for o in visible if o.named.type == "carrier"]
+    assert carrier.named.certainty == Certainty.MEASURED
+    assert carrier.candidate.centre_hz == pytest.approx(neighbour, abs=2_000)
+
+
 def test_without_a_synchronisation_signal_it_stays_ofdm() -> None:
     """At the edge of a carrier the prefix shows, but LTE and NR cannot be told apart."""
     lte = generators()["lte"]
