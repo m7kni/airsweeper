@@ -106,6 +106,6 @@ def test_delayed_beacon_train_is_found(start: float) -> None:
     assert spans[-1].stop <= seconds
     hit = evidence(base, "dect")
     assert hit and hit.facts == {"beacons": len(spans)}
-    assert not any(
-        o.named.type == "ook-device" and not o.inside for o in observations
-    ), "delayed DECT fragments named as on-off keying"
+    assert not any(o.named.type == "ook-device" and not o.inside for o in observations), (
+        "delayed DECT fragments named as on-off keying"
+    )
