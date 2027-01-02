@@ -1,0 +1,243 @@
+{
+ "schema_version": 3,
+ "diagram_type": "lifecycle",
+ "meta": {
+  "title": "Recording states in a scan",
+  "locale": "en",
+  "output": "states.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/m7kni/airsweeper",
+   "revision": "074aac75d747bb828625efee7bdbd629bc6d9853"
+  }
+ },
+ "mainPath": [
+  "ready",
+  "preparing",
+  "prepared",
+  "examining",
+  "done"
+ ],
+ "states": [
+  {
+   "id": "ready",
+   "type": "start",
+   "label": "Ready",
+   "sublabel": "samples saved",
+   "sources": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 216
+    }
+   ]
+  },
+  {
+   "id": "preparing",
+   "type": "active",
+   "label": "Preparing",
+   "sublabel": "survey, compress",
+   "sources": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 126
+    }
+   ]
+  },
+  {
+   "id": "prepared",
+   "type": "waiting",
+   "label": "Prepared",
+   "sublabel": "waits for examiner",
+   "sources": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 216
+    }
+   ]
+  },
+  {
+   "id": "examining",
+   "type": "active",
+   "label": "Examining",
+   "sublabel": "detectors run",
+   "sources": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 127
+    }
+   ]
+  },
+  {
+   "id": "done",
+   "type": "success",
+   "label": "Done",
+   "sublabel": "results stored",
+   "sources": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 337
+    }
+   ]
+  },
+  {
+   "id": "failed",
+   "type": "failure",
+   "label": "Failed",
+   "sublabel": "gave up after 3",
+   "sources": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "removed",
+   "type": "neutral",
+   "label": "Removed",
+   "sublabel": "results stay",
+   "sources": [
+    {
+     "path": "src/airsweeper/storage.py",
+     "line": 87
+    }
+   ]
+  }
+ ],
+ "transitions": [
+  {
+   "id": "ready-preparing",
+   "from": "ready",
+   "to": "preparing",
+   "label": "claim",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "preparing-prepared",
+   "from": "preparing",
+   "to": "prepared",
+   "label": "archive checked",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "prepared-examining",
+   "from": "prepared",
+   "to": "examining",
+   "label": "claim",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "examining-done",
+   "from": "examining",
+   "to": "done",
+   "label": "stored",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "preparing-ready",
+   "from": "preparing",
+   "to": "ready",
+   "label": "error or restart",
+   "citations": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "examining-prepared",
+   "from": "examining",
+   "to": "prepared",
+   "label": "error or restart",
+   "citations": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "preparing-failed",
+   "from": "preparing",
+   "to": "failed",
+   "label": "third error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "examining-failed",
+   "from": "examining",
+   "to": "failed",
+   "label": "third error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "done-prepared",
+   "from": "done",
+   "to": "prepared",
+   "label": "reanalyse",
+   "citations": [
+    {
+     "path": "src/airsweeper/cli.py",
+     "line": 889
+    }
+   ]
+  },
+  {
+   "id": "failed-prepared",
+   "from": "failed",
+   "to": "prepared",
+   "label": "reanalyse",
+   "citations": [
+    {
+     "path": "src/airsweeper/cli.py",
+     "line": 889
+    }
+   ]
+  },
+  {
+   "id": "done-removed",
+   "from": "done",
+   "to": "removed",
+   "label": "remove samples",
+   "citations": [
+    {
+     "path": "src/airsweeper/storage.py",
+     "line": 87
+    }
+   ]
+  }
+ ]
+}

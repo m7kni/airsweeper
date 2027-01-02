@@ -13,6 +13,7 @@ The recorder saves samples as it tunes across the band. A separate analyser look
 ## Where to go
 
 - New here: [getting started](getting-started.md).
+- [From recording to search](workflow.md): how record, scan, plan, harvest and load fit together.
 - [Which radios work](radios.md), and [every setting](configuration.md).
 - [The built-in web page](web-page.md) reads a local SQLite catalogue.
 - [Set up the viewer](viewer/setup.md) to search PostgreSQL, or [bring an existing sweep across](viewer/replacing-old-pages.md).

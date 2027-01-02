@@ -1,0 +1,263 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "How one recording is scanned",
+  "locale": "en",
+  "output": "scan.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/m7kni/airsweeper",
+   "revision": "074aac75d747bb828625efee7bdbd629bc6d9853"
+  },
+  "legend": {
+   "entries": {
+    "backend": {
+     "label": "Step"
+    },
+    "database": {
+     "label": "Stored data"
+    },
+    "security": {
+     "label": "Held back"
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "prep",
+   "label": "Prepare"
+  },
+  {
+   "id": "exam",
+   "label": "Examine"
+  },
+  {
+   "id": "EX",
+   "label": "When it goes wrong",
+   "variant": "exception"
+  }
+ ],
+ "mainPath": [
+  "survey",
+  "pack",
+  "cands",
+  "detect",
+  "name"
+ ],
+ "nodes": [
+  {
+   "id": "survey",
+   "lane": "prep",
+   "col": 0,
+   "type": "backend",
+   "icon": "chart",
+   "label": "Survey spectrum",
+   "sublabel": "Measure the noise",
+   "sources": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 53
+    }
+   ]
+  },
+  {
+   "id": "pack",
+   "lane": "prep",
+   "col": 1,
+   "type": "backend",
+   "icon": "lock",
+   "label": "Compress, check",
+   "sublabel": "Then drop raw copy",
+   "sources": [
+    {
+     "path": "src/airsweeper/sigmf.py",
+     "line": 711
+    }
+   ]
+  },
+  {
+   "id": "cands",
+   "lane": "exam",
+   "col": 1,
+   "type": "backend",
+   "icon": "search",
+   "label": "Find candidates",
+   "sublabel": "Above the noise",
+   "sources": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 523
+    },
+    {
+     "path": "src/airsweeper/candidates.py",
+     "line": 1
+    }
+   ]
+  },
+  {
+   "id": "detect",
+   "lane": "exam",
+   "col": 2,
+   "type": "backend",
+   "icon": "filter",
+   "label": "Ask detectors",
+   "sublabel": "Gather evidence",
+   "sources": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 146
+    },
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 559
+    }
+   ]
+  },
+  {
+   "id": "name",
+   "lane": "exam",
+   "col": 3,
+   "type": "database",
+   "icon": "database",
+   "label": "Name and store",
+   "sublabel": "Or store as unknown",
+   "sources": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 622
+    },
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 311
+    }
+   ]
+  },
+  {
+   "id": "failed",
+   "lane": "EX",
+   "col": 0,
+   "type": "security",
+   "icon": "failure",
+   "label": "Failed",
+   "sublabel": "After three tries",
+   "sources": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  },
+  {
+   "id": "again",
+   "lane": "EX",
+   "col": 2,
+   "type": "security",
+   "icon": "sync",
+   "label": "Leave it out",
+   "sublabel": "Note which detector",
+   "sources": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 269
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1-survey-pack",
+   "from": "survey",
+   "to": "pack",
+   "label": "Spectrum saved",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 53
+    }
+   ]
+  },
+  {
+   "id": "e2-pack-cands",
+   "from": "pack",
+   "to": "cands",
+   "label": "Prepared",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 127
+    }
+   ]
+  },
+  {
+   "id": "e3-cands-detect",
+   "from": "cands",
+   "to": "detect",
+   "label": "Each one",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 559
+    }
+   ]
+  },
+  {
+   "id": "e4-detect-name",
+   "from": "detect",
+   "to": "name",
+   "label": "Findings",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/examine.py",
+     "line": 622
+    }
+   ]
+  },
+  {
+   "id": "e5-detect-again",
+   "from": "detect",
+   "to": "again",
+   "label": "Detector crashed",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 269
+    }
+   ]
+  },
+  {
+   "id": "e6-again-cands",
+   "from": "again",
+   "to": "cands",
+   "label": "Examine again",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 269
+    }
+   ]
+  },
+  {
+   "id": "e7-survey-failed",
+   "from": "survey",
+   "to": "failed",
+   "label": "Keeps failing",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/catalogue.py",
+     "line": 287
+    }
+   ]
+  }
+ ],
+ "cards": []
+}

@@ -12,6 +12,9 @@ Home = "index.md"
 "Getting started" = "getting-started.md"
 
 [[site.nav]]
+"From recording to search" = "workflow.md"
+
+[[site.nav]]
 Radios = "radios.md"
 
 [[site.nav]]

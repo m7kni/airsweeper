@@ -32,6 +32,8 @@ Ask the user before recording, sending data off the machine, deleting recordings
 
 ### Where the parts meet
 
+[From recording to search](docs/workflow.md) has diagrams of the record, scan, plan, harvest and load steps. Update them when a step or state changes.
+
 - The sweep and analyser write a local SQLite catalogue beside the SigMF files. [The built-in web page](docs/web-page.md) reads that catalogue.
 - The [viewer](docs/viewer/setup.md) reads a PostgreSQL search copy, not the local catalogue. The [browser demo](docs/getting-started.md#try-the-demo) makes a disposable PostgreSQL database; it does not use your search copy.
 - [Listen](docs/listen.md) and [local harvest](docs/operations.md#check-known-channels) read saved samples. The `listen/` package runs the listen command; many channel readers live in `listen_*.py` in [the package root](src/airsweeper). Local harvest runs chosen readers and detectors on specified channels and writes private SQLite results. [Shared harvest](docs/shared-harvest.md) uses PostgreSQL for the queue and loads sealed worker results into the search copy.

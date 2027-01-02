@@ -1,0 +1,277 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "Record, scan, harvest and view",
+  "locale": "en",
+  "output": "overview.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/m7kni/airsweeper",
+   "revision": "074aac75d747bb828625efee7bdbd629bc6d9853"
+  },
+  "legend": {
+   "entries": {
+    "external": {
+     "label": "Radio"
+    },
+    "backend": {
+     "label": "Step"
+    },
+    "frontend": {
+     "label": "Viewer"
+    },
+    "security": {
+     "label": "Held back"
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "find",
+   "label": "Find signals"
+  },
+  {
+   "id": "read",
+   "label": "Read them"
+  },
+  {
+   "id": "EX",
+   "label": "Held back",
+   "variant": "exception"
+  }
+ ],
+ "mainPath": [
+  "record",
+  "scan",
+  "plan",
+  "harvest"
+ ],
+ "nodes": [
+  {
+   "id": "record",
+   "lane": "find",
+   "col": 0,
+   "type": "external",
+   "icon": "globe",
+   "label": "Record",
+   "sublabel": "Saves SigMF pairs",
+   "sources": [
+    {
+     "path": "src/airsweeper/record.py",
+     "line": 122
+    }
+   ]
+  },
+  {
+   "id": "scan",
+   "lane": "find",
+   "col": 1,
+   "type": "backend",
+   "icon": "search",
+   "label": "Scan",
+   "sublabel": "Fills catalogue.db",
+   "sources": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 122
+    }
+   ]
+  },
+  {
+   "id": "plan",
+   "lane": "find",
+   "col": 2,
+   "type": "backend",
+   "icon": "filter",
+   "label": "Plan",
+   "sublabel": "Saves a plan file",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 114
+    }
+   ]
+  },
+  {
+   "id": "harvest",
+   "lane": "read",
+   "col": 2,
+   "type": "backend",
+   "icon": "tool",
+   "label": "Harvest",
+   "sublabel": "Saves sealed results",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/recording.py",
+     "line": 56
+    }
+   ]
+  },
+  {
+   "id": "load",
+   "lane": "read",
+   "col": 1,
+   "type": "backend",
+   "icon": "upload",
+   "label": "Load",
+   "sublabel": "Fills PostgreSQL",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/replica.py",
+     "line": 232
+    }
+   ]
+  },
+  {
+   "id": "view",
+   "lane": "read",
+   "col": 0,
+   "type": "frontend",
+   "icon": "eye",
+   "label": "View",
+   "sublabel": "Search, play, map",
+   "sources": [
+    {
+     "path": "src/airsweeper/viewer/__init__.py",
+     "line": 13
+    }
+   ]
+  },
+  {
+   "id": "noscan",
+   "lane": "find",
+   "col": 3,
+   "type": "security",
+   "icon": "failure",
+   "label": "Left out",
+   "sublabel": "Scan incomplete",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 75
+    }
+   ]
+  },
+  {
+   "id": "bad",
+   "lane": "EX",
+   "col": 2,
+   "type": "security",
+   "icon": "stop",
+   "label": "Job in error",
+   "sublabel": "Nothing loaded",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/recording.py",
+     "line": 96
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1-record-scan",
+   "from": "record",
+   "to": "scan",
+   "label": "Samples",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/analyse.py",
+     "line": 127
+    }
+   ]
+  },
+  {
+   "id": "e2-scan-plan",
+   "from": "scan",
+   "to": "plan",
+   "label": "Findings",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 67
+    }
+   ]
+  },
+  {
+   "id": "e3-plan-harvest",
+   "from": "plan",
+   "to": "harvest",
+   "label": "Seed, then resume",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 128
+    },
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "e4-harvest-load",
+   "from": "harvest",
+   "to": "load",
+   "label": "Accepted",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/replica.py",
+     "line": 201
+    }
+   ]
+  },
+  {
+   "id": "e5-load-view",
+   "from": "load",
+   "to": "view",
+   "label": "Committed",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/listen_search.py",
+     "line": 353
+    }
+   ]
+  },
+  {
+   "id": "e6-plan-noscan",
+   "from": "plan",
+   "to": "noscan",
+   "label": "Refused",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 72
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 75
+    }
+   ]
+  },
+  {
+   "id": "e7-harvest-bad",
+   "from": "harvest",
+   "to": "bad",
+   "label": "Reader failed",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/recording.py",
+     "line": 96
+    }
+   ]
+  }
+ ],
+ "cards": []
+}
