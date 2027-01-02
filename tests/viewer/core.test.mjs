@@ -1034,6 +1034,15 @@ test("seeking a timed word after the queue finishes reopens the displayed call a
   globalThis.requestAnimationFrame = () => 0;
   globalThis.cancelAnimationFrame = () => {};
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  const previousStorage = globalThis.sessionStorage;
+  if (previousStorage === undefined) {
+    const items = new Map();
+    globalThis.sessionStorage = {
+      getItem: (key) => (items.has(key) ? items.get(key) : null),
+      setItem: (key, value) => { items.set(key, String(value)); },
+      removeItem: (key) => { items.delete(key); },
+    };
+  }
   const listKey = "airsweeper-viewer-queue";
   const placeKey = "airsweeper-viewer-place";
   const oldList = sessionStorage.getItem(listKey);
@@ -1074,6 +1083,8 @@ test("seeking a timed word after the queue finishes reopens the displayed call a
     sessionStorage.removeItem(placeKey);
     if (oldList !== null) sessionStorage.setItem(listKey, oldList);
     if (oldPlace !== null) sessionStorage.setItem(placeKey, oldPlace);
+    if (previousStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = previousStorage;
     box.remove();
     zone.remove();
     if (previousWindow === undefined) delete globalThis.window;
