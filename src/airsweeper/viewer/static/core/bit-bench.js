@@ -187,5 +187,15 @@ export function bitBench() {
     h("p", { class: "quiet small" }, "Bit positions start at zero in the working copy. A matching check is not a decode."),
     h("div", { class: "acts" }, h("label", {}, "Comparison bits ", other), h("label", {}, "Alignment ", offset), h("label", {}, "Field format ", spec)), out, error);
   show();
-  return { element, set(bits) { current.value = bits; useSource(); } };
+  return {
+    element,
+    set(bits) { current.value = bits; useSource(); },
+    setComparison(bits) { other.value = bits || ""; show(); },
+    setPair(bits, comparison, shift = 0) {
+      current.value = bits || "";
+      other.value = comparison || "";
+      offset.value = String(Number.isFinite(shift) ? shift : 0);
+      useSource();
+    },
+  };
 }

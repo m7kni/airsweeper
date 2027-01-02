@@ -36,6 +36,8 @@ def signals(page: Page, viewer: Viewer, keys: bool, fixture: pictures.Fixture) -
     pair = f"{choice}&second={rec}&other={fixture.keys['2.0']}"
     for route in (f"#/measure?{choice}", f"#/compare?{pair}"):
         visit(page, viewer, route)
+        if route.startswith("#/compare"):
+            activate(page, viewer, keys)(page.get_by_role("link", name="Signal compare"))
         expect(page.get_by_text("Measuring needs a retained raw clip", exact=False)).to_be_visible()
         expect(page.get_by_role("link", name="Open workbench")).to_have_attribute(
             "href", "#/workbench"

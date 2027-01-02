@@ -421,9 +421,11 @@ function render(view, ctx) {
   const ranked = mode === "meaning";
   const group = GROUPS.find(([key]) => key === ctx.address.tab)?.[0] || "";
   const grouped = !ranked && group ? groupedBy(group, ctx.signal) : undefined;
+  let collapse = false;
   const list = resultList(ctx, {
     fixed: bare(ctx.address) ? shownFilters : undefined,
     first: mine, open, of: ranked ? meaning(ctx) : undefined, grid: grouped?.grid,
+    collapse: { enabled: () => collapse, windowSeconds: 5 },
     refused: (error) => wrong(error, typed),
     answered(reply, signal) {
       settled();
@@ -502,6 +504,10 @@ function render(view, ctx) {
     check("Include routine frames", {
       id: "f-routine", checked: includesFrames(filters),
       on: { change: ({ target }) => open((now) => ({ ...now, routine: target.checked ? "yes" : "" })) },
+    }),
+    check("Collapse repeated bursts", {
+      id: "f-collapse-bursts", checked: collapse,
+      on: { change: ({ target }) => { collapse = target.checked; list.reload(); } },
     }),
   ];
   const summary = h("summary", {}, number ? `Filters (${number})` : "Filters");

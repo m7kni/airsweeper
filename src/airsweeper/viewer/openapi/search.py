@@ -92,6 +92,12 @@ _ITEM = {
     "identities": arr(obj(**_IDENTITY, role=S)),
     "matched": arr(ref("SearchMatch")),
 }
+_ITEM_OPTIONAL = {
+    "primary_party": nullable(S),
+    "raw_hash": nullable(
+        S | {"description": "SHA-256 of clear frame bytes, for grouping repeats."}
+    ),
+}
 _PLACE = {
     "several": {"const": False},
     "key": KEY,
@@ -143,6 +149,7 @@ SCHEMAS = {
         **_ITEM,
         sound=B,
         optional={
+            **_ITEM_OPTIONAL,
             "key_source": nullable(S),
             "unconfirmed": B,
             "call_metadata": ref("CallMetadata"),
@@ -156,6 +163,7 @@ SCHEMAS = {
         **_ITEM,
         sound=nullable(B),  # Redacted on encrypted messages.
         optional={
+            **_ITEM_OPTIONAL,
             "key_source": nullable(S),
             "unconfirmed": B,
             "report": S,

@@ -29,7 +29,7 @@ export function groupedBy(group, signal) {
       // and owns the row elements. Move them, never recreate them or their selection controls.
       if (changes.some((change) => change.removedNodes.length)) groups.clear();
       const added = changes.flatMap((change) => Array.from(change.addedNodes))
-        .filter((row) => row.parentNode === body && row.dataset?.key);
+        .filter((row) => row.parentNode === body && (row.dataset?.key || row.dataset?.burstGroup));
       observer.disconnect();
       redraw(() => {
         for (const row of added) {
@@ -43,7 +43,7 @@ export function groupedBy(group, signal) {
           const section = groups.get(key);
           if (section.last.nextSibling !== row) section.last.after(row);
           section.last = row;
-          section.size++;
+          section.size += Number(row.dataset?.burstCount) || 1;
         }
         for (const { heading, label, size } of groups.values()) heading.textContent = `${label} · ${count(size)} loaded`;
       });

@@ -116,3 +116,9 @@
   #panel .hex-half-row + .hex-half-row { margin-left: 0; }
   #panel .hex-offset-second { display: inline; }
 }
+
+/* Related sequence links neighbouring frames and flags missing steps. */
+#panel .related-sequence .sequence-list { padding-left: 1.25rem; margin: 4px 0; }
+#panel .related-sequence .sequence-item { padding-block: 3px; }
+#panel .related-sequence .sequence-item.current .badge { margin-left: 6px; }
+#panel .related-sequence .sequence-gap { list-style: none; margin: 4px 0; }

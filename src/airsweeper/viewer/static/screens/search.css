@@ -94,3 +94,8 @@
 .passage summary > small { display: block; margin: 4px 0 0 1.25rem; font-weight: 400; }
 .passage ol { padding-left: 2.5rem; margin: 0 0 12px; }
 .passage li { padding-block: 3px; }
+.row.burst-group { display: block; padding: 0; }
+.row.burst-group > details > summary { padding: 10px 12px; cursor: pointer; }
+.row.burst-group .burst-children { margin: 0; }
+.burst-summary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.burst-summary .burst-best { font-weight: 600; }

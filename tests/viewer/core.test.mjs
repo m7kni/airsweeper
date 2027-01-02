@@ -46,7 +46,6 @@ class Element extends EventTarget {
   attributes = new Map();
   dataset = {};
   parent = null;
-  open = false;
   style = { setProperty() {} };
   classList = {
     add: (...tokens) => {
@@ -81,30 +80,51 @@ class Element extends EventTarget {
   }
   after(node) {
     if (!this.parent) return;
+    if (node.parent) node.remove();
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
   before(node) {
     if (!this.parent) return;
+    if (node.parent) node.remove();
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this), 0, node);
+  }
+  insertBefore(node, reference) {
+    if (node.parent) node.remove();
+    node.parent = this;
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(node);
+    else this.children.splice(at, 0, node);
+    return node;
   }
   contains(node) {
     return this === node || this.all().includes(node);
   }
   remove() {
+    if (!this.parent) return;
     this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
   }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
     if (name === "value") this.value = String(value);
+    if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
   }
   removeAttribute(name) {
     this.attributes.delete(name);
+    if (name.startsWith("data-")) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+  get parentNode() {
+    return this.parent;
+  }
+  get nextSibling() {
+    if (!this.parent) return null;
+    const at = this.parent.children.indexOf(this);
+    return at < 0 ? null : this.parent.children[at + 1] ?? null;
   }
   hasAttribute(name) {
     return this.attributes.has(name);
@@ -114,6 +134,13 @@ class Element extends EventTarget {
   }
   get id() {
     return this.getAttribute("id") ?? "";
+  }
+  get open() {
+    return this.attributes.has("open");
+  }
+  set open(value) {
+    if (value) this.setAttribute("open", "");
+    else this.removeAttribute("open");
   }
   get hidden() {
     return this.attributes.has("hidden");
@@ -1376,4 +1403,728 @@ test("every screen, section and action loads", async () => {
       if (folder === "screens") assert.ok(part.title, name);
     }
   }
+});
+
+test("packet diff computes header deltas, field changes, readings and XOR bytes", async () => {
+  const { compareItems, hexDiff } = await load("core/packet-diff.js");
+  const a = {
+    type: "Meshtastic", encrypted: false, raw: "aabbccdd",
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+      { name: "snr_db", value: 10 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [
+      { name: "hop_limit", label: "Hop limit", value: 4 },
+      { name: "packet_id", label: "Packet id", value: 7 },
+      { name: "old_only", label: "Old only", value: "gone" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 20, unit: "°C" }],
+  };
+  const b = {
+    type: "Meshtastic", encrypted: true, raw: "aabbccde",
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:11.200Z" },
+      { name: "freq_hz", value: 433_012_500 },
+      { name: "snr_db", value: 16 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [
+      { name: "hop_limit", label: "Hop limit", value: 3 },
+      { name: "packet_id", label: "Packet id", value: 7 },
+      { name: "new_only", label: "New only", value: "added" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 22.5, unit: "°C" }],
+  };
+  const diff = compareItems(a, b);
+  assert.equal(diff.time.deltaSeconds, 1.2);
+  assert.equal(diff.frequency.deltaHz, 12_500);
+  assert.equal(diff.snr.deltaDb, 6);
+  assert.equal(diff.protocol.a, "Meshtastic");
+  assert.deepEqual([diff.protection.a, diff.protection.b], ["Clear", "Encrypted"]);
+  const status = Object.fromEntries(diff.fields.map((row) => [row.name, row.status]));
+  assert.deepEqual(status, { hop_limit: "changed", new_only: "added", old_only: "removed", packet_id: "same" });
+  assert.equal(diff.measurements[0].delta, 2.5);
+  assert.equal(diff.measurements[0].unit, "°C");
+  const bytes = hexDiff(a.raw, b.raw, 0);
+  assert.equal(bytes.invalid, false);
+  assert.equal(bytes.differing, 1);
+  assert.equal(bytes.xorBits, 2);
+  assert.equal(bytes.bytes.at(-1).xor, 0x03);
+  const shifted = hexDiff(a.raw, b.raw, 1);
+  assert.ok(shifted.differing > bytes.differing, "shifting B did not change the aligned bytes");
+  assert.equal(hexDiff("zz", "00").invalid, true);
+});
+
+test("packet diff includes decoded identities by role", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "Meshtastic", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [{ name: "hop_limit", label: "Hop limit", value: 4 }],
+    identities: [
+      { id: "meshtastic::EX-ONE", scheme: "meshtastic", value: "EX-ONE", role: "sender" },
+      { id: "meshtastic::EX-TWO", scheme: "meshtastic", value: "EX-TWO", role: "destination" },
+      { id: "aprs::EX-ADDR", scheme: "aprs", value: "EX-ADDR", role: "address" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 20, unit: "°C" }],
+  };
+  const b = {
+    ...a,
+    identities: [
+      { id: "aprs::EX-ONE", scheme: "aprs", value: "EX-ONE", role: "sender" },
+      { id: "meshtastic::EX-THREE", scheme: "meshtastic", value: "EX-THREE", role: "destination" },
+    ],
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.deepEqual(Object.fromEntries(diff.fields.map((row) => [row.name, row.status])), {
+    hop_limit: "same",
+    "identity.address": "removed",
+    "identity.destination": "changed",
+    "identity.sender": "changed",
+  });
+  assert.equal(rows["identity.sender"].label, "Sender");
+  assert.equal(rows["identity.sender"].a.value, "EX-ONE");
+  assert.equal(rows["identity.sender"].a.scheme, "meshtastic");
+  assert.equal(rows["identity.sender"].b.scheme, "aprs");
+  assert.equal(rows["identity.sender"].a.says, "EX-ONE on Meshtastic node");
+  assert.equal(rows["identity.sender"].b.says, "EX-ONE on APRS call sign");
+  assert.equal(rows["identity.destination"].label, "Destination");
+  assert.deepEqual(
+    [rows["identity.destination"].a.value, rows["identity.destination"].b.value],
+    ["EX-TWO", "EX-THREE"],
+  );
+  assert.equal(rows["identity.address"].a.value, "EX-ADDR");
+  assert.equal(rows["identity.address"].b, undefined);
+  assert.equal(diff.measurements[0].delta, 0);
+  assert.equal(diff.measurements[0].status, "same");
+});
+
+test("packet diff keys repeated identity roles in a stable order", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const one = {
+    identities: [
+      { id: "ramses2::B", scheme: "ramses2", value: "EX-B", role: "address" },
+      { id: "ramses2::A", scheme: "ramses2", value: "EX-A", role: "address" },
+    ],
+  };
+  const two = {
+    identities: [
+      { id: "ramses2::A", scheme: "ramses2", value: "EX-A", role: "address" },
+      { id: "ramses2::C", scheme: "ramses2", value: "EX-C", role: "address" },
+    ],
+  };
+  const diff = compareItems(one, two);
+  assert.deepEqual(diff.fields.map((row) => [row.name, row.status]), [
+    ["identity.address.1", "same"],
+    ["identity.address.2", "changed"],
+  ]);
+  assert.equal(diff.fields[0].a.value, "EX-A");
+  assert.equal(diff.fields[1].a.value, "EX-B");
+  assert.equal(diff.fields[1].b.value, "EX-C");
+});
+
+test("packet diff includes extracted position parts and their deltas", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "APRS", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 144_800_000 },
+    ],
+    source: [{ name: "type", value: "aprs" }],
+    fields: [{ name: "hop_limit", label: "Hop limit", value: 4 }],
+    position: [
+      { name: "latitude", label: "Latitude", value: 51.5, unit: "°" },
+      { name: "longitude", label: "Longitude", value: -0.1, unit: "°" },
+      { name: "altitude_m", label: "Height", value: 100, unit: "m" },
+      { name: "speed_kmh", label: "Speed", value: 20, unit: "km/h" },
+      { name: "course_deg", label: "Course", value: 90, unit: "°" },
+      { name: "format", label: "Sent as", value: "APRS" },
+    ],
+  };
+  const b = {
+    ...a,
+    position: a.position.map((part) => (
+      part.name === "latitude" ? { ...part, value: 51.6 } : part
+    )),
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.equal(rows["position.latitude"].status, "changed");
+  assert.equal(rows["position.latitude"].label, "Latitude");
+  assert.equal(rows["position.latitude"].a.value, 51.5);
+  assert.equal(rows["position.latitude"].b.value, 51.6);
+  assert.ok(Math.abs(rows["position.latitude"].delta - 0.1) < 1e-9);
+  assert.equal(rows["position.latitude"].unit, "°");
+  assert.equal(rows["position.longitude"].status, "same");
+  assert.equal(rows["position.longitude"].delta, 0);
+  assert.equal(rows["position.altitude_m"].status, "same");
+  assert.equal(rows["position.speed_kmh"].status, "same");
+  assert.equal(rows["position.course_deg"].status, "same");
+  assert.equal(rows["position.format"].status, "same");
+  assert.equal(rows["position.format"].delta, null);
+  assert.equal(rows["hop_limit"].status, "same");
+  const only = compareItems(a, { ...a, position: a.position.filter((part) => part.name !== "course_deg") });
+  const onlyRows = Object.fromEntries(only.fields.map((row) => [row.name, row.status]));
+  assert.equal(onlyRows["position.course_deg"], "removed");
+});
+
+test("packet diff includes the extracted frame type alongside decoded fields", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "DMR", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+      { name: "frame_type", label: "Frame type", value: "data" },
+    ],
+    source: [{ name: "type", value: "dmr" }],
+    fields: [{ name: "slot", label: "Slot", value: 1 }],
+  };
+  const b = {
+    ...a,
+    heard: a.heard.map((part) => (
+      part.name === "frame_type" ? { ...part, value: "CSBK" } : part
+    )),
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.deepEqual(Object.keys(rows).sort(), ["heard.frame_type", "slot"]);
+  assert.equal(rows["heard.frame_type"].status, "changed");
+  assert.equal(rows["heard.frame_type"].label, "Frame type");
+  assert.equal(rows["heard.frame_type"].a.value, "data");
+  assert.equal(rows["heard.frame_type"].b.value, "CSBK");
+  assert.equal(rows["slot"].status, "same");
+  const same = compareItems(a, a);
+  assert.equal(same.fields.find((row) => row.name === "heard.frame_type").status, "same");
+});
+
+test("packet diff bounds a huge byte shift to the frame sizes", async () => {
+  const { hexDiff } = await load("core/packet-diff.js");
+  const started = performance.now();
+  const huge = hexDiff("aa", "bb", 10_000);
+  const elapsed = performance.now() - started;
+  assert.equal(huge.invalid, false);
+  assert.equal(huge.bytes.length, 2);
+  assert.deepEqual(huge, hexDiff("aa", "bb", 1));
+  const negative = hexDiff("aa", "bb", -10_000);
+  assert.equal(negative.bytes.length, 2);
+  assert.deepEqual(negative, hexDiff("aa", "bb", -1));
+  assert.ok(elapsed < 100, `huge shift took ${elapsed} ms`);
+});
+
+test("packet diff counts unmatched bytes as differences without an XOR", async () => {
+  const { hexDiff } = await load("core/packet-diff.js");
+  const added = hexDiff("aa", "aabb");
+  assert.equal(added.differing, 1);
+  assert.equal(added.xorBits, 0);
+  assert.deepEqual(added.bytes[1], { offset: 1, a: null, b: 0xbb, xor: null, differs: true });
+  const removed = hexDiff("aabb", "aa");
+  assert.equal(removed.differing, 1);
+  assert.equal(removed.xorBits, 0);
+  assert.deepEqual(removed.bytes[1], { offset: 1, a: 0xbb, b: null, xor: null, differs: true });
+  const shifted = hexDiff("aa", "bb", 1);
+  assert.equal(shifted.differing, 2);
+  assert.equal(shifted.xorBits, 0);
+  assert.deepEqual(shifted.bytes.map((one) => [one.offset, one.a, one.b, one.xor, one.differs]), [
+    [0, 0xaa, null, null, true],
+    [1, null, 0xbb, null, true],
+  ]);
+});
+
+test("compare with previous follows an empty page cursor to the earlier item", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [{ id: "meshtastic::EX-ONE", scheme: "meshtastic", value: "EX-ONE", role: "sender" }],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const previous = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "meshtastic::EX-ONE" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (calls.length === 1) return Response.json({ items: [], after: "cursor-1", complete: false });
+    return Response.json({ items: [previous], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, previous);
+  assert.equal(calls.length, 2);
+  const first = new URL(calls[0], "https://example.invalid").searchParams;
+  const second = new URL(calls[1], "https://example.invalid").searchParams;
+  assert.equal(first.get("after"), null);
+  assert.equal(second.get("after"), "cursor-1");
+  assert.deepEqual(JSON.parse(second.get("filter")), {
+    to: "2025-01-01T00:00:10.000Z", routine: true, identities: [{ id: "meshtastic::EX-ONE" }],
+    roles: ["device", "sender", "source", "address-0", "address-1", "address-2"],
+  });
+});
+
+test("compare with previous skips traffic where the primary device is the receiver", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [
+      { id: "meshtastic::EX-A", scheme: "meshtastic", value: "EX-A", role: "sender" },
+      { id: "meshtastic::EX-B", scheme: "meshtastic", value: "EX-B", role: "receiver" },
+    ],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:20.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const reverse = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "meshtastic::EX-B" };
+  const earlier = { key: "e".repeat(64), recording: "f".repeat(32), primary_party: "meshtastic::EX-A" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return Response.json({ items: [reverse, earlier], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, earlier);
+  const filter = JSON.parse(new URL(calls[0], "https://example.invalid").searchParams.get("filter"));
+  assert.deepEqual(filter.identities, [{ id: "meshtastic::EX-A" }]);
+  assert.deepEqual(filter.roles, ["device", "sender", "source", "address-0", "address-1", "address-2"]);
+});
+
+test("compare with previous stops following cursors when cancelled or bounded", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32), identities: [],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const stop = new AbortController();
+  let calls = 0;
+  let cancel = true;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls += 1;
+    if (cancel) stop.abort();
+    return Response.json({ items: [], after: "cursor", complete: false });
+  });
+  assert.deepEqual(await findPrevious(found, stop.signal), { cancelled: true });
+  assert.equal(calls, 1);
+
+  cancel = false;
+  calls = 0;
+  assert.deepEqual(await findPrevious(found, new AbortController().signal), { bounded: true });
+  assert.ok(calls > 1 && calls <= 25, `followed ${calls} pages`);
+});
+
+test("burst collapsing joins consecutive repeats and uses best SNR", async () => {
+  const { burstFacts, burstKey, collapseBursts } = await load("core/bursts.js");
+  const row = (t, snr, primary = "lora::EX-BURST", raw_hash = null) =>
+    ({ type: "lora", freq_hz: 433_000_000, t, snr_db: snr, primary_party: primary, raw_hash });
+  const rows = [
+    row("2025-01-01T00:01:41.000Z", 12),
+    row("2025-01-01T00:01:40.500Z", 21),
+    row("2025-01-01T00:01:40.000Z", 8),
+    row("2025-01-01T00:01:20.000Z", 9),
+    row("2025-01-01T00:01:39.000Z", 14, null, "abc123"),
+  ];
+  assert.equal(burstKey(rows[0]), "lora\u0000433000000\u0000lora::EX-BURST");
+  const groups = collapseBursts(rows, { windowSeconds: 5 });
+  assert.deepEqual(groups.map((group) => group.items.length), [3, 1, 1]);
+  assert.equal(groups[0].bestSnr, 21);
+  assert.deepEqual(burstFacts(groups[0]), { count: 3, span: "+1.0 s", bestSnr: "21 dB" });
+  const fallback = collapseBursts([rows[4], row("2025-01-01T00:01:38.000Z", 3, null, "abc123")]);
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].items.length, 2);
+});
+
+test("burst collapsing keeps rows without an identity or raw digest separate", async () => {
+  const { burstKey, collapseBursts } = await load("core/bursts.js");
+  const row = (key, t, primary = null, raw_hash = null) =>
+    ({ key, type: "signal", freq_hz: 433_000_000, t, snr_db: 10, primary_party: primary, raw_hash });
+  const rows = [
+    row("a", "2025-01-01T00:00:10.000Z"),
+    row("b", "2025-01-01T00:00:10.500Z"),
+    row("c", "2025-01-01T00:00:11.000Z"),
+  ];
+  assert.equal(burstKey(rows[0]), null);
+  const groups = collapseBursts(rows, { windowSeconds: 5 });
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map((group) => group.items.map((item) => item.key)), [["a"], ["b"], ["c"]]);
+  const repeated = collapseBursts([
+    row("d", "2025-01-01T00:00:12.000Z"),
+    row("e", "2025-01-01T00:00:12.500Z"),
+    row("f", "2025-01-01T00:00:12.600Z", null, "abc123"),
+    row("g", "2025-01-01T00:00:13.000Z", null, "abc123"),
+  ]);
+  assert.deepEqual(
+    repeated.map((group) => group.items.map((item) => item.key)),
+    [["d"], ["e"], ["f", "g"]],
+  );
+});
+
+test("collapsed burst rows keep search grouping headings and item counts", async (t) => {
+  const { groupedBy } = await load("screens/search/groups.js");
+  const { resultList } = await load("core/results.js");
+  const { startRouter } = await load("core/router.js");
+  const observers = [];
+  const PreviousObserver = globalThis.MutationObserver;
+  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener", "scrollY", "scrollTo"]
+    .map((name) => [name, globalThis[name]]));
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = {};
+  globalThis.location = { hash: "#/search" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) {
+      this.state = state;
+      if (hash) globalThis.location.hash = hash;
+    },
+  };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  document.body.replaceChildren(h("div", { id: "view" }));
+  startRouter({ screens: [], head: () => [], changed: () => {} });
+  let current = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).split("?")[0];
+    if (path === "/api/v1/search") return Response.json({
+      items: current, filter: {}, titles: {}, notes: [], after: null, loading: false, empty: null,
+      indexing: false, marker: "m1", preview: false, captured: true,
+    });
+    if (path === "/api/v1/search/count") return Response.json({ state: "exact", count: current.length });
+    if (path === "/api/v1/search/arrivals") return Response.json({ state: "exact", count: 0 });
+    throw new Error(`unexpected request ${url}`);
+  });
+  const packet = (key, at, type, freq, primary) => ({
+    key, recording: "r".repeat(32), kind: "frame", encrypted: false,
+    title: type, text: "", freq_hz: freq, channel_name: null, suggestion: null,
+    seconds: null, checked: "none", unconfirmed: false, tags: [], matched: [],
+    identities: [], t: at, snr_db: 12, type, primary_party: primary, raw_hash: null,
+  });
+  const describe = (body) => [...body.children].map((row) => {
+    const classes = (row.getAttribute("class") || "").split(" ");
+    if (classes.includes("search-group")) return `heading:${row.textContent}`;
+    if (row.dataset?.burstGroup) {
+      const keys = row.querySelectorAll("tr[data-key]").map((child) => child.getAttribute("data-key"));
+      return `burst:${row.dataset.burstCount}:${keys.join("+")}`;
+    }
+    return `row:${row.getAttribute("data-key")}`;
+  });
+  const check = async (group, items) => {
+    current = items;
+    const stop = new AbortController();
+    const grouped = groupedBy(group, stop.signal);
+    const list = resultList({ address: parse("#/search"), signal: stop.signal }, {
+      grid: grouped.grid, collapse: { enabled: () => true, windowSeconds: 5 },
+    });
+    document.body.replaceChildren(list.node);
+    grouped.watch(list.node);
+    await settle();
+    const body = list.node.querySelector("tbody");
+    observers.at(-1).callback([{ removedNodes: [], addedNodes: [...body.children] }]);
+    const order = describe(body);
+    stop.abort();
+    list.pause();
+    document.body.replaceChildren();
+    await settle();
+    return order;
+  };
+  const frequency = [
+    packet("a1", "2025-01-01T00:00:10.500Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("a2", "2025-01-01T00:00:10.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b1", "2025-01-01T00:00:08.000Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("a3", "2025-01-01T00:00:05.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b2", "2025-01-01T00:00:02.500Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("b3", "2025-01-01T00:00:02.000Z", "lora", 868_000_000, "lora::EX-B"),
+  ];
+  const protocol = frequency.map((row) => row.key.startsWith("b")
+    ? { ...row, type: "fsk", title: "fsk", primary_party: "fsk::EX-B" }
+    : row);
+  const burstsOnly = [
+    packet("a1", "2025-01-01T00:00:10.500Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("a2", "2025-01-01T00:00:10.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b1", "2025-01-01T00:00:08.000Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("b2", "2025-01-01T00:00:07.500Z", "lora", 868_000_000, "lora::EX-B"),
+  ];
+  try {
+    assert.deepEqual(await check("frequency", frequency), [
+      "heading:433.000 MHz · 3 loaded",
+      "burst:2:a1+a2",
+      "row:a3",
+      "heading:868.000 MHz · 3 loaded",
+      "row:b1",
+      "burst:2:b2+b3",
+    ]);
+    assert.deepEqual(await check("protocol", protocol), [
+      "heading:lora · 3 loaded",
+      "burst:2:a1+a2",
+      "row:a3",
+      "heading:fsk · 3 loaded",
+      "row:b1",
+      "burst:2:b2+b3",
+    ]);
+    assert.deepEqual(await check("frequency", burstsOnly), [
+      "heading:433.000 MHz · 2 loaded",
+      "burst:2:a1+a2",
+      "heading:868.000 MHz · 2 loaded",
+      "burst:2:b1+b2",
+    ]);
+  } finally {
+    if (PreviousObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = PreviousObserver;
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+    document.body.replaceChildren();
+  }
+});
+
+test("related sequence renders leading gaps once even when repeated or before an assembled position", async () => {
+  const sequence = (await load("panel/sequence.js")).default;
+  const render = (seq) => sequence.render(
+    { key: "k1", rec: "r1" },
+    { load: async () => ({ sequence: seq }) },
+  );
+
+  const matched = await render({
+    field: "message_id",
+    label: "Message ID",
+    value: 77,
+    position_label: "Part",
+    window_seconds: 60,
+    truncated: false,
+    entries: [
+      { key: "k1", recording: "r1", t: "2025-01-01T00:00:01Z", snr_db: 12, position: 1, current: true },
+      { key: "k2", recording: "r2", t: "2025-01-01T00:00:02Z", snr_db: 14, position: 1, current: false },
+    ],
+    gaps: [{ after: null, before: 1, missing: [0] }],
+  });
+  const matchedItems = [...matched.querySelectorAll("li")].map((li) => li.textContent);
+  assert.equal(matchedItems.filter((text) => text.includes("Missing part 0")).length, 1);
+  assert.ok(matchedItems[0].includes("Missing part 0"));
+
+  const assembled = await render({
+    field: "message_reference_number",
+    label: "Message reference",
+    value: 91,
+    position_label: "Block",
+    window_seconds: 60,
+    truncated: false,
+    entries: [
+      { key: "m1", recording: "r1", t: "2025-01-01T00:00:01Z", snr_db: 12, position: 2, current: true },
+      { key: "m2", recording: "r2", t: "2025-01-01T00:00:02Z", snr_db: 14, position: 2, current: false },
+    ],
+    gaps: [{ after: null, before: 1, missing: [0] }],
+  });
+  const assembledItems = [...assembled.querySelectorAll("li")].map((li) => li.textContent);
+  assert.equal(assembledItems.filter((text) => text.includes("Missing block 0")).length, 1);
+  assert.ok(assembledItems[0].includes("Missing block 0"));
+});
+
+test("expanded bursts stay open across empty and non-empty search continuations", async (t) => {
+  const { resultList } = await load("core/results.js");
+  const { startRouter } = await load("core/router.js");
+  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener", "scrollY", "scrollTo"]
+    .map((name) => [name, globalThis[name]]));
+  globalThis.window = {};
+  globalThis.location = { hash: "#/search" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) {
+      this.state = state;
+      if (hash) globalThis.location.hash = hash;
+    },
+  };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  document.body.replaceChildren(h("div", { id: "view" }));
+  startRouter({ screens: [], head: () => [], changed: () => {} });
+
+  const packet = (key, at, primary) => ({
+    key, recording: "r".repeat(32), kind: "frame", encrypted: false,
+    title: "LoRa", text: "", freq_hz: 433_000_000, channel_name: null, suggestion: null,
+    seconds: null, checked: "none", unconfirmed: false, tags: [], matched: [],
+    identities: [], t: at, snr_db: 12, type: "lora", primary_party: primary, raw_hash: null,
+  });
+  const reply = (items, after) => Response.json({
+    items, filter: {}, titles: {}, notes: [], after, loading: false, empty: null,
+    indexing: false, marker: "m1", preview: false, captured: true,
+  });
+  const gate = () => {
+    let release;
+    const wait = new Promise((resolve) => { release = resolve; });
+    return { wait, release };
+  };
+  const page2Gate = gate();
+  const page3Gate = gate();
+  const pages = [
+    async () => reply([
+      packet("a1", "2025-01-01T00:00:10.500Z", "lora::EX-A"),
+      packet("a2", "2025-01-01T00:00:10.000Z", "lora::EX-A"),
+    ], "p2"),
+    async () => { await page2Gate.wait; return reply([], "p3"); },
+    async () => {
+      await page3Gate.wait;
+      return reply([
+        packet("a3", "2025-01-01T00:00:09.500Z", "lora::EX-A"),
+        packet("b1", "2025-01-01T00:00:02.500Z", "lora::EX-B"),
+        packet("b2", "2025-01-01T00:00:02.000Z", "lora::EX-B"),
+      ], "p4");
+    },
+    async () => reply([
+      packet("c1", "2025-01-01T00:00:01.000Z", "lora::EX-C"),
+      packet("c2", "2025-01-01T00:00:00.500Z", "lora::EX-C"),
+    ], null),
+  ];
+  let pageIndex = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).split("?")[0];
+    if (path === "/api/v1/search") return pages[pageIndex++]();
+    if (path === "/api/v1/search/count") return Response.json({ state: "exact", count: 7 });
+    if (path === "/api/v1/search/arrivals") return Response.json({ state: "exact", count: 0 });
+    throw new Error(`unexpected request ${url}`);
+  });
+
+  const stop = new AbortController();
+  const list = resultList(
+    { address: parse("#/search"), signal: stop.signal, place: { depth: 5, selected: [], lost: false, y: 0 } },
+    { collapse: { enabled: () => true, windowSeconds: 5 } },
+  );
+  document.body.replaceChildren(list.node);
+  try {
+    await settle();
+    const initialBursts = list.node.querySelectorAll("details.burst");
+    assert.equal(initialBursts.length, 1);
+    const firstDetails = initialBursts[0];
+    firstDetails.open = true;
+    firstDetails.querySelector("summary").focus();
+
+    // Empty continuation page must keep the exact expanded <details> element and focus untouched.
+    page2Gate.release();
+    await settle();
+    const afterEmpty = list.node.querySelectorAll("details.burst");
+    assert.equal(afterEmpty.length, 1);
+    assert.equal(afterEmpty[0], firstDetails);
+    assert.equal(afterEmpty[0].open, true);
+    assert.equal(document.activeElement, firstDetails.querySelector("summary"));
+
+    // Non-empty continuation extending burst A and appending burst B must preserve burst A open and focus.
+    page3Gate.release();
+    await settle();
+    const afterThird = list.node.querySelectorAll("details.burst");
+    assert.equal(afterThird.length, 2);
+    assert.equal(afterThird[0].open, true);
+    assert.equal(afterThird[0].querySelectorAll("li[data-key]").length, 3);
+    assert.equal(afterThird[1].open, false);
+    assert.equal(document.activeElement, afterThird[0].querySelector("summary"));
+
+    // Closing burst A and opening burst B persists across clicking Show more.
+    afterThird[0].open = false;
+    afterThird[1].open = true;
+    const more = list.node.querySelectorAll("button").find((el) => el.textContent === "Show more");
+    assert.ok(more, "Show more button is rendered once depth is reached");
+    more.dispatchEvent(new Event("click"));
+    await settle();
+    const afterFourth = list.node.querySelectorAll("details.burst");
+    assert.equal(afterFourth.length, 3);
+    assert.equal(afterFourth[0].open, false);
+    assert.equal(afterFourth[1].open, true);
+    assert.equal(afterFourth[2].open, false);
+  } finally {
+    stop.abort();
+    list.pause();
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+    document.body.replaceChildren();
+  }
+});
+
+test("compare with previous keeps receiver-only primary identities and rejects other senders", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [{ id: "pocsag::EX-A", scheme: "pocsag", value: "EX-A", role: "receiver" }],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:20.000Z" },
+      { name: "freq_hz", value: 153_350_000 },
+    ],
+    source: [{ name: "type", value: "pocsag" }],
+  };
+  const otherPager = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "pocsag::EX-B" };
+  const otherSender = { key: "e".repeat(64), recording: "f".repeat(32), primary_party: "pocsag::EX-SENDER" };
+  const earlierSame = { key: "1".repeat(64), recording: "2".repeat(32), primary_party: "pocsag::EX-A" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return Response.json({ items: [otherPager, otherSender, earlierSame], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, earlierSame);
+  const filter = JSON.parse(new URL(calls[0], "https://example.invalid").searchParams.get("filter"));
+  assert.deepEqual(filter.identities, [{ id: "pocsag::EX-A" }]);
+  assert.deepEqual(filter.roles, ["receiver"]);
+  assert.equal(filter.frequencies, undefined);
+});
+
+test("packet diff includes extracted decoder check groups", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const base = {
+    type: "pocsag",
+    encrypted: false,
+    heard: [{ name: "t", value: "2025-01-01T00:00:00.000Z" }, { name: "freq_hz", value: 153_350_000 }, { name: "snr_db", value: 14 }],
+    fields: [],
+    readings: [],
+  };
+  const a = {
+    ...base,
+    checks: {
+      payload: [
+        { name: "checked", label: "Payload check", value: "passed", says: "Passed" },
+        { name: "crc", label: "CRC", value: "0x1234" },
+      ],
+      corrected: [{ name: "corrected_bits", label: "Corrected bits", value: 0 }],
+      certainty: [{ name: "certainty", label: "Certainty", value: "decoded" }],
+      other: [{ name: "alternatives", label: "Alternatives", parts: [{ name: "0", label: "0", value: "ALPHA" }] }],
+    },
+  };
+  const b = {
+    ...base,
+    checks: {
+      payload: [
+        { name: "checked", label: "Payload check", value: "failed", says: "Failed" },
+        { name: "crc", label: "CRC", value: "0x5678" },
+      ],
+      corrected: [{ name: "corrected_bits", label: "Corrected bits", value: 2 }],
+      certainty: [{ name: "certainty", label: "Certainty", value: "decoded" }],
+      other: [{ name: "alternatives", label: "Alternatives", parts: [{ name: "0", label: "0", value: "BRAVO" }] }],
+    },
+  };
+  const diff = compareItems(a, b);
+  const byName = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.equal(byName["checks.corrected.corrected_bits"].status, "changed");
+  assert.equal(byName["checks.corrected.corrected_bits"].delta, 2);
+  assert.equal(byName["checks.payload.checked"].status, "changed");
+  assert.equal(byName["checks.payload.crc"].status, "changed");
+  assert.equal(byName["checks.certainty.certainty"].status, "same");
+  assert.equal(byName["checks.other.alternatives.0"].status, "changed");
 });
