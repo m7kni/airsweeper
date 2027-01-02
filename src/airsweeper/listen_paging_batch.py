@@ -111,7 +111,7 @@ class _Assembler:
             "corrected_words": active["corrected_words"],
             "corrected_bits": active["corrected_bits"],
             "words": words,
-            "frame_hex": "".join(word["word_hex"] for word in words),
+            "frame_hex": "".join(f"{word:08x}" for word in active["frame"]),
         }
         active["batch"].setdefault("pages", []).append(page)
 
@@ -143,6 +143,7 @@ class _Assembler:
                     active["words"].append(
                         {"index": active["batch_offset"] + slot, "word_hex": f"{raw:08x}"}
                     )
+                    active["frame"].append(fixed)
                     active["corrected_bits"] += errors
                     active["corrected_words"] += int(bool(errors))
                 continue
@@ -151,6 +152,7 @@ class _Assembler:
                 active["words"].append(
                     {"index": active["batch_offset"] + slot, "word_hex": f"{raw:08x}"}
                 )
+                active["frame"].append(fixed)
                 active["corrected_bits"] += errors
                 active["corrected_words"] += int(bool(errors))
                 self._finish()
@@ -163,6 +165,7 @@ class _Assembler:
                 "function": (fixed >> 11) & 3,
                 "body": [],
                 "words": [{"index": slot, "word_hex": f"{raw:08x}"}],
+                "frame": [fixed],
                 "address_corrected": bool(errors),
                 "corrected_words": int(bool(errors)),
                 "corrected_bits": errors,

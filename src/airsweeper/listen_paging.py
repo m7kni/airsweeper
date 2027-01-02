@@ -422,30 +422,46 @@ class _FlexFrequency(_Frequency):
         self.sum = np.r_[0.0, np.cumsum(pcm, dtype=np.float64) * (MAX_DEVIATION_HZ / 24_000)]
 
 
-def _flex_words(bits):
-    """Deinterleave each complete block independently and preserve unchecked slots."""
+def _flex_words(bits, carrier=None):
+    """Deinterleave complete blocks independently; silent blocks are missing, not fill."""
     blocks = min(_FLEX_BLOCKS, len(bits) // _FLEX_BLOCK)
     values: list[int | None] = [None] * 88
     errors = [0] * 88
     if not blocks:
         return values, errors, 0
+    if carrier is None:
+        # Word-level callers have no soft signal: treat a trailing run of
+        # constant blocks as silence rather than carrier fill.
+        block_bits = bits[: blocks * _FLEX_BLOCK].reshape(blocks, _FLEX_BLOCK)
+        constant = np.all(block_bits == block_bits[:, :1], axis=1)
+        live = blocks
+        while live and constant[live - 1]:
+            live -= 1
+        live_blocks = [index < live for index in range(blocks)]
+        available = live * 8
+    else:
+        live = next((index for index, flag in enumerate(carrier[:blocks]) if not flag), blocks)
+        live_blocks = [index < live for index in range(blocks)]
+        available = live * 8
     rows = bits[: blocks * _FLEX_BLOCK].reshape(blocks, 32, 8).transpose(0, 2, 1).reshape(-1, 32)
     fixed, good = _repair(rows)
     word_values = (fixed[:, :21] @ _FLEX_WEIGHTS).tolist()
     word_errors = np.count_nonzero(fixed != rows, axis=1).tolist()
-    for index, (value, error, ok) in enumerate(
-        zip(word_values, word_errors, good.tolist(), strict=True)
-    ):
-        if ok:
-            values[index] = value
-            errors[index] = error
+    for block, live in enumerate(live_blocks):
+        if not live:
             continue
-        raw = int.from_bytes(np.packbits(rows[index]).tobytes())
-        checked = _checked(raw, allow_fill=True)
-        if checked is not None:
-            word, errors[index] = checked
-            values[index] = int(f"{word >> 11:021b}"[::-1], 2)
-    return values, errors, blocks * 8
+        start = block * 8
+        for index in range(start, start + 8):
+            if good[index]:
+                values[index] = word_values[index]
+                errors[index] = word_errors[index]
+                continue
+            raw = int.from_bytes(np.packbits(rows[index]).tobytes())
+            checked = _checked(raw, allow_fill=True)
+            if checked is not None:
+                word, errors[index] = checked
+                values[index] = int(f"{word >> 11:021b}"[::-1], 2)
+    return values, errors, available
 
 
 def _flex_phases(soft, baud, levels):
@@ -453,12 +469,28 @@ def _flex_phases(soft, baud, levels):
     sign = (soft > 0).astype("u1")
     inner = (abs(soft) < 2 / 3).astype("u1")
     if baud == 1600:
-        streams = (("A", sign), ("C", inner)) if levels == 4 else (("A", sign),)
+        streams = (("A", sign, soft), ("C", inner, soft)) if levels == 4 else (("A", sign, soft),)
     elif levels == 2:
-        streams = zip("AC", (sign[::2], sign[1::2]), strict=True)
+        streams = (
+            ("A", sign[::2], soft[::2]),
+            ("C", sign[1::2], soft[1::2]),
+        )
     else:
-        streams = zip("ABCD", (sign[::2], inner[::2], sign[1::2], inner[1::2]), strict=True)
-    return {name: _flex_words(bits) for name, bits in streams}
+        streams = (
+            ("A", sign[::2], soft[::2]),
+            ("B", inner[::2], soft[::2]),
+            ("C", sign[1::2], soft[1::2]),
+            ("D", inner[1::2], soft[1::2]),
+        )
+    phases = {}
+    for name, bits, symbols in streams:
+        blocks = min(_FLEX_BLOCKS, len(bits) // _FLEX_BLOCK)
+        carrier = []
+        for index in range(blocks):
+            block = symbols[index * _FLEX_BLOCK : (index + 1) * _FLEX_BLOCK]
+            carrier.append(bool(np.count_nonzero(np.abs(block) >= 0.2) >= len(block) // 2))
+        phases[name] = _flex_words(bits, carrier)
+    return phases
 
 
 def _flex_sum(word):

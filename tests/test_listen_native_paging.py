@@ -554,6 +554,54 @@ def test_flex_native_truncated_phase_keeps_early_page(tmp_path, monkeypatch):
     assert rows[0][2]["frame_hex"]
 
 
+def test_flex_silent_payload_block_is_truncated_not_checked(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    header, body = _alpha_header("SYNTHETIC PAGE TEXT")
+    assert len(body) == 7
+    words = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 12
+    words[2] = paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14)
+    words[3] = header
+    for index, word in enumerate(body):
+        words[4 + index] = word
+    complete = _frame(words)
+    rows, _ = listen_paging.read(complete, RATE, "flex")
+    assert [(row["type"], row["text"], row["flags"]) for _, check, row in rows if check] == [
+        ("ALN", "SYNTHETIC PAGE TEXT", "K")
+    ]
+    # A word-level replay whose second block onwards is silence must not treat
+    # all-zero decisions as checked fill.
+    bits = np.stack([paging._flex_word(word) for word in (words[:8] + [0] * 80)])
+    bits = bits.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+    values, _, available = listen_paging._flex_words(bits)
+    assert available == 8
+    assert values[8:11] == [None, None, None]
+    items = list(listen_paging._flex_pages(values, {"routing": "02.017.A"}, available=available))
+    assert [(item["type"], item.get("_reason"), item.get("flags")) for item in items] == [
+        ("ALN", "truncated", None)
+    ]
+    # Through the reader, a carrier that stops after word 7 while the recording
+    # continues with an unmodulated carrier (audio silence) is also truncated.
+    baud, _, _ = MODES[0x78F3]
+    wave = paging._flex_frame(np.random.default_rng(1), 0x78F3, 2, 17)
+    head = wave[: round(0.115 * RATE)]
+    rows = np.stack([paging._flex_word(word) for word in (words[:8] + [0] * 80)])
+    rows = rows.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+    data = (rows.astype(float) * 2 - 1) * 4800
+    data[8 * 32 :] = 0.0
+    iq = np.pad(fm(np.r_[head, paging._hold(data, baud)], RATE), RATE // 4)
+    checked, _ = listen_paging.read(iq, RATE, "flex")
+    assert not any(row["type"] == "ALN" for _, check, row in checked if check)
+    rows, _ = listen_paging.read_with_partials(iq, RATE, "flex")
+    aln = [(check, row) for _, check, row in rows if (row.get("decoded", row)).get("type") == "ALN"]
+    assert aln
+    for check, row in aln:
+        assert check is None and row["passed"] is not True
+        assert row["partial_decode"]["reason"] == "truncated"
+
+
 def _alpha_page_words(start, count, text, *, long=False):
     header, body = _alpha_header(text)
     assert count == 1 + len(body)

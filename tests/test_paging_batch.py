@@ -103,6 +103,7 @@ def test_paging_batch_keeps_one_sync_error_with_pages():
 
 
 def test_paging_batch_repairs_one_bit_codewords():
+    canonical = invented_words()
     words = invented_words()
     words[3] ^= 1  # one bit wrong in the numeric message word
     ((_, check, batch),) = list(listen_fields_packets(words))
@@ -111,7 +112,10 @@ def test_paging_batch_repairs_one_bit_codewords():
     assert (page["text"], page["type"]) == ("10293", "Numeric")
     assert (page["corrected_words"], page["corrected_bits"]) == (1, 1)
     assert page["address_corrected"] is False
-    assert page["frame_hex"] == "".join(f"{word:08x}" for word in words[2:5])
+    assert page["words"] == [
+        {"index": index, "word_hex": f"{word:08x}"} for index, word in enumerate(words[2:5], 2)
+    ]
+    assert page["frame_hex"] == "".join(f"{word:08x}" for word in canonical[2:5])
 
 
 def listen_fields_packets(words):
