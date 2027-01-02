@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from starlette.testclient import TestClient
@@ -249,7 +250,7 @@ def test_new_sensor_protocols_appear_in_devices(world: World) -> None:
     load(world, rec)
     catch_up(world)
     client = world.browser()
-    assert totals.STEP == "devices-v4"
+    assert totals.STEP == "devices-v5"
 
     def ids() -> set[str]:
         return {row["device"]["id"] for row in ask(client, "devices")["devices"]}
@@ -259,8 +260,41 @@ def test_new_sensor_protocols_appear_in_devices(world: World) -> None:
         "802.15.4-short::EX-SHORT", "dect-rfpi::EX-RFPI",
     }  # fmt: skip
     assert expected <= ids()
-    # The step bump backfills old device totals without losing these devices.
-    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step=%s", (totals.STEP,))
-    world.pg.execute("DELETE FROM viewer_derived.device_total")
+    # Simulate an existing copy refreshed by devices-v4 before these roles were recognised.
+    uid = UUID(hex=rec.source["uid"][:32])
+    stamp = world.pg.execute(
+        "SELECT stamp FROM viewer_derived.loaded WHERE step=%s AND recording=%s",
+        (totals.STEP, uid),
+    ).fetchone()[0]
+    assert stamp
+
+    def stored() -> set[str]:
+        return {
+            f"{scheme}::{device}"
+            for scheme, device in world.pg.execute(
+                "SELECT DISTINCT scheme,device FROM viewer_derived.device_total WHERE recording=%s",
+                (uid,),
+            ).fetchall()
+        }
+
+    assert expected <= stored()
+    world.pg.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (uid,))
+    world.pg.execute(
+        "DELETE FROM viewer_derived.loaded WHERE step=%s AND recording=%s", (totals.STEP, uid)
+    )
+    world.pg.execute(
+        "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES('devices-v4',%s,%s)",
+        (uid, stamp),
+    )
+    assert expected.isdisjoint(stored())
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [("devices-v4",)]
     catch_up(world)
+    assert expected <= stored()
     assert expected <= ids()
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [(totals.STEP,)]
