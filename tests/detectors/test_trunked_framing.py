@@ -52,6 +52,50 @@ def test_late_clear_framing(type_id, start_s, seconds, rate_hz):
         ), f"delayed clear framing was not named (seed {seed})"
 
 
+@pytest.mark.parametrize(("type_id", "offset_hz"), [("tetrapol", 2_000), ("provoice", 2_500)])
+def test_short_off_centre_burst(type_id, offset_hz):
+    generator = generators()[type_id]
+    detector = next(d for d in detectors() if d.name == type_id)
+    assert detector.scope == "channel"
+    rate = round(generator.rate_hz)
+    seconds = 2.0
+    noise_power = 0.01
+    span = Span(0, seconds)
+    candidate = Candidate(0, 999_995_000, 1_000_005_000, 1_000_000_000, 10, -20, 1, (span,))
+    for seed in range(1, 4):
+        rng = np.random.default_rng(seed)
+        count = round(seconds * rate)
+        iq = (rng.normal(size=count) + 1j * rng.normal(size=count)).astype(np.complex64)
+        iq *= np.sqrt(noise_power / 2)
+        burst = generator.make(rng, 0.5)
+        turn = np.exp(2j * np.pi * offset_hz * np.arange(burst.size) / rate).astype(np.complex64)
+        start = round(0.5 * rate)
+        iq[start : start + burst.size] += burst * turn
+        channel = Channel(candidate, rate, iq, (span,), noise_power)
+        context = Context(candidate.centre_hz, rate, seconds)
+        assert [hit.type for hit in detector.examine(channel, context)] == [type_id], seed
+
+
+@pytest.mark.parametrize(("type_id", "offset_hz"), [("tetrapol", 2_000), ("provoice", 2_500)])
+def test_two_short_bursts_at_opposite_offsets(type_id, offset_hz):
+    generator = generators()[type_id]
+    base = sum(generator.band_hz) // 2
+    placements = [
+        Placement(generator, base - offset_hz, 25, start_s=0.05, seconds=0.45),
+        Placement(generator, base + offset_hz, 25, start_s=0.6, seconds=0.45),
+    ]
+    for seed in range(1, 4):
+        observations = analyse(
+            placements, base + 21_123, 2.5, seed=seed, rate_hz=250_000, detectors=[type_id]
+        )
+        near = [o for o in observations if o.candidate.low_hz <= base <= o.candidate.high_hz]
+        assert near, "the survey must find the two bursts first"
+        assert not [f.error for o in near for f in o.findings if f.error]
+        assert any(
+            o.named.type == type_id and o.named.certainty == Certainty.MEASURED for o in near
+        ), f"opposite-offset bursts were not named (seed {seed})"
+
+
 @pytest.mark.parametrize(("type_id", "seconds"), [("tetrapol", 0.12), ("provoice", 0.20)])
 def test_clear_framing_across_window_boundary_but_not_recording_gap(type_id, seconds):
     # Put just enough syncs around 2 s, so neither half can name the signal alone.

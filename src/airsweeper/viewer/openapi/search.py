@@ -160,6 +160,42 @@ SCHEMAS = {
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
     ),
+    "ThreadItem": obj(
+        key=KEY,
+        recording=REC,
+        t=T,
+        kind=enum("message", "frame"),
+        type=S,
+        title=S,
+        encrypted=B,
+        checked=enum("passed", "failed", "none"),
+        text=nullable(S),
+        text_state=enum("available", "hidden", "absent"),
+        payload_state=nullable(enum("complete", "incomplete", "encrypted")),
+        identities=arr(obj(**_IDENTITY, role=S)),
+        meta={"type": "object"},
+        current=B,
+    ),
+    "MessageThread": either(
+        obj(
+            several={"const": True},
+            items=arr(obj(key=KEY, recording=REC, t=T, receiver=nullable(S))),
+        ),
+        obj(
+            several={"const": False},
+            thread=nullable(
+                obj(
+                    type=S,
+                    title=S,
+                    by=enum("recipient", "party", "channel"),
+                    window_seconds=I,
+                    limit=I,
+                )
+            ),
+            optional={"current": obj(key=KEY, recording=REC)},
+            items=arr(ref("ThreadItem")),
+        ),
+    ),
     "SearchPage": obj(
         **_RESULT,
         items=arr(ref("SearchItem")),
@@ -501,6 +537,23 @@ OPERATIONS = {
         "For more, ask before the first or after the last call. Search sets only from and to. "
         "Set messages=1 for up to 100 checked, clear messages. Only then may you repeat during "
         "to include a later matching excerpt for the selected call.",
+    ),
+    "GET /items/{key}/thread": op(
+        ref("MessageThread"),
+        query={
+            "recording": REC,
+            "limit": I | {"minimum": 1, "maximum": 200, "default": 100},
+            "window": I
+            | {
+                "minimum": 1,
+                "maximum": 604800,
+                "default": 86400,
+                "description": "Seconds each side of the item to include.",
+            },
+        },
+        description="The bounded chronological text thread around a message or frame. "
+        "Items share its protocol and recipient, channel, talkgroup or party pair. "
+        "Withheld encrypted payloads stay redacted. Give recording if the key is in two recordings.",
     ),
     "GET /messages": op(
         obj(**_RESULT, items=arr(ref("MessagePreview"))),

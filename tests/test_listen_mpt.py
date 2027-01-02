@@ -249,3 +249,99 @@ def test_data_fragment_lengths_and_transactions():
     assert ack and ack["message"] == "DACK+GO" and ack["positive"]
     assert (ack["ack_transaction"], ack["reply_transaction"]) == (7, 9)
     assert (ack["next_receive_words"], ack["next_transmit_words"]) == (13, 24)
+
+
+def _mpt_info(info):
+    return info << 16 | trunking.mpt_checks(info)
+
+
+def _head_words(text, words, gfi):
+    total = 41 + 46 * (words - 1)
+    value = 0
+    if gfi == 3:
+        for char in text:
+            value = value << 7 | ord(char)
+        value <<= total - 7 * len(text)
+    else:
+        count = total // 4
+        digits = ["0123456789 *#".index(char) for char in text]
+        digits += [10] * (count - len(digits))
+        for digit in digits:
+            value = value << 4 | digit
+        value <<= total - 4 * count
+    first = (1 << 46) | (gfi << 43) | (1 << 42) | (value >> (total - 41))
+    result = [first]
+    for index in range(1, words):
+        shift = total - 41 - 46 * index
+        result.append((value >> shift) & ((1 << 46) - 1))
+    return result
+
+
+def test_head_one_to_four_words_ascii_bcd_and_data_hex():
+    control = trunking.mpt_system_word(41)
+    for words in (1, 2, 3, 4):
+        for gfi, text in ((3, "DEMO MESSAGE"), (1, "12345")):
+            total = 41 + 46 * (words - 1)
+            capacity = total // 7 if gfi == 3 else total // 4
+            if len(text) > capacity:
+                continue
+            head = _address(1, (1 << 22) | ((words - 1) << 20) | (4 << 13) | 23, (3 << 13) | 21)
+            payload = [_mpt_info(word) for word in _head_words(text, words, gfi)]
+            rows = _read_words([control, head, *payload])
+            decoded = [row for row in rows if row.get("message") == "HEAD"]
+            assert len(decoded) == 1
+            row = decoded[0]
+            assert row["text"] == text and row["assembled_words"] == words
+            assert row["encoding"] == ("mpt1343-ascii" if gfi == 3 else "mpt1343-bcd")
+            assert len(row["data_hex"]) == 12 * words
+            assert all("data_hex" in item for item in rows if item["type"] == "data")
+
+
+def test_sith_text_data_hex_and_marker():
+    control = trunking.mpt_system_word(41, data_channel=True)
+    header = _mpt_info(
+        (1 << 47) | (23 << 37) | (1 << 26) | (5 << 23) | (3 << 21) | (13 << 13) | (2 << 7)
+    )
+    text_bits = 0
+    for char in "HI":
+        text_bits = text_bits << 7 | ord(char)
+    value = text_bits << (87 - 14)
+    first = (1 << 46) | (3 << 43) | (1 << 42) | (value >> 46)
+    second = (value & ((1 << 46) - 1)) | (1 << 34)
+    rows = _read_words([control, header, _mpt_info(first), _mpt_info(second)])
+    sith = [row for row in rows if row.get("message") == "SITH"]
+    assert len(sith) == 1
+    assert sith[0]["text"] == "HI" and sith[0]["encoding"] == "mpt1343-ascii"
+    assert sith[0]["assembled_words"] == 2
+    assert sith[0]["data_hex"] == "5d2248000000000400000000"
+
+
+def test_mpt_text_and_frame_hex_persist_to_store(tmp_path):
+    import json
+
+    from airsweeper import listen_store
+
+    control = trunking.mpt_system_word(41)
+    head = _address(1, (1 << 22) | (4 << 13) | 23, (3 << 13) | 21)
+    payload = [_mpt_info(word) for word in _head_words("DEMO", 2, 3)]
+    rows = [
+        {
+            "utc": "2026-01-01T00:00:00.000000Z",
+            "frequency_hz": 440_000_000,
+            "mode": "mpt",
+            "sample_offset": index,
+            "decoder": "mpt",
+            "decoder_version": "8",
+            "passed": True,
+            "check": "MPT BCH and parity",
+            "decoded": row,
+        }
+        for index, row in enumerate(_read_words([control, head, *payload]))
+    ]
+    with listen_store.run(tmp_path / "mpt.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("messages", row) for row in rows], {"path": "x"})
+        saved = [
+            json.loads(item)["decoded"] for (item,) in db.execute("SELECT fields FROM messages")
+        ]
+    text = [row for row in saved if row.get("text") == "DEMO"]
+    assert text and text[0]["frame_hex"] and text[0]["data_hex"]

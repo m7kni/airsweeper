@@ -6,6 +6,8 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
+VERSION = 4
+
 
 def _checked(levels: np.ndarray, *, interleave: bool, crc: int, poly: int) -> bytes | None:
     seq = [1] * 9
@@ -135,6 +137,137 @@ def _slow(fields: dict) -> None:
             }
 
 
+class _SlowData:
+    """Join attached data bytes carried by later CCH slow-data frames."""
+
+    FORMATS = (
+        "status-text",
+        "precoded",
+        "free-text",
+        "short-file",
+        "user-1",
+        "user-2",
+        "user-3",
+        "user-4",
+    )
+    GAP_S = 0.5
+
+    def __init__(self):
+        self.format: str | None = None
+        self.expected = 0
+        self.parts = bytearray()
+        self.ids: dict[str, int] = {}
+        self.last_time: float | None = None
+        self.ready: dict = {}
+        self.owner: dict | None = None
+        self.previous_owner: dict | None = None
+        self.previous_returned = False
+
+    def _decode(self) -> dict:
+        data = bytes(self.parts)
+        out: dict = {}
+        text = data.rstrip(b"\0 ")
+        if (
+            self.format in ("status-text", "free-text")
+            and text
+            and all(byte in (9, 10, 13) or 32 <= byte < 127 or byte >= 160 for byte in text)
+        ):
+            out["text"] = text.decode("latin-1")
+            out["encoding"] = "latin-1" if any(b >= 128 for b in text) else "ascii"
+        if self.format == "precoded" and data:
+            out["status"] = data[0]
+        from airsweeper import listen_dmr_data
+
+        for offset in range(max(0, len(data) - 39)):
+            if fix := listen_dmr_data.gps_text(data[offset : offset + 40]):
+                fix.pop("position_format", None)
+                out.update(fix)
+                break
+        return out
+
+    def flush(self) -> dict:
+        """Decode bytes received so far and clear the current fragment."""
+        if not self.parts or self.format is None:
+            self.parts.clear()
+            return {}
+        out = self._decode()
+        self.parts.clear()
+        return out
+
+    def reset_scope(self) -> dict:
+        """End the current call: flush its fragment and forget its identity."""
+        flushed = self.flush()
+        self.ids.clear()
+        self.last_time = None
+        self.owner = None
+        return flushed
+
+    def _scope(self, fields: dict, when: float | None = None) -> dict:
+        """Flush the old fragment when the call identity or time changes."""
+        roles = [role for role in ("source", "destination") if fields.get(role) is not None]
+        changed = (
+            when is not None and self.last_time is not None and when - self.last_time > self.GAP_S
+        )
+        for role in roles:
+            if self.ids.get(role) not in (None, fields[role]):
+                changed = True
+        flushed = {}
+        if changed:
+            flushed = self.flush()
+            self.ids.clear()
+        for role in roles:
+            self.ids[role] = fields[role]
+        if when is not None:
+            self.last_time = when
+        return flushed
+
+    def take_ready(self) -> dict:
+        ready, self.ready = self.ready, {}
+        return ready
+
+    def take_previous_owner(self) -> dict | None:
+        owner, self.previous_owner = self.previous_owner, None
+        return owner
+
+    def _feed_current(self, fields: dict) -> dict:
+        mode, value = fields["communications_mode"], fields["slow_data"]
+        if mode in (2, 3, 5) and value >> 11 == 3:
+            code = value >> 7 & 15
+            if code < len(self.FORMATS):
+                self.format = self.FORMATS[code]
+                self.expected = value & 63
+                self.parts.clear()
+                return self._decode() if self.expected == 0 else {}
+            return {}
+        if mode == 1 and self.expected and len(self.parts) < self.expected:
+            for shift in (9, 0):
+                self.parts.append(value >> shift & 255)
+                if len(self.parts) >= self.expected:
+                    out = self._decode()
+                    self.parts.clear()
+                    self.expected = 0
+                    return out
+        return {}
+
+    def feed(self, fields: dict, when: float | None = None) -> dict:
+        old_owner = self.owner
+        previous = self._scope(fields, when)
+        result = self._feed_current(fields)
+        self.previous_returned = bool(previous)
+        self.previous_owner = old_owner if previous else None
+        self.owner = fields
+        if previous:
+            if result:
+                self.ready.update(result)
+            return previous
+        return result
+
+
+def new_state() -> _SlowData:
+    """Return a persistent per-channel slow-data assembler for replay windows."""
+    return _SlowData()
+
+
 def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, dict]]:
     wave = radio.NARROW
     for hit in symbols.hits(radio.levels_of(radio.DPMR_SYNC), 0.9):
@@ -151,15 +284,69 @@ def _payload(bank: radio.Bank, symbols: radio.Symbols) -> Iterator[tuple[float, 
             continue
         role = "source" if first["fn"] else "destination"
         value = (first["id_part"] << 12) | second["id_part"]
-        for offset, fields in ((12, first), (204, second)):
+        for fields in (first, second):
             fields[role] = value
             fields["parties"] = [{"scheme": "dpmr-radio", "role": role, "value": str(value)}]
             _slow(fields)
+        for offset, fields in ((12, first), (204, second)):
             yield (hit.at + offset * wave.sps) / wave.rate, fields
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def frames(
+    bank: radio.Bank,
+    *,
+    slow_state: _SlowData | None = None,
+    base_sample: int = 0,
+    owned: range | None = None,
+    final: bool | None = None,
+) -> Iterator[tuple[float, dict]]:
     symbols = bank.symbols(radio.NARROW)
-    yield from sorted(
-        (*_payload(bank, symbols), *_boundaries(bank, symbols)), key=lambda row: row[0]
+    events = sorted(
+        (*_payload(bank, symbols), *_boundaries(bank, symbols)),
+        key=lambda row: row[0],
     )
+    slow = slow_state if slow_state is not None else _SlowData()
+    flush_end = owned is None if final is None else final
+    rows: list[tuple[float, dict]] = []
+    last_payload: dict | None = None
+    for when, fields in events:
+        sample = base_sample + round(bank.rate * when)
+        if owned is not None and sample not in owned:
+            rows.append((when, fields))
+            continue
+        if fields["type"] in ("header", "end"):
+            owner = slow.owner
+            flushed = slow.reset_scope()
+            if flushed:
+                target = owner if owner is not None else last_payload
+                if target is not None:
+                    target.update(flushed)
+                else:
+                    fields.update(flushed)
+            rows.append((when, fields))
+            last_payload = None
+            continue
+        result = slow.feed(fields, sample / bank.rate)
+        if slow.previous_returned:
+            slow.previous_returned = False
+            owner = slow.take_previous_owner()
+            if result:
+                target = owner if owner is not None else last_payload
+                if target is not None:
+                    target.update(result)
+                else:
+                    fields.update(result)
+            current = slow.take_ready()
+            if current:
+                fields.update(current)
+        elif result:
+            fields.update(result)
+        rows.append((when, fields))
+        last_payload = fields
+    if flush_end:
+        flushed = slow.flush()
+        if flushed:
+            target = slow.owner if slow.owner is not None else last_payload
+            if target is not None:
+                target.update(flushed)
+    yield from rows

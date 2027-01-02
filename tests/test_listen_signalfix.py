@@ -54,6 +54,17 @@ def test_lrrp_fields(kind, payload, expected):
     assert "undecoded" in listen_dmr_data.udp(4001, bytes([kind, len(cut)]) + cut)
 
 
+def test_lrrp_new_tags():
+    def document(kind, fields):
+        return bytes([kind, len(fields)]) + fields
+
+    assert listen_dmr_data.lrrp(document(9, b"\x01\x81\x00"))["global_uintvar"] == 128
+    assert listen_dmr_data.lrrp(document(9, b"\x65\x07"))["level_confidence"] == 7
+    assert listen_dmr_data.lrrp(document(13, b"\x65\x07"))["level_confidence"] == 7
+    assert listen_dmr_data.lrrp(document(13, b"\x6b\x09"))["unknown_uint8"] == 9
+    assert listen_dmr_data.lrrp(document(13, b"\x73\x05"))["require_level_confidence"] == 5
+
+
 def test_impres_battery():
     assert listen_dmr_data.udp(4012, b"\x04\x34\x12\x01\x01\x02") == {
         "application": "Motorola battery",
@@ -73,6 +84,39 @@ def test_impres_battery():
         assert values["battery_voltage"][0] == pytest.approx(4.935)
         assert values["battery_temperature"] == (22.5, "C")
         assert "undecoded" in listen_dmr_data.udp(4012, bytes(reply[:90]))
+
+    reply = bytearray(112)
+    reply[:4] = b"\x05\x34\x12\x00"
+    reply[4:10] = bytes([1, 2, 3, 4, 5, 6])
+    reply[10] = 3  # Li-ion
+    reply[11:18] = b"KIT-123"
+    reply[23] = 4  # 100 mAh rated
+    reply[24] = 0x12  # software 1.2
+    reply[25:27] = (25292).to_bytes(2, "little")  # 2024-05-06 after one rotation
+    reply[27:29] = (678).to_bytes(2, "little")  # 123 after one rotation and 0xD8
+    dynamic = reply[31:]
+    dynamic[0:2] = (1000).to_bytes(2, "little")
+    dynamic[2] = 20
+    dynamic[3] = 197  # 10 after one rotation and 0xD8
+    dynamic[28:30] = b"\xe0\x01"
+    dynamic[30] = 0x40
+    dynamic[31] = 22
+    dynamic[32:34] = (100).to_bytes(2, "little")
+    dynamic[34:36] = (20).to_bytes(2, "little")
+    dynamic[80] = 55
+    reply[31:] = dynamic
+    decoded = listen_dmr_data.udp(49152, bytes(reply), source=4012)
+    assert decoded["battery_serial"] == "060504030201"
+    assert decoded["chemistry"] == "Li-ion" and decoded["kit_number"] == "KIT-123"
+    assert decoded["software_version"] == 1.2
+    assert decoded["manufacture_date"] == "2024-05-06"
+    assert decoded["day_of_initial_use"] == 123
+    values = {row["name"]: (row["value"], row["unit"]) for row in decoded["measurements"]}
+    assert values["rated_capacity"] == (100, "mAh")
+    assert values["battery_remaining_capacity"] == (976, "mAh")
+    assert values["battery_potential_capacity"] == (488, "mAh")
+    assert values["battery_cycle_count"] == (100, "cycles")
+    assert values["battery_charge"] == (55, "%")
 
 
 def _aprs(info):
@@ -145,14 +189,15 @@ def _cli_database(tmp_path, iq, mode):
     [
         pytest.param("tetra-bsch", "12", None, id="tetra-bsch-12-from-unversioned"),
         pytest.param("tetra-bsch", "12", 10, id="tetra-bsch-12-from-v10"),
-        pytest.param("fusion-data", "3", None, id="fusion-data-3-from-unversioned"),
-        pytest.param("aprs", "6", None, id="aprs-6-from-unversioned"),
-        pytest.param("aprs", "6", 4, id="aprs-6-from-v4"),
-        pytest.param("aprs", "6", 5, id="aprs-6-from-v5"),
-        pytest.param("dmr-data", "15", None, id="dmr-data-15"),
-        pytest.param("il2p", "4", None, id="il2p-4"),
-        pytest.param("fx25", "4", None, id="fx25-4"),
-        pytest.param("dstar-data", "4", None, id="dstar-data-4"),
+        pytest.param("fusion-data", "4", None, id="fusion-data-4-from-unversioned"),
+        pytest.param("aprs", "7", None, id="aprs-7-from-unversioned"),
+        pytest.param("aprs", "7", 4, id="aprs-7-from-v4"),
+        pytest.param("aprs", "7", 5, id="aprs-7-from-v5"),
+        pytest.param("aprs", "7", 6, id="aprs-7-from-v6"),
+        pytest.param("dmr-data", "16", None, id="dmr-data-16"),
+        pytest.param("il2p", "5", None, id="il2p-5"),
+        pytest.param("fx25", "5", None, id="fx25-5"),
+        pytest.param("dstar-data", "5", None, id="dstar-data-5"),
     ],
 )
 def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
@@ -211,6 +256,85 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT key FROM progress").fetchall() == [(current,)]
             assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(
+    "mode,version",
+    [
+        ("mpt", "8"),
+        ("p25-data", "7"),
+        ("nxdn-data", "8"),
+        ("dpmr-data", "4"),
+        ("edacs", "3"),
+        ("smartnet", "2"),
+        ("m17-data", "4"),
+    ],
+)
+def test_extended_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if mode == "mpt":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_mpt1327(np.random.default_rng(5), 1)
+    elif mode == "p25-data":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_p25_control(np.random.default_rng(4), 1)
+    elif mode == "nxdn-data":
+        from airsweeper.synth import narrow_voice
+
+        iq = narrow_voice.cac([bytes.fromhex("180001020000000000000084000000000000")], 2400)
+    elif mode == "dpmr-data":
+        from tests.test_listen_clear_signalling import _dpmr_boundaries_iq
+
+        iq = _dpmr_boundaries_iq()
+    elif mode == "edacs":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_edacs(np.random.default_rng(4), 1)
+    elif mode == "smartnet":
+        from airsweeper.synth import trunking
+
+        iq = resample_poly(trunking.make_smartnet(np.random.default_rng(4), 1), 4, 3)
+    else:
+        from airsweeper.synth.m17 import packet
+
+        iq = packet("checkpoint")
+    with monkeypatch.context() as old:
+        old.setattr(listen, "_reader_revision", lambda _: None, raising=False)
+        path = _cli_database(tmp_path, iq, mode)
+    with closing(sqlite3.connect(path)) as db, db:
+        (previous,) = db.execute("SELECT key FROM progress").fetchone()
+        assert db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone()[0]
+        db.execute("UPDATE messages SET version='old'")
+    _cli_database(tmp_path, None, mode)
+    with closing(sqlite3.connect(path)) as db:
+        (current,) = db.execute("SELECT key FROM progress").fetchone()
+        assert current != previous, "completed window kept the old reader checkpoint"
+        assert {str(row[0]) for row in db.execute("SELECT DISTINCT version FROM messages")} == {
+            version
+        }
+
+
+def test_changed_reader_checkpoint_revisions():
+    from airsweeper import listen_dmr, listen_mpt, listen_packet, listen_packet_fec
+    from airsweeper.listen import dpmr, edacs, fusion, m17, nxdn, p25, smartnet
+    from airsweeper.listen import dstar as dstar_reader
+
+    assert listen._reader_revision("p25-data") == p25.VERSION == 7
+    assert listen._reader_revision("p25-1") == 1
+    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 8
+    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 4
+    assert listen._reader_revision("edacs") == edacs.VERSION == 3
+    assert listen._reader_revision("smartnet") == smartnet.VERSION == 2
+    assert listen._reader_revision("m17-data") == m17.VERSION == 4
+    assert listen._reader_revision("mpt") == listen_mpt.VERSION == 8
+    assert listen._reader_revision("dmr-data") == listen_dmr.VERSION == 16
+    assert listen._reader_revision("fusion-data") == fusion.VERSION == 4
+    assert listen._reader_revision("dstar-data") == dstar_reader.VERSION == 5
+    assert listen._reader_revision("aprs") == listen_packet.VERSION == 7
+    assert listen._reader_revision("il2p") == listen_packet_fec.VERSION == 5
+    assert listen._reader_revision("fx25") == listen_packet_fec.VERSION == 5
 
 
 @pytest.mark.parametrize(

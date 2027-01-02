@@ -262,6 +262,37 @@ def _person(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(Identity(row["scheme"], row["value"])), "value": row["value"]}
 
 
+_SIGNALLING = (
+    ("opcode", "Opcode"),
+    ("service", "Service"),
+    ("colour", "Colour"),
+    ("network", "Network"),
+    ("site", "Site"),
+    ("manufacturer", "Manufacturer"),
+)
+
+
+def _signalling(row: dict[str, Any]) -> None:
+    """Normalise structural signalling fields and summarise them for the row.
+
+    Only names in content.FIELDS are used, so encrypted frames keep the same
+    allowed signalling detail as clear ones and never include payload text.
+    """
+    parts: list[str] = []
+    for name, title in _SIGNALLING:
+        value = row.get(name)
+        text = value.strip() if isinstance(value, str) else None
+        row[name] = text or None
+        if text:
+            parts.append(f"{title} {text}")
+    if row["activity"] == "grant":
+        if row["grant_channel"] is not None:
+            parts.append(f"Channel {row['grant_channel']}")
+        if row["grant_slot"] is not None:
+            parts.append(f"Slot {row['grant_slot']}")
+    row["detail"] = " · ".join(parts) or None
+
+
 async def _window(
     conn: AsyncConnection,
     request: Request,
@@ -468,7 +499,15 @@ async def items(request: Request) -> JSONResponse:
             {hours.activity(monthly)} AS activity,{_parties(monthly)} AS people,
             e.id AS event_id,CASE WHEN e.kind='call' THEN e.id END AS call_id,e.seconds,
             coalesce({_field("channel")},{_field("rf_channel")}) AS grant_channel,
-            {_field("grant_slot")} AS grant_slot FROM {_SELECTED}
+            {_field("grant_slot")} AS grant_slot,
+            {_META["opcode"]} AS opcode,{_META["service"]} AS service,
+            {_META["colour"]} AS colour,{_META["network"]} AS network,
+            {_META["site"]} AS site,{_META["manufacturer"]} AS manufacturer,
+            coalesce({_field("opcode")},{_field("function")}) AS opcode_allowed,
+            coalesce({_field("service")},{_field("service_options")}) AS service_allowed,
+            coalesce({_field("site")},{_field("location_area")}) AS site_allowed,
+            ({content.MARKED}) AS protected
+            FROM {_SELECTED}
             JOIN recording r ON r.id=e.recording_id ORDER BY e.t DESC,e.uid DESC,r.uid DESC""",
             values,
         )
@@ -485,6 +524,13 @@ async def items(request: Request) -> JSONResponse:
                     and len(value) <= 10
                     else None
                 )
+            if row.pop("protected"):
+                for name in ("opcode", "service", "site"):
+                    row[name] = row.pop(f"{name}_allowed")
+            else:
+                for name in ("opcode", "service", "site"):
+                    row.pop(f"{name}_allowed")
+            _signalling(row)
             row["recording"] = row["recording"].hex
             roles = row.pop("people") or []
             protocol = row.pop("protocol")
@@ -531,9 +577,22 @@ def _current(values: dict[str, Any]) -> LiteralString:
     return "true"
 
 
+async def _stale_channel_totals(conn: AsyncConnection) -> bool:
+    """Older rows predate per-protection channel totals; fall back to the hourly walk."""
+    cursor = await conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM viewer_derived.trunked_total "
+        "WHERE projection='channel' AND encrypted IS NULL)"
+    )
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
 def _totals(view: str, values: dict[str, Any]) -> LiteralString:
     """Choose the compact projection for a read with no filters."""
-    table = "trunked_channel"
+    table = (
+        "(SELECT recording,freq_hz,system,kind,n,first_t,last_t,encrypted "
+        "FROM viewer_derived.trunked_total WHERE projection='channel')"
+    )
     if view in ("groups", "handsets"):
         table = "trunked_party"
     elif view in ("pairs", "affiliations"):
@@ -542,7 +601,9 @@ def _totals(view: str, values: dict[str, Any]) -> LiteralString:
         table = "trunked_activity"
     frames = "AND kind='frame'" if view == "frames" else ""
     return (
-        f"WITH scoped AS (SELECT * FROM viewer_derived.{table} e WHERE {_current(values)} {frames})"
+        f"WITH scoped AS (SELECT * FROM {table} e WHERE {_current(values)} {frames})"
+        if view == "channels"
+        else f"WITH scoped AS (SELECT * FROM viewer_derived.{table} e WHERE {_current(values)} {frames})"
     )
 
 
@@ -611,7 +672,7 @@ async def _overview(
     rows = await _rows(
         conn,
         f"""{scope}, channels AS (
-            SELECT freq_hz,system,{_ACTIVITY} FROM {channels} GROUP BY 1,2),
+            SELECT freq_hz,system,{_ACTIVITY},{_CLEAR_CALLS} FROM {channels} GROUP BY 1,2),
         people AS (
             SELECT CASE WHEN {hours.GROUP} THEN 'groups' ELSE 'handsets' END AS part,
                 p.scheme,p.value,{_PERSON_ACTIVITY} FROM {people} JOIN {_lookup(values)} p ON p.id=party_id
@@ -620,13 +681,14 @@ async def _overview(
             SELECT *,count(*) OVER (PARTITION BY part) AS total,
                 row_number() OVER (PARTITION BY part ORDER BY {order},scheme,value) AS pos
             FROM people)
-        (SELECT 'channels' AS part,freq_hz,system,events,first,last,frames,calls,
+        (SELECT 'channels' AS part,freq_hz,system,events,first,last,frames,calls,clear_calls,
             NULL::text AS scheme,NULL::text AS value,NULL::bigint AS encrypted,
             count(*) OVER () AS total,sum(events) OVER ()::bigint AS all_events,
             sum(frames) OVER ()::bigint AS all_frames,(SELECT count(DISTINCT system) FROM channels) AS systems
             FROM channels ORDER BY {order},freq_hz,system LIMIT %(most)s)
         UNION ALL
-        SELECT part,NULL,NULL,events,first,last,frames,calls,scheme,value,encrypted,total,NULL,NULL,NULL
+        SELECT part,NULL,NULL,events,first,last,frames,calls,NULL::bigint AS clear_calls,
+            scheme,value,encrypted,total,NULL,NULL,NULL
         FROM ranked WHERE pos<=%(most)s
         ORDER BY part,{order},freq_hz,system,scheme,value""",
         values,
@@ -643,7 +705,9 @@ async def _overview(
             result.update(
                 events=row["all_events"], frames=row["all_frames"], systems=row["systems"]
             )
-            item.update(freq_hz=row["freq_hz"], system=row["system"])
+            item.update(
+                freq_hz=row["freq_hz"], system=row["system"], clear_calls=row["clear_calls"]
+            )
         else:
             item.update(who=_person(row), encrypted=row["encrypted"])
             shown.append(item["who"])
@@ -695,11 +759,10 @@ async def _rank(
 ) -> dict[str, Any]:
     scoped = scope or _totals(view, values)
     if view == "channels":
-        clear = f",{_CLEAR_CALLS}" if sort.removeprefix("-") == "clear_calls" else ""
         rows = await _rows(
             conn,
             f"""{scoped}
-            SELECT freq_hz,system,{_ACTIVITY}{clear},count(*) OVER () AS total
+            SELECT freq_hz,system,{_ACTIVITY},{_CLEAR_CALLS},count(*) OVER () AS total
             FROM scoped e GROUP BY 1,2 ORDER BY {order},freq_hz,system LIMIT %(most)s""",
             values,
         )
@@ -784,7 +847,8 @@ async def _counts(
             not channel_detail
             and not asked.get("system")
             and values.keys() <= {"protocols", "most", "systems"}
-            and await refresh.existing(conn, "viewer_derived.trunked_channel")
+            and await refresh.existing(conn, "viewer_derived.trunked_total")
+            and not await _stale_channel_totals(conn)
         )
         # Copies agree on protocol, frame type and slot. Time, frequency or a
         # party filter can exclude the winner. Let the filtered walk choose again.
@@ -868,9 +932,7 @@ async def summary(request: Request) -> JSONResponse:
     sort = asked.get("sort", "")
     order = _order(view, sort) if sort or view in _RANK_SORT else ""
     # Recording totals do not carry tuning per person, or protection per channel.
-    channel_detail = bool(sort) and (
-        view == "groups" or (view == "channels" and sort.removeprefix("-") == "clear_calls")
-    )
+    channel_detail = bool(sort) and view == "groups"
     async with _read(request) as conn:
         monthly = await paging.monthly(conn)
         where, values = _scope(request, frames=view == "frames", monthly=monthly)

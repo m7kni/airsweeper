@@ -89,7 +89,7 @@ def test_expanded_decoder_checkpoint_revisions():
     for mode in ("msf60", "dcf77", "tdf162"):
         assert listen._reader_revision(mode) == listen_timebeacons.VERSION == 2
     for mode in ("orbcomm", "inmarsat-c", "lrpt", "hrpt"):
-        assert listen._reader_revision(mode) == listen_space.VERSION == 5
+        assert listen._reader_revision(mode) == listen_space.VERSION == 6
     assert listen._reader_revision("sat-telemetry") == (
         f"{listen.reader('ax25').VERSION}+{listen_space.VERSION}"
     )

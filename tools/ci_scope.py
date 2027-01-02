@@ -655,7 +655,11 @@ def bench_families_for(path: str) -> set[str] | None:
 
 def browser_tool(path: str) -> bool:
     """Whether a path is part of the browser test harness or CI selection."""
-    return path.startswith("tools/viewer/") or path in {
+    return path in {
+        "tools/viewer/run.py",
+        "tools/viewer/share.py",
+        "tools/viewer/smoke.py",
+        "tools/viewer/audit.py",
         "tests/viewer/test_pointer.py",
         ".github/workflows/ci.yml",
         "tools/ci_scope.py",
@@ -663,14 +667,16 @@ def browser_tool(path: str) -> bool:
     }
 
 
-def scope() -> tuple[set[str], set[str]]:
+def scope() -> tuple[set[str], set[str], set[str]]:
     """Use the event base for a queue entry and the PR merge's first parent for a PR.
 
-    Returns (selected_jobs, bench_families). Empty bench_families means all 6 bench shards.
+    Returns (selected_jobs, bench_families, browser_checks).
+    Empty bench_families means all 6 bench shards; browser_checks names changed
+    tools/viewer/check_*.py modules to run beside viewer-smoke on pull_request.
     """
     event = os.environ["EVENT"]
     if event == "schedule" and os.environ.get("PROOF") == "success:" + os.environ["GITHUB_SHA"]:
-        return set(), set()
+        return set(), set(), set()
     if event == "push":
         files = git("diff", "--name-only", "-z", "--no-renames", os.environ["BEFORE"], "HEAD", "--")
         proved = (
@@ -697,7 +703,7 @@ def scope() -> tuple[set[str], set[str]]:
             for p in files.split(b"\0")
         ):
             selected.add("release")
-        return selected, set()
+        return selected, set(), set()
     if event == "pull_request":
         base = "HEAD^1"
     elif event == "merge_group":
@@ -706,7 +712,7 @@ def scope() -> tuple[set[str], set[str]]:
         # the batch. Never infer a base from a branch name or moving main.
         base = os.environ.get("BASE", "")
         if not re.fullmatch(r"[0-9a-f]{40}", base):
-            return FULL, set()
+            return FULL, set(), set()
         head_sha = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60, check=False
         )
@@ -717,28 +723,29 @@ def scope() -> tuple[set[str], set[str]]:
             check=False,
         )
         if head_sha.returncode != 0 or head_sha.stdout.strip() == base or ancestor.returncode != 0:
-            return FULL, set()
+            return FULL, set(), set()
     else:
-        return FULL, set()
+        return FULL, set(), set()
 
     # Keep both ends of a rename. Type changes, symlinks and submodules can
     # change what other jobs read even when the path itself looks harmless.
     diff = git("diff", "--raw", "-z", "--no-renames", base, "HEAD", "--")
     if not diff:
-        return FULL, set()
+        return FULL, set(), set()
     records = iter(diff.removesuffix(b"\0").split(b"\0"))
     changed: list[tuple[str, bytes]] = []
     for header, name in zip(records, records, strict=True):
         old, new, _, _, kind = header[1:].split()
         if {old, new} - {b"100644", b"100755", b"000000"}:
-            return FULL, set()
+            return FULL, set(), set()
         changed.append((os.fsdecode(name), kind))
     full_browser = event == "pull_request" and os.environ.get("FULL_BROWSER") == "true"
     if event == "pull_request" and not full_browser and only_version_bump(base, changed):
-        return set(), set()
+        return set(), set(), set()
     selected = set()
     keep_browser = keep_queue_browser = keep_image = False
     bench_families: set[str] = set()
+    browser_checks: set[str] = set()
     full_bench = False
     for path, kind in changed:
         if path == "justfile" and kind == b"M" and only_new_recipes(base):
@@ -751,6 +758,12 @@ def scope() -> tuple[set[str], set[str]]:
         if not path.isprintable() or browser_tool(path):
             keep_browser = True
             keep_queue_browser = True
+        if (
+            event == "pull_request"
+            and kind in {b"A", b"M"}
+            and (m := re.fullmatch(r"tools/viewer/check_([A-Za-z0-9_]+)\.py", path))
+        ):
+            browser_checks.add(m[1])
         needs = jobs(path, kind.decode())
         if "browser" in needs and (
             path.startswith(("src/airsweeper/viewer/static/", "tools/viewer/"))
@@ -779,6 +792,9 @@ def scope() -> tuple[set[str], set[str]]:
             else:
                 bench_families.update(fams)
         selected.update(needs)
+    if len(browser_checks) > 6:
+        keep_browser = True
+        browser_checks.clear()
     if full_browser:
         selected.add("browser")
     elif "browser" in selected and (
@@ -793,11 +809,13 @@ def scope() -> tuple[set[str], set[str]]:
         selected.discard("smoke")
     if "bench" not in selected or event != "merge_group" or full_bench or not bench_families:
         bench_families = set()
-    return selected, bench_families
+    if "smoke" not in selected or event != "pull_request" or "browser" in selected:
+        browser_checks = set()
+    return selected, bench_families, browser_checks
 
 
 if __name__ == "__main__":
-    chosen, bench_families = scope()
+    chosen, bench_families, browser_checks = scope()
     # The merge queue benches the exact tree that lands, so a pull request does not bench it too.
     if os.environ["EVENT"] == "pull_request":
         chosen = chosen - {"bench"}
@@ -805,5 +823,6 @@ if __name__ == "__main__":
     mode = "full" if "browser" in chosen else "smoke" if "smoke" in chosen else "none"
     print(f"browser={mode}")
     print(f"bench_families={','.join(sorted(bench_families))}")
+    print(f"browser_checks={','.join(sorted(browser_checks))}")
     for job in sorted((FULL - {"browser"}) | {"release", "version"}):
         print(f"{job}={str(job in chosen).lower()}")

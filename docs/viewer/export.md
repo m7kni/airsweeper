@@ -1,5 +1,5 @@
 ---
-description: Export a search result of the airsweeper viewer to CSV or JSON, with every field, its unit and how a CSV file holds nested values.
+description: Export a search result of the airsweeper viewer to CSV, JSON, JSONL or PCAPNG, with every field, its unit and how a CSV file holds nested values.
 kind: guide
 reader: user
 ---
@@ -13,7 +13,7 @@ A result-list export writes one row per item to a file you can use without the v
 1. In **Search**, choose **Exact** or **Fuzzy** and set the filters you want.
 2. To export only some items, tick them.
 3. Choose **Export** for the selected items, or for every match across pages if none are selected. Check the count on the button.
-4. Choose CSV for a spreadsheet, or JSON for a program.
+4. Choose CSV for a spreadsheet, JSON or JSONL for a program, or PCAPNG for Wireshark.
 
 A card at the foot of the page shows how many rows are written. You can leave the page meanwhile. If your browser does not let the page store anything, the card goes when you close the page or load it again. The browser fetches the file when it is whole, and **Download** on the card fetches it again. The viewer keeps a file for up to one day.
 
@@ -21,7 +21,7 @@ If the page has stopped counting, or the list has changed, the dialog first says
 
 ## Download a table or page
 
-Use the export controls next to a table in **Analysis**, **Unknown signals** or **Trunked radio** for the displayed or loaded rows, in table order. A ranking can cover the whole period while its download contains only the ranked rows shown. Check the scope beside the buttons. In **Packets**, **Download page as CSV** and **Download page as JSON** use the current page. In **Sensors** and **Meters**, **Download this page as CSV** uses the current page's device readings. These downloads do not fetch other pages. For all matching items, use the result-list export above instead.
+Use the export controls next to a table in **Analysis**, **Unknown signals** or **Trunked radio** for the displayed or loaded rows, in table order. A ranking can cover the whole period while its download contains only the ranked rows shown. Check the scope beside the buttons. In **Packets**, **Export all matching packets** freezes every packet that matches the packet filters and writes full rows as a background job; **Download page as CSV** and **Download page as JSON** stay as quick downloads of the current page. In **Sensors** and **Meters**, **Download this page as CSV** uses the current page's device readings. The page downloads do not fetch other pages. For all matching items, use the result-list export above instead.
 
 ## What is in the file
 
@@ -36,7 +36,13 @@ Use the export controls next to a table in **Analysis**, **Unknown signals** or 
 
 If you cancel an export, or if it fails, the card says how many rows were written. There is then no file to download.
 
-The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the viewer redacts that row before the download starts. The other rows stay in the file. An item that has only gone from the viewer does not stop a download.
+The viewer checks a file each time that a download starts. If an item whose content is in the file has turned out to be encrypted since, the viewer redacts that row before the download starts. The other rows stay in the file. An item that has only gone from the viewer does not stop a download. A PCAPNG file cannot be shortened in place, so a changed item makes it unavailable: export the items again to leave that frame out.
+
+## JSONL and PCAPNG
+
+JSONL writes one JSON object for each row, with no wrapper, so line tools such as `jq` can read it. Each line has the same row fields as JSON.
+
+PCAPNG writes a Section Header Block, an Interface Description Block for each supported link type, and one Enhanced Packet Block for each clear raw frame. The link type follows the protocol: Bluetooth LE advertising, IEEE 802.15.4 with FCS for the 2.4 GHz reader and without FCS for sub-GHz frames, Z-Wave R1/R2, LoRaTap, AX.25, and GSMTAP over UDP port 4729 for GSM, TETRA, DMR and DECT. TETRA frames carry their BSCH, AACH or SCH channel subtype in the GSMTAP header. A LoRaTap version 0 header is added around stored LoRa, LoRaWAN, Meshtastic and MeshCore payload bytes, with frequency, bandwidth, spreading factor, SNR and sync word where the row has them. The BLE advertising access address is added before stored Bluetooth LE PDU and CRC bytes when the row does not already start with it. Rows without raw bytes or a known frequency, and encrypted or withheld frames, are skipped; `skipped` in the export status counts them.
 
 ## Limits
 
@@ -102,7 +108,7 @@ Totals over all items, such as items for each hour, are not in an export, becaus
 
 The file is one object. `export` has the version of this form, the time and the number of items, and `items` has the rows. A dot in the table above is a level: `position.latitude` is `latitude` inside `position`. Lists, numbers and nested values are real values and not text.
 
-Each row is on a line of its own, so a program can read a large file line by line. The rows start at the third line. Take off the comma at the end of a line.
+Each row is on a line of its own, so a program can read a large file line by line. The rows start at the third line. Take off the comma at the end of a line. JSONL instead holds one row per line with no header or wrapper.
 
 ## CSV
 
@@ -130,4 +136,4 @@ rows = [dict(zip(map(plain, header), map(plain, row))) for row in rows]
 
 ## For a program
 
-`POST /api/v1/exports` takes `format` and either the `selection` of a [frozen list](search.md) or `items`, up to 10,000 pairs of `key` and `recording`. `GET /api/v1/exports/ID` says how far it is. `file` in the reply is the address of the file, and it is `null` until the file is whole. `GET /api/v1/exports/ID/check` says whether a download may start now, or why not. The download makes the same check. `POST /api/v1/jobs/ID/cancel` stops it.
+`POST /api/v1/exports` takes `format` (`csv`, `json`, `jsonl` or `pcapng`) and either the `selection` of a [frozen list](search.md) or `items`, up to 10,000 pairs of `key` and `recording`. `POST /api/v1/exports/packets` freezes the packets that match the packet filters into a `selection` for that export. `GET /api/v1/exports/ID` says how far it is. `file` in the reply is the address of the file, and it is `null` until the file is whole. `GET /api/v1/exports/ID/check` says whether a download may start now, or why not. The download makes the same check. `POST /api/v1/jobs/ID/cancel` stops it.

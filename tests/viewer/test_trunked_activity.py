@@ -2,6 +2,7 @@
 
 from psycopg.types.json import Jsonb
 
+from tests.viewer import data
 from tests.viewer.data import trunked
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load
@@ -77,6 +78,198 @@ def test_activity_and_observed_affiliations(world: World) -> None:
         [older] = ask(client, "summary", view="affiliations", **filters)["rows"]
         assert older["talkgroup"]["id"] == trunked.GROUP
         assert older["last"] == "2025-01-05T00:00:02.000000Z"
+
+
+def test_signalling_metadata_and_default_channel_clear_calls(world: World) -> None:
+    made = trunked.recording("ex-signalling")
+    made.heard(
+        "dmr",
+        1,
+        decoded={
+            "type": "channel grant",
+            "opcode": "3",
+            "service": "test service",
+            "colour": 4,
+            "network": 72,
+            "site": 6,
+            "manufacturer": "Example",
+            "channel": 12,
+            "grant_slot": 1,
+            "slot": 2,
+            **trunked.GROUP_FIELDS,
+        },
+    )
+    made.heard(
+        "dmr",
+        2,
+        decoded={
+            "type": "control",
+            "opcode": "SLC",
+            "service": "short link control",
+            "colour": 4,
+            **trunked.GROUP_FIELDS,
+        },
+    )
+    made.heard("nxdn-data", 3, channel=1, decoded={"type": "control", "ran": 19, "site": 4})
+    made.heard(
+        "tetra",
+        4,
+        channel=2,
+        decoded={"type": "control", "mcc": 1, "mnc": 2, "location_area": 3, "colour_code": 7},
+    )
+    made.heard(
+        "dmr",
+        5,
+        decoded={
+            "type": "control",
+            "opcode": "9",
+            "command": "Invented hidden command",
+            "service_class": "Invented hidden class",
+            "site_code": "Invented hidden site",
+            "colour": 4,
+            "protected": True,
+        },
+    )
+    made.add(
+        "calls",
+        "dmr",
+        10,
+        channel=0,
+        seconds=3,
+        status="audio",
+        file="ex-clear.mp3",
+        **trunked.GROUP_FIELDS,
+    )
+    made.add(
+        "calls",
+        "dmr",
+        14,
+        channel=0,
+        seconds=2,
+        status="encrypted",
+        encrypted=True,
+        text=trunked.HIDDEN,
+        **trunked.GROUP_FIELDS,
+    )
+    load(world, made)
+    client = world.browser()
+    frames = ask(client, "items", view="frames", limit=100)["items"]
+    dmr = next(row for row in frames if row["system"] == "DMR" and row["opcode"] == "3")
+    assert (
+        dmr["service"],
+        dmr["colour"],
+        dmr["network"],
+        dmr["site"],
+        dmr["manufacturer"],
+    ) == ("test service", "4", "72", "6", "Example")
+    assert dmr["detail"] == (
+        "Opcode 3 · Service test service · Colour 4 · Network 72 · Site 6 · "
+        "Manufacturer Example · Channel 12 · Slot 1"
+    )
+    slc = next(row for row in frames if row["opcode"] == "SLC")
+    assert slc["detail"] == "Opcode SLC · Service short link control · Colour 4"
+    nxdn = next(row for row in frames if row["system"] == "NXDN")
+    assert (nxdn["network"], nxdn["site"], nxdn["detail"]) == (
+        "19",
+        "4",
+        "Network 19 · Site 4",
+    )
+    tetra = next(row for row in frames if row["system"] == "TETRA")
+    assert (tetra["colour"], tetra["network"], tetra["site"]) == ("7", "1:2", "3")
+    assert tetra["detail"] == "Colour 7 · Network 1:2 · Site 3"
+    protected = next(row for row in frames if row["opcode"] == "9")
+    assert (protected["service"], protected["site"]) == (None, None)
+    assert protected["detail"] == "Opcode 9 · Colour 4"
+    assert "Invented hidden" not in str(frames)
+    assert trunked.HIDDEN not in str(frames)
+
+    for refreshed in (False, True):
+        if refreshed:
+            catch_up(world)
+        channels = ask(client, "summary", view="channels", sort="-events")["rows"]
+        [channel] = [
+            row for row in channels if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+        ]
+        assert (channel["calls"], channel["clear_calls"]) == (2, 1)
+        overview = ask(client, "summary", view="overview")["channels"]["rows"]
+        [top] = [
+            row for row in overview if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+        ]
+        assert top["clear_calls"] == 1
+    catch_up(world)
+    world.pg.execute(
+        "UPDATE viewer_derived.trunked_total SET encrypted=NULL WHERE projection='channel'"
+    )
+    channels = ask(client, "summary", view="channels", sort="-events")["rows"]
+    [channel] = [
+        row for row in channels if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+    ]
+    assert channel["clear_calls"] == 1
+    overview = ask(client, "summary", view="overview")["channels"]["rows"]
+    [top] = [row for row in overview if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"]
+    assert top["clear_calls"] == 1
+
+
+def test_trunked_totals_revision_rebuilds_legacy_rows(world: World) -> None:
+    made = trunked.recording("ex-legacy-totals")
+    made.add(
+        "calls",
+        "dmr",
+        1,
+        seconds=3,
+        status="audio",
+        file="ex-clear.mp3",
+        **trunked.GROUP_FIELDS,
+    )
+    made.add(
+        "calls",
+        "dmr",
+        5,
+        seconds=2,
+        status="encrypted",
+        encrypted=True,
+        **trunked.GROUP_FIELDS,
+    )
+    load(world, made)
+    catch_up(world)
+    # Rewrite the archive as the previous totals revision left it: channel rows
+    # without protection, stamped under the old step name.
+    world.pg.execute(
+        "UPDATE viewer_derived.trunked_total SET encrypted=NULL WHERE projection='channel'"
+    )
+    world.pg.execute(
+        """INSERT INTO viewer_derived.loaded(step,recording,stamp,clips,at)
+        SELECT 'trunked-totals',recording,stamp,clips,at FROM viewer_derived.loaded
+        WHERE step='trunked-totals-v2'"""
+    )
+    world.pg.execute("DELETE FROM viewer_derived.loaded WHERE step='trunked-totals-v2'")
+    client = world.browser()
+
+    def channel_clear_calls() -> int:
+        [channel] = [
+            row
+            for row in ask(client, "summary", view="channels", sort="-events")["rows"]
+            if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+        ]
+        return channel["clear_calls"]
+
+    assert channel_clear_calls() == 1
+    [top] = [
+        row
+        for row in ask(client, "summary", view="overview")["channels"]["rows"]
+        if row["freq_hz"] == data.TRUNKED and row["system"] == "DMR"
+    ]
+    assert top["clear_calls"] == 1
+
+    catch_up(world)
+    assert world.pg.execute(
+        "SELECT count(*) FROM viewer_derived.loaded WHERE step='trunked-totals'"
+    ).fetchone() == (0,)
+    assert world.pg.execute(
+        """SELECT count(*) FROM viewer_derived.trunked_total
+        WHERE projection='channel' AND encrypted IS NULL"""
+    ).fetchone() == (0,)
+    assert channel_clear_calls() == 1
 
 
 def test_call_snippets_follow_content_rules(world: World) -> None:

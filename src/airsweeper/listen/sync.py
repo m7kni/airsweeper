@@ -195,7 +195,6 @@ def _runs(iq: IQ, mode: str, first: int, stop: int) -> list[Grid]:
         index = latest.get(grid.mode)
         changed = (
             index is not None
-            and grid.mode in ("m17", "p25-1")
             and runs[index].encrypted is not None
             and grid.encrypted is not None
             and runs[index].encrypted != grid.encrypted

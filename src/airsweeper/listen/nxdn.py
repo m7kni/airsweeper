@@ -11,9 +11,14 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
+VERSION = 8
+
 # Baud, RAN and polarity identify the candidate; each value keeps the sample
-# index within the cut, carrier offset in Hz and checked Channel Access Information.
-type SiteHistory = dict[tuple[int, int, bool], tuple[int, float, int]]
+# index within the cut, carrier offset in Hz, checked Channel Access Information
+# and the in-progress station-ID fragments.
+type SiteHistory = dict[tuple[int, int, bool], tuple[int, float, int, dict]]
+# A checked site advertisement stays authoritative until a new one arrives or the carrier moves.
+SITE_INFO_TTL_S = 30
 
 
 def _fields(raw: bytes) -> dict | None:
@@ -77,7 +82,6 @@ def _fields(raw: bytes) -> dict | None:
             fields.update(protection="scrambled", encrypted=False)
         elif fields["cipher_type"]:
             fields.update(protection="encrypted", encrypted=True)
-            fields.pop("frame_hex", None)
     if op == 9:
         fields["tx_fragment"] = int.from_bytes(msg[9:11]) & 511
     if op in (9, 0x38):
@@ -90,6 +94,9 @@ def _fields(raw: bytes) -> dict | None:
             start_fragment=bool(msg[9] & 4),
             circulate=bool(msg[9] & 2),
         )
+    if fields.get("encrypted"):
+        fields["header_hex"] = fields.pop("frame_hex")
+        fields["header_only"] = True
     return fields
 
 
@@ -139,12 +146,16 @@ def _cac(raw: bytes, *, channel_access: int = 0) -> dict | None:
             row["channel"] = int.from_bytes(msg[7:9]) & 1023
     elif op == 0x17:
         flags, count = msg[1] >> 6, msg[1] & 63
-        if flags != 3 or not 0 < count <= len(msg) - 2:
-            return None  # Do not guess the extent of segmented station identifiers.
-        ident = msg[2 : 2 + count]
-        if not all(32 <= byte < 127 for byte in ident):
+        if not 0 < count <= len(msg) - 2:
             return None
-        row.update(type="DST_ID_INFO", station_id=ident.decode("ascii"))
+        ident = msg[2 : 2 + count]
+        row.update(type="DST_ID_INFO", segment=flags)
+        if all(32 <= byte < 127 for byte in ident):
+            row["station_part"] = ident.decode("ascii")
+            if flags == 3:
+                row["station_id"] = row["station_part"]
+        else:
+            row["station_hex"] = ident.hex()
     elif op == 0x18:
         ca = int.from_bytes(msg[11:14])
         row.update(type="SITE_INFO", location_id=int.from_bytes(msg[1:4]), channel_access=ca)
@@ -161,20 +172,28 @@ def _cac(raw: bytes, *, channel_access: int = 0) -> dict | None:
             restriction_information=int.from_bytes(msg[6:9]),
         )
     elif op == 0x1A:
+        direct = channel_access >> 23
+        mask = 0xFFFF if direct else 1023
         row.update(
             type="CCH_INFO",
             location_id=int.from_bytes(msg[1:4]),
-            channels=[int.from_bytes(msg[i : i + 2]) & 1023 for i in (4, 6)],
+            channels=[int.from_bytes(msg[i : i + 2]) & mask for i in (4, 6)],
         )
+        if direct:
+            row["addressing"] = "direct-frequency"
     elif op == 0x1B:
+        direct = channel_access >> 23
+        mask = 0xFFFF if direct else 1023
         row.update(
             type="ADJ_SITE_INFO",
             adjacent=[
-                {"location_id": site, "channel": int.from_bytes(msg[i + 3 : i + 5]) & 1023}
+                {"location_id": site, "channel": int.from_bytes(msg[i + 3 : i + 5]) & mask}
                 for i in (1, 6, 11)
                 if (site := int.from_bytes(msg[i : i + 3]))
             ],
         )
+        if direct:
+            row["addressing"] = "direct-frequency"
     elif op in (0x20, 0x22, 0x23, 0x24):
         name, action = {
             0x20: ("REG", "response"),
@@ -232,9 +251,11 @@ def _scch(raw: bytes) -> dict | None:
             fields.update(protection="scrambled", encrypted=False, protected_voice=False)
         elif fields["cipher_type"]:
             fields.update(protection="encrypted", encrypted=True, protected_voice=True)
-            fields.pop("frame_hex", None)
         else:
             fields["protected_voice"] = False
+        if fields.get("encrypted"):
+            fields["header_hex"] = fields.pop("frame_hex")
+            fields["header_only"] = True
         return fields
     if index in (1, 2) and ident == 31:
         return None
@@ -319,7 +340,7 @@ def _slow(segments, wave):
                                 {"name": "symbol_rate", "value": wave.baud, "unit": "Bd"}
                             ],
                         )
-                        if fields.get("cipher_type", 0) < 2:
+                        if not fields.get("encrypted"):
                             fields["frame_hex"] = b"".join(p for _, p in fragments).hex()
                         yield (fragments[0][0].at + 18 * wave.sps) / wave.rate, fields
                     fragments = []
@@ -372,16 +393,24 @@ def _packets(blocks, wave):
                     frame_bits=header["frame_bits"] * (len(chunks) + 1),
                 )
                 # DSD-FME nxdn_dcall_data identifies the 83 00 application as
-                # text. Limit this interpretation to complete printable ASCII
-                # in clear short-data calls, not arbitrary printable payloads.
-                text = payload[2:]
-                if (
-                    header["opcode"] == 0x38
-                    and payload.startswith(b"\x83\0")
-                    and text
-                    and all(32 <= octet < 127 for octet in text)
-                ):
-                    packet.update(text=text.decode("ascii"), encoding="ascii")
+                # text. Keep newlines and Latin-1, and look for the checked GPS
+                # record in clear short-data calls.
+                if header["opcode"] == 0x38:
+                    if payload.startswith(b"\x83\0"):
+                        text = payload[2:].rstrip(b"\0")
+                        if text and all(
+                            octet in (9, 10, 13) or 32 <= octet < 127 or octet >= 160
+                            for octet in text
+                        ):
+                            encoding = "latin-1" if any(octet >= 128 for octet in text) else "ascii"
+                            packet.update(text=text.decode(encoding), encoding=encoding)
+                    from airsweeper import listen_dmr_data
+
+                    for offset in range(max(0, len(payload) - 39)):
+                        if fix := listen_dmr_data.gps_text(payload[offset : offset + 40]):
+                            fix.pop("position_format", None)
+                            packet.update(fix)
+                            break
                 yield first / wave.rate, packet
         header = None
 
@@ -447,17 +476,56 @@ def frames(
                 # from the channel's original centre, not the residuals.
                 centre = bank.centre + hit.centre
                 key = wave.baud, word[0] & 63, hit.inner > 0
-                last, carrier, ca = access.get(key, (sample, centre, 0))
-                stale = sample - last > 2 * bank.rate or abs(carrier - centre) > 600
+                entry = access.get(key)
+                if entry is None:
+                    last, carrier, ca = sample, centre, 0
+                    state: dict = {"parts": [], "started": False, "carrier": centre}
+                else:
+                    last, carrier, ca = entry[:3]
+                    if len(entry) > 3 and isinstance(entry[3], dict):
+                        state = entry[3]
+                    else:
+                        state = {"parts": [], "started": False, "carrier": centre}
+                    if abs(float(state.get("carrier", centre)) - centre) > 600:
+                        state["parts"] = []
+                        state["started"] = False
+                    state["carrier"] = centre
+                stale = sample - last > SITE_INFO_TTL_S * bank.rate or abs(carrier - centre) > 600
                 if fields := _cac(word, channel_access=ca):
                     if fields["type"] == "SITE_INFO":
-                        access[key] = sample, centre, fields["channel_access"]
+                        state = {
+                            "parts": [],
+                            "started": False,
+                            "carrier": centre,
+                        }
+                        access[key] = sample, centre, fields["channel_access"], state
+                    elif fields["type"] == "DST_ID_INFO":
+                        flags = fields.pop("segment")
+                        parts: list[str] = state.setdefault("parts", [])
+                        started = bool(state.get("started", False))
+                        part = fields.get("station_part")
+                        if part is None:
+                            # Keep the non-printable bytes in station_hex, but never
+                            # join a printable prefix and suffix across the gap.
+                            parts = []
+                            started = False
+                        else:
+                            if flags & 2:
+                                parts = []
+                                started = True
+                            if started:
+                                parts.append(part)
+                            if flags & 1:
+                                if started and parts:
+                                    fields["station_id"] = "".join(parts)
+                                parts = []
+                                started = False
+                        state["parts"] = parts
+                        state["started"] = started
+                        access[key] = last, carrier, ca, state
                     # A stale advertisement does not authorise interpreting a
-                    # new assignment. CCH and adjacent-site DFA layouts also differ.
-                    if ca >> 23 and (
-                        (stale and "grant" in fields)
-                        or fields["type"] in ("CCH_INFO", "ADJ_SITE_INFO")
-                    ):
+                    # new assignment.
+                    if ca >> 23 and stale and "grant" in fields:
                         continue
                     fields.update(
                         lich=link,

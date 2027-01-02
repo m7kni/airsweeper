@@ -6,7 +6,7 @@ from airsweeper.detectors import hdlc, packet
 from airsweeper.listen_packet import blocks, check_totals, distinct
 
 NAME = "packet-fec"
-VERSION = 4
+VERSION = 5
 MODES = ("il2p", "fx25")
 COUNTED_MODES = frozenset(MODES)
 

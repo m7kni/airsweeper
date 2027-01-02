@@ -143,6 +143,14 @@ _TRUNKED_ITEM = obj(
         "protocol": S,
         "channel_name": nullable(S),
         "suggestion": ref("NamePossibility"),
+        "opcode": nullable(S) | {"description": "Decoded signalling opcode or command."},
+        "service": nullable(S) | {"description": "Decoded signalling service or service class."},
+        "colour": nullable(S) | {"description": "Colour code, RAN or NAC value."},
+        "network": nullable(S) | {"description": "Network, system, MCC/MNC or RAN/NAC value."},
+        "site": nullable(S) | {"description": "Site, location area or site code."},
+        "manufacturer": nullable(S) | {"description": "Manufacturer or protocol variant."},
+        "detail": nullable(S)
+        | {"description": "Compact summary of the decoded signalling fields."},
     },
     **{"from": arr(_PERSON), "to": arr(_PERSON)},
 )
