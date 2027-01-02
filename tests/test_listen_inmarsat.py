@@ -755,6 +755,71 @@ def test_single_ship_logical_clear_flushes_assembly_and_announcement():
     assert "parties" not in new
 
 
+def test_single_ship_unannounced_dollar_text_is_not_binary():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    frame = (_bulletin() + _message(7, 0, b"PRICE $100")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(frame), *parser.flush()]
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "PRICE $100"
+    assert message["presentation"] == 0
+    assert "binary" not in message
+
+
+def test_single_ship_identical_retransmission_keeps_pending_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO ")
+    ).ljust(640, b"\0")
+    retransmit = _message(7, 1, b"TWO ").ljust(640, b"\0")
+    last = _message(7, 2, b"THREE").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(retransmit),
+        *parser.parse_frame(last),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["text"] == "ONE TWO THREE"
+    assert message["packet_numbers"] == [0, 1, 2]
+    assert "incomplete" not in message
+    assert (
+        message["frame_hex"]
+        == (_message(7, 0, b"ONE ") + _message(7, 1, b"TWO ") + _message(7, 2, b"THREE")).hex()
+    )
+
+
+def test_single_ship_changed_retransmission_starts_new_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO ")
+    ).ljust(640, b"\0")
+    changed = _message(7, 1, b"TWO?").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(changed),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "ONE TWO "
+    assert old["packet_numbers"] == [0, 1]
+    assert old["incomplete"] is True
+    assert old["payload_reason"] == "new message on logical channel"
+    assert new["text"] == "TWO?"
+    assert new["packet_numbers"] == [1]
+    assert new["incomplete"] is True
+    assert new["payload_reason"] == "missing message packet"
+
+
 def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():
     packets = (
         _bulletin()

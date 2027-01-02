@@ -383,7 +383,6 @@ _BINARY_CONTROLS = frozenset(
         0x1D,
         0x1E,
         0x1F,
-        0x24,
     }
 )
 
@@ -956,6 +955,8 @@ class StdcParser:
         state: dict[str, Any] | None = self.messages.get(key)
         if state is not None:
             numbers = state["parts"]
+            if sequence in numbers and state["raw"].get(sequence) == packet:
+                return None
             expected = announcement.get("number_of_packets") if announcement else None
             new_message = sequence in numbers
             if expected:
