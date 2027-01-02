@@ -262,7 +262,11 @@ class Examiner:
                 continue
             wanted = tuple(c for c in found if detector.wants(c))
             subject = SliceSubject(
-                survey, wanted, self.reader, checkpoint=self._slice_checkpoint(detector)
+                survey,
+                wanted,
+                self.reader,
+                checkpoint=self._slice_checkpoint(detector),
+                all_candidates=tuple(found),
             )
             for finding in self.ask(detector, subject):
                 target = finding.evidence.candidate if finding.evidence else None
@@ -525,7 +529,16 @@ class Examiner:
         inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
-        protected = {index for index, rows in findings.items() if self._own(rows)}
+        sidebands = {
+            index: level
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index, level in row.evidence.sidebands.items()
+        }
+        # Matched sidebands still get channel checks, so a stronger independent
+        # signal can prove itself before the reader sideband is hidden.
+        protected = {index for index, rows in findings.items() if self._own(rows)} | set(sidebands)
         inside |= candidates.companions(
             [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
         )
@@ -601,12 +614,10 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         inside |= self._paired_duplicates(found, findings, paired_checks, inside)
-        sidebands = {
-            index: level
-            for rows in findings.values()
-            for row in rows
-            if isinstance(row.evidence, Inventory)
-            for index, level in row.evidence.sidebands.items()
+        # A matched mirror of the reader modulation is a piece of the reader,
+        # unless channel checks or another detector proved it is its own signal.
+        inside |= {
+            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
         }
         self.step("naming")
         observations = []

@@ -116,9 +116,13 @@ class SliceSubject:
         reader: Reader,
         *,
         checkpoint: Callable[[], bool] = lambda: True,
+        all_candidates: tuple[Candidate, ...] | None = None,
     ) -> None:
         self.survey = survey
         self.candidates = candidates
+        # Every candidate in the slice, for slice detectors that also classify
+        # pieces the search did not pass to them through wants().
+        self.all_candidates = candidates if all_candidates is None else all_candidates
         self._reader = reader
         self.checkpoint = checkpoint
 
