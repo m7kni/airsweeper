@@ -93,26 +93,26 @@ def _sequences(symbols):
                     yield name, digits, start, last
                 digits = ""
         elif gap > 0.02:
+            if len(digits) >= 5:
+                yield name, digits, start, last
+            active.pop(name, None)
             digits = ""
         if digit == "E":
             if not digits:
                 continue
             digit = digits[-1]
         active[name] = digits + digit, start if digits else left, right
-        if name != "dtmf" and len(digits) == 4:
-            yield name, digits + digit, start, right
-            del active[name]
-    if "dtmf" in active:
-        digits, start, end = active["dtmf"]
-        if len(digits) >= 3:
-            yield "dtmf", digits, start, end
+    for name, (digits, start, end) in active.items():
+        minimum = 3 if name == "dtmf" else 5
+        if len(digits) >= minimum:
+            yield name, digits, start, end
 
 
 def _message(cut, hz, mode, digits, sample):
     return {
         "mode": mode,
         "decoder": "fm-tones",
-        "decoder_version": 2,
+        "decoder_version": 3,
         "utc": (cut.start + timedelta(seconds=sample / RATE)).isoformat(),
         "frequency_hz": hz,
         "sample_offset": cut.first + round(sample * cut.rate / RATE),

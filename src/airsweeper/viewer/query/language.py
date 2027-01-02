@@ -115,14 +115,47 @@ def _measured(match: Match, part: Field) -> tuple[str, str]:
 
 async def _has(conn: AsyncConnection, match: Match, kind: str) -> str:
     if kind == "name":
-        names = [ids.Identity.parse(name) for name in await matching.names(conn)]
-        if not names:
+        named = [ids.Identity.parse(name) for name in await matching.names(conn)]
+        if not named:
             return "FALSE"
-        schemes = match.value([name.scheme for name in names])
-        values = match.value([name.value for name in names])
-        return f"""EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
-            WHERE x.event_id=e.id AND (p.scheme,p.value) IN
-            (SELECT * FROM unnest({schemes}::text[],{values}::text[])))"""
+        scoped = [one for one in named if one.scheme != "channel" and one.network]
+        wide = [one for one in named if one.scheme != "channel" and not one.network]
+        channels: list[tuple[int, tuple[str, ...]]] = []
+        for one in named:
+            if (
+                one.scheme == "channel"
+                and one.value.isascii()
+                and one.value.isdecimal()
+                and len(one.value) <= 16
+                and (protocols := matching.protocol_aliases(one.network))
+            ):
+                channels.append((int(one.value), protocols))
+        parts: list[str] = []
+        if scoped:
+            schemes = match.value([one.scheme for one in scoped])
+            networks = match.value([one.network for one in scoped])
+            values = match.value([one.value for one in scoped])
+            parts.append(f"""EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
+                WHERE x.event_id=e.id AND (p.scheme,p.network,p.value) IN
+                (SELECT * FROM unnest({schemes}::text[],{networks}::text[],{values}::text[])))""")
+        if wide:
+            schemes = match.value([one.scheme for one in wide])
+            values = match.value([one.value for one in wide])
+            parts.append(f"""EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
+                WHERE x.event_id=e.id AND (p.scheme,p.value) IN
+                (SELECT * FROM unnest({schemes}::text[],{values}::text[])))""")
+        if channels:
+            pairs = list(
+                dict.fromkeys(
+                    (hz, protocol) for hz, protocols in channels for protocol in protocols
+                )
+            )
+            frequencies = match.value([hz for hz, _ in pairs])
+            names = match.value([name for _, name in pairs])
+            parts.append(f"""EXISTS(SELECT FROM protocol p WHERE p.id=e.protocol_id
+                AND (e.freq_hz,p.name) IN
+                (SELECT * FROM unnest({frequencies}::bigint[],{names}::text[])))""")
+        return f"({' OR '.join(parts)})" if parts else "FALSE"
     assert kind == "clip"
     tables = {"viewer_derived.clip_set", "viewer_derived.clip"}
     if not tables <= await refresh.existing(conn, *tables):

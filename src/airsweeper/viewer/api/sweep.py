@@ -4,10 +4,12 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from airsweeper import taxonomy
 from airsweeper.listen_metadata import unconfirmed_sensor
 from airsweeper.viewer import refresh
 from airsweeper.viewer.api.changes import _number
@@ -248,10 +250,13 @@ def _filters(request: Request, values: dict) -> str:
 
 
 async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[str, Any]]) -> None:
-    """Read warnings for the selected signals' merged identifications."""
+    """Read warnings and rival names for the selected signals' merged identifications."""
     if not signals:
         return
     by_key = {row["key"]: row for row in signals}
+    for row in by_key.values():
+        row["rivals"] = []
+        row["possible_overload"] = False
     # Only snapshots without the merged dispute flag fall back to individual readings.
     for reading in await _rows(
         conn,
@@ -263,16 +268,143 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
             coalesce(bool_or((o.detail->>'capped')::boolean) FILTER (
                 WHERE s.confidence='likely' AND o.detail->>'type'=s.type
                     AND o.detail->>'certainty'=s.confidence),false) AS capped,
+            coalesce(bool_and(coalesce((o.detail->>'possible_overload')::boolean,false)),false)
+                AS possible_overload,
             min(o.detail->>'doubt') AS suspect,
             min(o.detail->>'hint') FILTER (WHERE s.confidence='unknown') AS hint
         FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
             ON (s.sweep,s.key)=(o.sweep,o.signal)
         WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
-            AND o.detail IS NOT NULL
-        GROUP BY o.signal""",
+        GROUP BY o.signal
+        HAVING bool_or(o.detail IS NOT NULL)""",
         {"id": snapshot, "keys": list(by_key)},
     ):
         by_key[reading.pop("key")].update(reading)
+    disputed = [key for key, row in by_key.items() if row.get("disputed")]
+    if not disputed:
+        return
+    # A settings name stands in for its parent, so carry the parent's rank and
+    # evidence certainty as the merger does. Labels absent from this map keep
+    # their own rank, which keeps older snapshots readable.
+    known = taxonomy.load()
+    settings_parents = {
+        spec.label: {
+            "parent": known[spec.parent].label,
+            "cap": 1 if known.experimental(spec.parent) else 3,
+        }
+        for spec in known.values()
+        if spec.settings and spec.parent and spec.parent in known
+    }
+    wide_types = {
+        spec.label: {"kind": spec.kind, "general": spec.general, "told_by": spec.told_by}
+        for spec in known.values()
+        if spec.wide
+    }
+    related = {
+        known[key].label: sorted(
+            {known[other].label for other in known if known.related(other, key)}
+            - {known[key].label}
+        )
+        for key in known
+    }
+    # Competing names come from tied visits and disputed readings at the winning
+    # rank. Weaker or superseded visits keep their own warnings only.
+    for reading in await _rows(
+        conn,
+        """WITH base AS (
+            SELECT o.signal::text AS key,o.recording,o.detail,
+                (o.detail->>'disputed')::boolean AS disputed,
+                o.detail->>'type' AS type,
+                CASE o.detail->>'certainty' WHEN 'decoded' THEN 3 WHEN 'measured' THEN 2
+                    WHEN 'likely' THEN 1 ELSE 0 END AS sure,
+                s.type AS winner,
+                %(types)s::jsonb -> (o.detail->>'type') AS meta
+            FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
+                ON (s.sweep,s.key)=(o.sweep,o.signal)
+            WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
+                AND o.detail IS NOT NULL
+        ), readings AS (
+            SELECT key,recording,detail,disputed,type,sure,winner,
+                meta->>'parent' AS parent,
+                CASE WHEN meta->>'parent' IS NOT NULL THEN
+                    greatest(sure,least(coalesce((
+                        SELECT max(CASE f->>'certainty' WHEN 'decoded' THEN 3
+                            WHEN 'measured' THEN 2 WHEN 'likely' THEN 1 ELSE 0 END)
+                        FROM jsonb_array_elements(coalesce(detail->'findings','[]'::jsonb)) f
+                        WHERE f->>'type'=meta->>'parent' AND f->>'certainty' IS NOT NULL
+                    ),0),coalesce((meta->>'cap')::int,3)))
+                END AS parent_sure
+            FROM base
+        ), heard AS (
+            SELECT key,type,sure,recording FROM readings WHERE type IS NOT NULL
+            UNION ALL
+            SELECT key,parent,parent_sure,recording FROM readings
+            WHERE parent IS NOT NULL AND parent_sure IS NOT NULL
+        ), visits AS (
+            SELECT key,type,max(sure) AS sure,count(DISTINCT recording) AS visits
+            FROM heard GROUP BY key,type
+        ), top AS (
+            SELECT key,max(sure) AS sure FROM visits GROUP BY key
+        ), champions AS (
+            SELECT v.key,max(v.visits) AS visits
+            FROM visits v JOIN top t ON (t.key,t.sure)=(v.key,v.sure)
+            WHERE NOT (%(types)s::jsonb ? v.type)
+            GROUP BY v.key
+        ), winners AS (
+            SELECT key,winner AS shown,
+                CASE WHEN (%(types)s::jsonb -> winner) ->> 'parent' IS NOT NULL
+                    THEN (%(types)s::jsonb -> winner) ->> 'parent' ELSE winner END AS rank_winner
+            FROM (SELECT DISTINCT key,winner FROM readings) w
+        ), tied AS (
+            SELECT v.key AS key,v.type AS type
+            FROM visits v JOIN top t ON (t.key,t.sure)=(v.key,v.sure)
+            JOIN champions c ON (c.key,c.visits)=(v.key,v.visits)
+            WHERE NOT (%(types)s::jsonb ? v.type)
+        ), candidates AS (
+            SELECT t.key,t.type,%(wide)s::jsonb -> t.type AS meta
+            FROM tied t
+        ), exact_bases AS (
+            SELECT DISTINCT key,meta->>'told_by' AS basis
+            FROM candidates
+            WHERE meta IS NOT NULL AND meta->>'kind'='signal'
+                AND coalesce((meta->>'general')::boolean,false)=false
+                AND coalesce(meta->>'told_by','')<>''
+        ), rivals AS (
+            SELECT c.key,c.type AS rival
+            FROM candidates c JOIN winners w ON w.key=c.key
+            WHERE c.type<>w.rank_winner
+                AND NOT (c.meta IS NOT NULL
+                    AND coalesce((c.meta->>'general')::boolean,false)
+                    AND coalesce(c.meta->>'told_by','')<>''
+                    AND EXISTS (
+                        SELECT 1 FROM exact_bases e
+                        WHERE e.key=c.key AND e.basis=c.meta->>'told_by'
+                    ))
+            UNION
+            SELECT r.key,value AS rival
+            FROM readings r JOIN top t ON t.key=r.key JOIN winners w ON w.key=r.key
+            CROSS JOIN LATERAL jsonb_array_elements_text(
+                CASE WHEN r.disputed AND (
+                    (r.type=w.rank_winner AND r.sure=t.sure)
+                    OR (r.parent=w.rank_winner AND r.parent_sure=t.sure)
+                ) THEN coalesce(r.detail->'rivals','[]'::jsonb) ELSE '[]'::jsonb END
+            ) AS value
+        )
+        SELECT r.key,array_agg(DISTINCT r.rival ORDER BY r.rival) AS rivals
+        FROM rivals r JOIN winners w ON w.key=r.key
+        WHERE r.rival IS NOT NULL AND r.rival<>''
+            AND r.rival<>w.shown AND r.rival<>w.rank_winner
+            AND NOT coalesce((%(related)s::jsonb -> w.rank_winner) ? r.rival, false)
+        GROUP BY r.key""",
+        {
+            "id": snapshot,
+            "keys": disputed,
+            "types": Jsonb(settings_parents),
+            "wide": Jsonb(wide_types),
+            "related": Jsonb(related),
+        },
+    ):
+        by_key[reading.pop("key")]["rivals"] = reading["rivals"]
 
 
 async def signals(request: Request) -> JSONResponse:

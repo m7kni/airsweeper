@@ -28,20 +28,18 @@ def gsm_broadcast(frame: int, *, bad_check: bool = False, bsic: int = 37) -> IQ:
     return _gmsk(np.concatenate((tail, sync[:39], _SYNC, sync[39:], tail)))
 
 
-def gsm_si3(
+def gsm_si_block(
+    block: bytes,
     *,
-    frame: int = 103,
+    frame: int,
     bsic: int = 37,
-    lai: bytes = b"\x00\xf1\x10\x12\x34",
-    cell_id: int = 17,
-    message_type: int = 0x1B,
     bad_sch: bool = False,
     bad_bcch: bool = False,
 ) -> IQ:
-    """Five slot-zero bursts at four samples per bit, silent between bursts."""
+    """Five slot-zero bursts carrying one 23-octet BCCH block at four samples per bit."""
+    if len(block) != 23:
+        raise ValueError("expected a 23-octet BCCH block")
     bursts = [gsm_broadcast(frame, bad_check=bad_sch, bsic=bsic)]
-    block = bytes((0x49, 6, message_type)) + cell_id.to_bytes(2, "big") + lai
-    block += bytes.fromhex("00 00 00 00 00 00 00 00 00 2b 2b 2b 2b")
     info = np.unpackbits(np.frombuffer(block, np.uint8), bitorder="little")
     fire = (1 << 26) | (1 << 23) | (1 << 17) | (1 << 3) | 1
     coded = _encode(info, fire, 40, bad_bcch)
@@ -56,3 +54,19 @@ def gsm_si3(
     for row, burst in zip(iq, bursts, strict=True):
         row[:592] = burst
     return iq.ravel()[:20592]
+
+
+def gsm_si3(
+    *,
+    frame: int = 103,
+    bsic: int = 37,
+    lai: bytes = b"\x00\xf1\x10\x12\x34",
+    cell_id: int = 17,
+    message_type: int = 0x1B,
+    bad_sch: bool = False,
+    bad_bcch: bool = False,
+) -> IQ:
+    """Five slot-zero bursts at four samples per bit, silent between bursts."""
+    block = bytes((0x49, 6, message_type)) + cell_id.to_bytes(2, "big") + lai
+    block += bytes.fromhex("00 00 00 00 00 00 00 00 00 2b 2b 2b 2b")
+    return gsm_si_block(block, frame=frame, bsic=bsic, bad_sch=bad_sch, bad_bcch=bad_bcch)

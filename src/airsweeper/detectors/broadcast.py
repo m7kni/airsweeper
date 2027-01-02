@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Literal, TypedDict
 
 import numpy as np
@@ -30,7 +30,9 @@ QUICK_S = 0.5
 RDS_S = 4.0
 MIN_RDS_RATE = 120_000
 RDS_SPS = 16
-CYCLES_A_BIT = 48  # the bit clock is the subcarrier divided by 48
+CYCLES_A_BIT = 48  # 57 kHz divided by the 1187.5 bit/s clock
+RDS_BIT_HZ = 3 * PILOT_HZ / CYCLES_A_BIT
+RDS_BAND_HZ = 2_400.0
 BLOCK = 26
 NEEDED_BLOCKS = 5
 MIN_RDS_S = NEEDED_BLOCKS * BLOCK * CYCLES_A_BIT / (3 * PILOT_HZ)
@@ -38,6 +40,8 @@ CHECK_POLYNOMIAL = 0x5B9
 OFFSETS = (0x0FC, 0x198, 0x168, 0x1B4)  # A, B, C, D
 OFFSET_C2 = 0x350
 MONO_BAND_HZ = (64_000_000, 108_000_000)
+_TMC_AIDS = (0xCD46, 0xCD47)
+_RT_PLUS_AIDS = (0x4BD7, 0x4BD8)
 
 
 def _checks() -> NDArray[np.int64]:
@@ -125,6 +129,8 @@ class Service(TypedDict, total=False):
     radiotext: str
     station: str
     ct_utc: str
+    ct_local: str
+    lto_minutes: int
     tp: bool
     ta: bool
     ms: bool
@@ -132,21 +138,56 @@ class Service(TypedDict, total=False):
     ecc: int
     pin: dict[str, int]
     ptyn: str
-    eon: list[dict[str, str | int | bool]]
+    tmc_id: int
+    eon: list[dict[str, object]]
+    oda: list[dict[str, object]]
+    rt_plus: list[dict[str, object]]
+    tmc_alerts: list[dict[str, object]]
+    tmc_system: dict[str, object]
+    rds2: list[dict[str, object]]
 
 
 def _letters(raw: bytes) -> str:
     return "".join(chr(c) if 32 <= c <= 126 else "?" for c in raw).rstrip()
 
 
-def _clock(b: int, c: int, d: int) -> str | None:
+def _clock(b: int, c: int, d: int) -> tuple[str, int] | None:
     mjd = (b & 3) << 15 | c >> 1
     hour = (c & 1) << 4 | d >> 12
     minute = d >> 6 & 63
     if hour >= 24 or minute >= 60:
         return None
     date = datetime(1858, 11, 17, tzinfo=UTC)
-    return (date + timedelta(days=mjd, hours=hour, minutes=minute)).isoformat()
+    stamp = date + timedelta(days=mjd, hours=hour, minutes=minute)
+    half_hours = d & 0x1F
+    if half_hours > 28:  # 14 hours is the widest local offset in IEC 62106
+        return stamp.isoformat(), 0
+    offset = -half_hours if d & 0x20 else half_hours
+    return stamp.isoformat(), offset * 30
+
+
+def _group_name(kind: int) -> str:
+    return f"{kind >> 1}{'B' if kind & 1 else 'A'}"
+
+
+def _rt_plus(b: int, c: int, d: int | None) -> dict[str, object]:
+    tags = []
+    first = ((b & 7) << 3) | ((c >> 13) & 7)
+    if first:
+        tags.append(
+            {"content_type": first, "start": (c >> 7) & 0x3F, "length": ((c >> 1) & 0x3F) + 1}
+        )
+    if d is not None:
+        second = ((c & 1) << 5) | ((d >> 11) & 31)
+        if second:
+            tags.append(
+                {"content_type": second, "start": (d >> 5) & 0x3F, "length": (d & 0x1F) + 1}
+            )
+    return {
+        "item_running": bool(b & 8),
+        "item_toggle": int(bool(b & 0x10)),
+        "tags": tags,
+    }
 
 
 @dataclass
@@ -157,8 +198,43 @@ class _Public:
     di: dict[int, int] = field(default_factory=dict)
     ptyn: dict[int, bytes] = field(default_factory=dict)
     ptyn_cycle: int | None = None
-    eon: dict[int, dict[str, str | int | bool]] = field(default_factory=dict)
+    eon: dict[int, dict[str, object]] = field(default_factory=dict)
     eon_names: dict[int, dict[int, bytes]] = field(default_factory=dict)
+    eon_af: dict[int, set[int]] = field(default_factory=dict)
+    eon_af_skip: dict[int, bool] = field(default_factory=dict)
+    oda: dict[int, int] = field(default_factory=dict)
+    oda_rows: list[dict[str, object]] = field(default_factory=list)
+    rt_plus: list[dict[str, object]] = field(default_factory=list)
+    tmc_encrypted: bool = False
+    tmc_system: dict[str, object] = field(default_factory=dict)
+    tmc_alerts: list[dict[str, object]] = field(default_factory=list)
+
+    def _eon(self, pi: int, b: int) -> dict[str, object]:
+        other = self.eon.setdefault(pi, {"pi": f"{pi:04X}"})
+        other["tp"] = bool(b & 16)
+        return other
+
+    def _tmc_alert(self, result: Service, b: int, c: int, d: int) -> None:
+        x = b & 31
+        if x == 0:
+            return
+        if x & 0x10:  # tuning information, not a traffic message
+            return
+        if not x & 8:  # multi-group traffic message
+            return
+        alert: dict[str, object] = {
+            "duration": x & 7,
+            "diversion": bool(c & 0x8000),
+            "direction": "-" if c & 0x4000 else "+",
+            "extent": c >> 11 & 7,
+            "event_codes": [c & 0x7FF],
+        }
+        if self.tmc_encrypted:
+            alert["encrypted"] = True
+        else:
+            alert["location"] = d
+        self.tmc_alerts.append(alert)
+        result["tmc_alerts"] = list(self.tmc_alerts)
 
     def add(self, result: Service, b: int, c: int | None, d: int | None) -> None:
         result["tp"] = bool(b & 0x400)
@@ -169,16 +245,56 @@ class _Public:
             self.di[segment] = b >> 2 & 1
             if d is not None:
                 self.station[segment] = d.to_bytes(2)
-        elif kind == 2:  # 1A slow labelling (variant 0) and PIN
-            if c is not None and (c >> 12 & 7) == 0:
-                result["ecc"] = c & 255
+        elif kind == 2:  # 1A slow labelling, TMC id and PIN
+            if c is not None:
+                variant = c >> 12 & 7
+                if variant == 0:
+                    result["ecc"] = c & 255
+                elif variant == 1:
+                    result["tmc_id"] = c & 0xFFF
             if d is not None:
                 day, hour, minute = d >> 11, d >> 6 & 31, d & 63
                 if day and hour < 24 and minute < 60:
                     result["pin"] = {"day": day, "hour": hour, "minute": minute}
-        elif kind == 8 and c is not None and d is not None:  # 4A
-            if stamp := _clock(b, c, d):
+        elif kind == 6 and c is not None and d is not None:  # 3A ODA identification
+            code = b & 31
+            self.oda[code] = d
+            self.oda_rows.append({"group": _group_name(code), "aid": f"{d:04X}", "message": c})
+            result["oda"] = list(self.oda_rows)
+            if d in _TMC_AIDS:  # RDS-TMC system group
+                variant = c >> 14 & 3
+                if variant == 0:
+                    ltn = c >> 6 & 0x3F
+                    self.tmc_encrypted = ltn == 0
+                    self.tmc_system = {
+                        "encrypted": self.tmc_encrypted,
+                        "is_on_alt_freqs": bool(c & 0x20),
+                    }
+                    if not self.tmc_encrypted:
+                        self.tmc_system["location_table"] = ltn
+                elif variant == 1:
+                    self.tmc_system.update(service_id=c >> 6 & 0x3F, gap=(3, 5, 8, 11)[c >> 12 & 3])
+                elif variant == 2 and c & 0xFF:
+                    self.tmc_system["ltecc"] = c & 0xFF
+                result["tmc_system"] = dict(self.tmc_system)
+        elif kind == 8 and c is not None and d is not None:  # 4A clock time and LTO
+            if clock := _clock(b, c, d):
+                stamp, lto = clock
                 result["ct_utc"] = stamp
+                result["lto_minutes"] = lto
+                local = datetime.fromisoformat(stamp).astimezone(timezone(timedelta(minutes=lto)))
+                result["ct_local"] = local.isoformat()
+        elif kind == 16 and c is not None and d is not None:  # 8A TMC user group or ODA
+            aid = self.oda.get(kind)
+            if aid in _RT_PLUS_AIDS:
+                self.rt_plus.append(_rt_plus(b, c, d))
+                result["rt_plus"] = list(self.rt_plus)
+                return
+            # A checked 3A ODA assignment claiming 8A for another application
+            # takes precedence over the legacy TMC meaning of the group.
+            if aid is not None and aid not in _TMC_AIDS:
+                return
+            self._tmc_alert(result, b, c, d)
         elif kind == 20 and c is not None and d is not None:  # 10A
             cycle, segment = b & 16, b & 1
             part = c.to_bytes(2) + d.to_bytes(2)
@@ -186,14 +302,44 @@ class _Public:
                 self.ptyn.clear()
             self.ptyn_cycle = cycle
             self.ptyn[segment] = part
-        elif kind == 28 and c is not None and d is not None:  # 14A
-            other = self.eon.setdefault(d, {"pi": f"{d:04X}"})
-            other["tp"] = bool(b & 16)
+        elif kind == 28 and c is not None and d is not None:  # 14A EON
+            other = self._eon(d, b)
             variant = b & 15
             if variant < 4:
                 self.eon_names.setdefault(d, {})[variant] = c.to_bytes(2)
+            elif variant == 4:
+                for code in c.to_bytes(2):
+                    if self.eon_af_skip.get(d):
+                        self.eon_af_skip[d] = False
+                    elif code == 250:
+                        self.eon_af_skip[d] = True
+                    elif 1 <= code <= 204:
+                        self.eon_af.setdefault(d, set()).add(87500 + 100 * code)
+            elif 5 <= variant <= 9:
+                code = c & 0xFF
+                if 1 <= code <= 204:
+                    other["kilohertz"] = 87500 + 100 * code
+            elif variant == 12:
+                other["has_linkage"] = bool(c & 0x8000)
+                if c & 0x8000 and c & 0xFFF:
+                    other["linkage_set"] = c & 0xFFF
             elif variant == 13:
                 other.update(pty=c >> 11, ta=bool(c & 1))
+            elif variant == 14:
+                day, hour, minute = c >> 11, c >> 6 & 31, c & 63
+                if day and hour < 24 and minute < 60:
+                    other["pin"] = {"day": day, "hour": hour, "minute": minute}
+            elif variant == 15:
+                other["broadcaster_data"] = f"{c:04X}"
+        elif kind == 29 and d is not None:  # 14B EON traffic announcement
+            self._eon(d, b)["ta"] = bool(b & 8)
+        else:  # announced ODA group (TMC or RT+)
+            aid = self.oda.get(kind)
+            if aid in _RT_PLUS_AIDS and c is not None:
+                self.rt_plus.append(_rt_plus(b, c, d))
+                result["rt_plus"] = list(self.rt_plus)
+            elif aid in _TMC_AIDS and c is not None and d is not None:
+                self._tmc_alert(result, b, c, d)
 
     def finish(self, result: Service) -> None:
         if len(self.station) == 4:
@@ -206,13 +352,18 @@ class _Public:
             for pi, parts in self.eon_names.items():
                 if len(parts) == 4:
                     self.eon[pi]["station"] = _letters(b"".join(parts[i] for i in range(4)))
+            for pi, frequencies in self.eon_af.items():
+                if pi in self.eon and frequencies:
+                    self.eon[pi]["af_khz"] = sorted(frequencies)
             result["eon"] = [self.eon[pi] for pi in sorted(self.eon)]
+        if self.tmc_system:
+            result["tmc_system"] = dict(self.tmc_system)
 
 
 def metadata(
-    found: list[tuple[int, int]], *, include_text: bool = False, public_fields: bool = False
+    found: list[tuple[int, int]], *, include_text: bool = False, public_fields: bool = True
 ) -> Service:
-    """Read checked IEC 62106 groups. Full public service fields are for harvest only."""
+    """Read checked IEC 62106 groups. Public fields are on by default; text is separate."""
     blocks = dict(found)
     result: Service = {}
     af: set[int] = set()
@@ -243,7 +394,7 @@ def metadata(
                     skip_pair = True
                 elif 1 <= code <= 204:
                     af.add(87500 + 100 * code)
-        if not (include_text or public_fields) or b >> 12 != 2:
+        if not include_text or b >> 12 != 2:
             continue
         short = bool(b & 0x800)
         current = (short, b & 16)
@@ -280,9 +431,9 @@ def _rds_bits(
     size = fft.next_fast_len(multiplex.size - 64, real=True)
     size = min(size, multiplex.size)
     spectrum = fft.rfft(multiplex[:size])
-    points = round(size * RDS_SPS * subcarrier_hz / CYCLES_A_BIT / rate_hz)
+    points = round(size * RDS_SPS * RDS_BIT_HZ / rate_hz)
     middle = round(subcarrier_hz * size / rate_hz)
-    half = min(points // 2 - 1, round(2_400.0 * size / rate_hz))
+    half = min(points // 2 - 1, round(RDS_BAND_HZ * size / rate_hz))
     part = np.zeros(points, np.complex64)
     part[: half + 1] = spectrum[middle : middle + half + 1]
     part[-half:] = spectrum[middle - half : middle]
@@ -301,7 +452,7 @@ def _rds_bits(
     base *= np.exp(-2j * np.pi * offset / rate * np.arange(points))
     kernel = np.concatenate([np.ones(RDS_SPS // 2), -np.ones(RDS_SPS // 2)])
     symbols = signal.oaconvolve(base, kernel, mode="same")
-    period = rate * CYCLES_A_BIT / (subcarrier_hz + offset)
+    period = rate / RDS_BIT_HZ
     count = int(points / period) - 1
     at = np.arange(count) * period
     grid = [symbols[np.rint(at + t).astype(int)] for t in range(RDS_SPS)]
@@ -334,6 +485,92 @@ def blocks_with_checks(
     return found, (len(found), slots - len(found))
 
 
+def _type_c_group(stream: int, a: int, b: int, c: int, d: int) -> dict[str, object] | None:
+    """Decode one checked RDS2 Type C group without retaining file payloads."""
+    fid = a >> 14 & 3
+    fn = a >> 8 & 0x3F
+    row: dict[str, object] = {"stream": stream, "fid": fid, "fn": fn}
+    if fid == 0 and fn == 0:
+        return None  # tunnelled legacy group, no public metadata here
+    if fid == 0 and fn & 0x30 == 0x20:
+        segment = ((a & 0x7F) << 8) | (b >> 8)
+        row.update(
+            pipe=fn & 15,
+            toggle=a >> 7 & 1,
+            byte_address=segment * 5,
+            segment_data=bytes((b & 0xFF, c >> 8, c & 0xFF, d >> 8, d & 0xFF)).hex(),
+        )
+        return row
+    if fid == 1:
+        row.update(
+            channel=fn,
+            app_data=bytes((a & 0xFF, b >> 8, b & 0xFF, c >> 8, c & 0xFF, d >> 8, d & 0xFF)).hex(),
+        )
+        return row
+    if fid == 2 and fn == 0:
+        channel = a & 0x3F
+        row.update(channel=channel, oda_aid=f"{b:04X}")
+        if channel < 16:
+            variant = c >> 12
+            if variant == 0:
+                row["rft_file_info"] = {
+                    "has_crc": bool(c & 0x800),
+                    "version": c >> 8 & 7,
+                    "id": c >> 2 & 0x3F,
+                    "size": (c & 3) << 16 | d,
+                }
+            elif variant == 1:
+                row["rft_crc_info"] = {
+                    "crc_mode": c >> 9 & 7,
+                    "chunk_address": c & 0x1FF,
+                    "crc16": d,
+                }
+            elif variant >= 8:
+                row["non_file_oda_data"] = f"{((c & 0xFFF) << 16) | d:07X}"
+            elif variant >= 2:
+                row["file_oda_data"] = f"{((c & 0xFFF) << 16) | d:07X}"
+        return row
+    return row
+
+
+def rds2_streams(
+    iq: NDArray[np.complex64], rate: int, *, stereo: bool = False
+) -> list[dict[str, object]]:
+    """Decode checked RDS2 data streams 1 to 3 from the extra 57 kHz carriers."""
+    if rate < MIN_RDS_RATE or iq.size < MIN_RDS_S * rate:
+        return []
+    multiplex = _frequency(iq, rate)
+    subcarrier = 3 * PILOT_HZ
+    if stereo:
+        size = multiplex.size
+        t = np.arange(size) / rate
+        tone = multiplex * np.exp(-2j * np.pi * PILOT_HZ * t)
+        parts = tone[: size // 20 * 20].reshape(20, -1).mean(axis=1)
+        turn = np.angle(np.sum(parts[1:] * np.conj(parts[:-1])))
+        subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
+    rows: list[dict[str, object]] = []
+    for stream, frequency in enumerate((66500.0, 71250.0, 76000.0), start=1):
+        if frequency + RDS_BAND_HZ > rate / 2:
+            continue
+        longest, _, found = _aligned_blocks(_rds_bits(multiplex, rate, frequency))
+        if longest < NEEDED_BLOCKS:
+            continue
+        blocks = dict(found)
+        for base in sorted({index for index in blocks if index % 4 == 0}):
+            if not all(base + offset in blocks for offset in range(4)):
+                continue
+            row = _type_c_group(
+                stream,
+                blocks[base],
+                blocks[base + 1],
+                blocks[base + 2],
+                blocks[base + 3],
+            )
+            if row is not None:
+                rows.append(row)
+    return rows
+
+
 @dataclass
 class RdsChecks:
     """One examination's block totals, unavailable below the RDS sample rate."""
@@ -363,9 +600,10 @@ class BroadcastFm:
         *,
         service: Service | None = None,
         checks: RdsChecks | None = None,
-        public_fields: bool = False,
+        public_fields: bool = True,
+        include_text: bool = False,
     ) -> Iterable[Evidence]:
-        """Supply a service dict for harvest, opting in to full public fields separately."""
+        """Supply a service dict for harvest to receive the decoded public fields."""
         rate = subject.rate_hz
         if checks is not None:
             checks.counts = (0, 0) if rate >= MIN_RDS_RATE else None
@@ -390,12 +628,12 @@ class BroadcastFm:
         if iq.size < 0.2 * rate:
             # A short pilot alone can leak in from a neighbouring programme.
             if stereo:
-                yield from self._rds(subject, stereo, service, checks, public_fields)
+                yield from self._rds(subject, stereo, service, checks, public_fields, include_text)
             return
         if stereo and deviation > 100:
             # Wide digital signals can mimic the pilot. Above the mono deviation
             # ceiling, require independent evidence from checked RDS blocks.
-            yield from self._rds(subject, stereo, service, checks, public_fields)
+            yield from self._rds(subject, stereo, service, checks, public_fields, include_text)
             return
         if stereo:
             yield Evidence(
@@ -413,7 +651,7 @@ class BroadcastFm:
                 0.0,
                 {"stereo": False, "deviation": round(deviation, 1)},
             )
-        yield from self._rds(subject, stereo, service, checks, public_fields)
+        yield from self._rds(subject, stereo, service, checks, public_fields, include_text)
 
     def _programme(
         self,
@@ -440,6 +678,7 @@ class BroadcastFm:
         service: Service | None,
         checks: RdsChecks | None,
         public_fields: bool,
+        include_text: bool = False,
     ) -> Iterable[Evidence]:
         found, counts = blocks_with_checks(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
         if checks is not None:
@@ -448,9 +687,16 @@ class BroadcastFm:
             return
         good = len(found)
         content = []
-        info = metadata(found, include_text=service is None, public_fields=public_fields)
+        info = metadata(
+            found,
+            include_text=include_text or service is None,
+            public_fields=public_fields,
+        )
         if service is not None:
             service.update(info)
+            streams = rds2_streams(_start(channel, RDS_S), channel.rate_hz, stereo=stereo)
+            if streams:
+                service["rds2"] = streams
         else:
             # Only the sweep's gated content field carries text. Keep slot zero for the name.
             name = _station(found)

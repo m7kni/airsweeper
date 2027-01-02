@@ -1,8 +1,10 @@
 """Trunked filters, observed affiliations and playback hints through the viewer API."""
 
+from psycopg.types.json import Jsonb
+
 from tests.viewer import data
 from tests.viewer.data import trunked
-from tests.viewer.test_edits import World, world
+from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, load
 from tests.viewer.test_trunked import ask
 
@@ -323,3 +325,57 @@ def test_call_snippets_follow_content_rules(world: World) -> None:
     )
     protected = timeline()[-1]
     assert protected["audio"] == "encrypted" and protected["snippet"] is None
+
+
+def test_trunked_channel_names_and_open_suggestions(world: World) -> None:
+    made = trunked.recording("ex-named")
+    for second, channel, name in ((1, 0, "ex-named-a.mp3"), (10, 1, "ex-named-b.mp3")):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            channel,
+            seconds=4,
+            status="audio",
+            file=name,
+            **trunked.GROUP_FIELDS,
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    change(client, "name", "Example Fire", subject="channel:dmr:450000000")
+    world.pg.execute(
+        "INSERT INTO viewer.name_target(subject,uses,frames,tunings) VALUES "
+        "(%s,10,0,'{}') ON CONFLICT DO NOTHING",
+        ("channel:dmr:450012500",),
+    )
+    world.pg.execute(
+        "INSERT INTO viewer.name_candidate(subject,priority,fingerprint,proposal) VALUES (%s,0,%s,%s)",
+        (
+            "channel:dmr:450012500",
+            "fingerprint-example-side",
+            Jsonb(
+                {
+                    "name": "Example Side",
+                    "source": "Example notebook",
+                    "version": "1",
+                    "for": ["Example reason"],
+                    "against": ["Example limit"],
+                    "context_only": False,
+                }
+            ),
+        ),
+    )
+
+    items = {row["freq_hz"]: row for row in ask(client, "items", view="timeline")["items"]}
+    assert items[450000000]["protocol"] == "dmr"
+    assert items[450000000]["channel_name"] == "Example Fire"
+    assert items[450012500]["channel_name"] is None
+    assert items[450012500]["suggestion"]["label"] == "Example Side"
+    assert items[450012500]["suggestion"]["subject"] == "channel:dmr:450012500"
+
+    summary = {row["freq_hz"]: row for row in ask(client, "summary", view="channels")["rows"]}
+    assert summary[450000000]["protocol"] == "dmr"
+    assert summary[450000000]["channel_name"] == "Example Fire"
+    assert summary[450012500]["channel_name"] is None
+    assert summary[450012500]["suggestion"]["label"] == "Example Side"

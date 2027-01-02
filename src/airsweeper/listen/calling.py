@@ -8,10 +8,11 @@ from airsweeper.listen.bank import RATE
 
 def _parties(mode, fields):
     if mode == "mdc1200":
-        # The PTT ID opcode names the sender. Documented 0x35/0x89 Call Alert
-        # and Selective Call double packets name sender (block 2) and receiver
-        # (block 1); other unit/opcode combinations do not settle roles.
-        if fields["opcode"] == 1:
+        # Documented 0x35/0x89 Call Alert and Selective Call double packets
+        # name sender (block 2) and receiver (block 1). Single packets name the
+        # sending unit across their opcodes; other double-packet combinations
+        # do not settle roles.
+        if "second_opcode" not in fields:
             yield {"scheme": mode, "role": "sender", "value": str(fields["unit"])}
         elif fields.get("source") is not None and fields.get("destination") is not None:
             yield {"scheme": mode, "role": "sender", "value": str(fields["source"])}
@@ -44,7 +45,7 @@ def messages(iq, cut, hz):
                 yield {
                     "mode": mode,
                     "decoder": "fm-calling",
-                    "decoder_version": 3,
+                    "decoder_version": 4,
                     "utc": (cut.start + timedelta(seconds=sample / RATE)).isoformat(),
                     "frequency_hz": hz,
                     "sample_offset": cut.first + round(sample * cut.rate / RATE),

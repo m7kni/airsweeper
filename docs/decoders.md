@@ -78,7 +78,7 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Analogue audio | `airband-am`, `am`, `amateur-fm`, `broadcast-fm`, `business-fm`, `lsb`, `marine-fm`, `military-am`, `nfm`, `repeater-fm`, `short-fm`, `usb` | `listen-airband-am`, `listen-am`, `listen-amateur-fm`, `listen-business-fm`, `listen-lsb`, `listen-marine-fm`, `listen-military-am`, `listen-nfm`, `listen-repeater-fm`, `listen-short-fm`, `listen-usb` | Built-in carrier or squelch search and AM, FM or sideband audio; external audio encoding only | `ffmpeg` | Yes | Call rows and audio | Synthetic |
+| Analogue audio | `airband-am`, `am`, `amateur-fm`, `broadcast-fm`, `business-fm`, `lsb`, `marine-fm`, `military-am`, `nfm`, `repeater-fm`, `short-fm`, `usb` | `listen-airband-am`, `listen-am`, `listen-amateur-fm`, `listen-broadcast-fm`, `listen-business-fm`, `listen-lsb`, `listen-marine-fm`, `listen-military-am`, `listen-nfm`, `listen-repeater-fm`, `listen-short-fm`, `listen-usb` | Built-in carrier or squelch search and AM, FM or sideband audio; external audio encoding only | `ffmpeg` | Yes | Call rows and audio | Synthetic |
 
 ### Digital voice
 

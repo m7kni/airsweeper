@@ -57,6 +57,60 @@ def test_search_v2_http_exclusion(language_world: World) -> None:
     assert get(client, "search/count", filter=found["filter"], marker=found["marker"])["count"] == 1
 
 
+def test_has_name_preserves_identity_network_and_channel_scope(
+    language_world: World,
+) -> None:
+    rec = Recording("name-scope", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rec.heard(
+        "meshtastic",
+        1,
+        decoded={"text": "example message"},
+        parties=[
+            {"scheme": "meshtastic", "network": "example-one", "value": "EX-TX", "role": "sender"}
+        ],
+    )
+    rec.heard(
+        "meshtastic",
+        2,
+        decoded={"text": "example message"},
+        parties=[
+            {"scheme": "meshtastic", "network": "example-two", "value": "EX-TX", "role": "sender"}
+        ],
+    )
+    rec.heard(
+        "dmr",
+        3,
+        channel=1,
+        decoded={"text": "example message"},
+        parties=[{"scheme": "dmr-radio", "value": "EX-R1", "role": "sender"}],
+    )
+    rec.heard(
+        "dmr",
+        4,
+        channel=2,
+        decoded={"text": "example message"},
+        parties=[{"scheme": "dmr-radio", "value": "EX-R2", "role": "sender"}],
+    )
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+    keys = {
+        t.second: key
+        for t, key in language_world.pg.execute(
+            """SELECT e.t,e.event_key FROM radio.event e
+            JOIN radio.recording r ON r.id=e.recording_id WHERE r.radio='EX-Radio'"""
+        )
+    }
+    assert set(keys) == {1, 2, 3, 4}
+    change(client, "name", "Invented sender", subject="meshtastic:example-one:EX-TX")
+    change(client, "name", "Invented channel", subject="channel:dmr:100012500")
+
+    named = {row["key"] for row in get(client, "search", q="has:name")["items"]}
+    assert named == {keys[1], keys[3]}
+    unnamed = {row["key"] for row in get(client, "search", q="-has:name")["items"]}
+    assert unnamed == {keys[2], keys[4]}
+
+
 def test_call_metadata_http(language_world: World) -> None:
     rec = Recording("call-metadata", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
     for at in (1, 4):

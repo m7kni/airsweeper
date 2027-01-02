@@ -52,9 +52,9 @@ def test_paging_batch_cli_sync_deduplicates_pages(postgres, tmp_path, capsys, fi
             for (sample, _, fields, raw), (slot, _, _, _, _) in zip(pages, PAGES, strict=True):
                 assert abs(sample - sync - (slot + 1) * 3000) < 192
                 row = json.loads(fields)
-                assert raw is None and "frame_hex" not in row["decoded"]
+                assert raw is not None and bytes.fromhex(row["decoded"]["frame_hex"]) == raw
                 if number == 0:
-                    assert row["decoder"] == MODE and row["decoder_version"] == 3
+                    assert row["decoder"] == MODE and row["decoder_version"] == 4
                     assert row["decoded"]["batch_first_word"] == slot
     assert "BATCH WORD CHECK ROW" not in capsys.readouterr().out
     assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0

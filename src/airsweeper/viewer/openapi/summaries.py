@@ -68,6 +68,7 @@ _CHANNEL = obj(
     first=T,
     last=T,
     types=arr(obj(type=S, kind=S, events=I)),
+    tunings=arr(obj(freq_hz=I, type=S, events=I)),
     optional={
         "low_hz": I,
         "high_hz": I,
@@ -139,6 +140,9 @@ _TRUNKED_ITEM = obj(
         "grant_channel": nullable(I) | {"description": "Granted traffic channel number, not Hz."},
         "grant_slot": nullable(I)
         | {"description": "Granted traffic slot, not the signalling slot."},
+        "protocol": S,
+        "channel_name": nullable(S),
+        "suggestion": ref("NamePossibility"),
         "opcode": nullable(S) | {"description": "Decoded signalling opcode or command."},
         "service": nullable(S) | {"description": "Decoded signalling service or service class."},
         "colour": nullable(S) | {"description": "Colour code, RAN or NAC value."},
@@ -453,7 +457,17 @@ SCHEMAS = {
         "description": "Latest observed unit-to-group activity in this selection, not confirmed membership."
     },
     "TrunkedChannel": obj(
-        **_RANK, freq_hz=I, system=_SYSTEM, frames=I, calls=I, optional={"clear_calls": I}
+        **_RANK,
+        freq_hz=I,
+        system=_SYSTEM,
+        frames=I,
+        calls=I,
+        optional={
+            "clear_calls": I,
+            "protocol": S,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
+        },
     ),
     "TrunkedRadio": obj(
         **_RANK,
@@ -470,6 +484,9 @@ SCHEMAS = {
             },
             "system": _SYSTEM
             | {"description": "System observed on the primary talkgroup frequency."},
+            "protocol": S,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
         },
     ),
     "TrunkedPair": obj(**_RANK, **{"from": _PERSON, "to": _PERSON}, kind=S),
@@ -628,7 +645,8 @@ OPERATIONS = {
             "directory": enum("no", "yes"),
             "raster": enum("0", "6250", "12500"),
         },
-        description="Include low and exclude high, before rounding to a raster. Directory mode adds "
+        description="Include low and exclude high, before rounding to a raster. Each row lists "
+        "its observed exact frequency and protocol tunings, busiest first. Directory mode adds "
         "recorded examples, exact-frequency airtime where available and separate whole-MHz totals. "
         "If more is true, the limit cut the list short.",
     ),

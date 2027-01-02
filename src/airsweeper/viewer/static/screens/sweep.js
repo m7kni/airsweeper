@@ -149,8 +149,11 @@ function events(freq, signal, type) {
 }
 
 function identificationWarnings(r, detail = false) {
-  return [r.disputed && "Disputed identification",
+  const disputed = r.disputed && (r.rivals?.length ?
+    `Disputed identification: ${r.rivals.join(", ")}` : "Disputed identification");
+  return [disputed,
     r.suspect && (detail ? `Possible receiver interference: ${r.suspect}` : "Possible receiver interference"),
+    r.possible_overload && (detail ? "Clipped capture only. This signal may be an overload product." : "Possible overload product"),
     r.capped && "An experimental detector limited a reading to likely",
     r.hint && `Possible type only: ${r.hint}`].filter(Boolean);
 }
@@ -414,8 +417,8 @@ function signals(rows, root, ctx, p, url, radios, compact) {
     rows.forEach((r, i) => cells[i].splice(4, 0, Object.keys(r.levels).join(", ") || "Unknown"));
   }
   const exported = rows.map(({ hz, type, scan, additional, confidence, checked, heard, covered, first_t,
-    last_t, width_hz, levels, duty, band, method, disputed, capped }) => ({ hz, type, scan, additional,
-    confidence, checked, heard, covered, first_t, last_t, width_hz, levels, duty, band, method, disputed, capped }));
+    last_t, width_hz, levels, duty, band, method, disputed, possible_overload, capped }) => ({ hz, type, scan, additional,
+    confidence, checked, heard, covered, first_t, last_t, width_hz, levels, duty, band, method, disputed, possible_overload, capped }));
   return [table(compact || "Signals found", headings, cells),
     tableExport(`sweep-${compact ? compact.toLowerCase().replaceAll(" ", "-") : "signals"}`, exported)];
 }

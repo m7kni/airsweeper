@@ -24,7 +24,7 @@ from airsweeper.storage import Folder
 from airsweeper.synth import calling, pulses, srd, tones
 from airsweeper.synth.base import fm
 from airsweeper.synth.scene import write_scene
-from tests.calling_frames import fleet_extended, mdc_call
+from tests.calling_frames import fleet_extended, fleet_gps, mdc_call
 
 CALL_HZ = 440_000_000
 RATE = 48_000
@@ -86,7 +86,7 @@ def test_retained_fm_calling(tmp_path):
         strict=True,
     ):
         assert ok == 1 and check
-        assert raw is None
+        assert raw == bytes.fromhex(fields["decoded"]["frame_hex"])
         assert {
             (p["role"], p["value"]) for p in fields["parties"] if p["scheme"] == mode
         } == expected
@@ -121,7 +121,7 @@ def test_double_mdc_cli_retained(tmp_path):
         decoded = fields["decoded"]
         assert (decoded["argument"], decoded["unit"], decoded["frame_bits"]) == (0x80, 31, 112)
         assert "parties" not in fields and "parties" not in decoded
-        assert raw is None and "frame_hex" not in decoded
+        assert raw == bytes.fromhex(decoded["frame_hex"])
         at = fields["sample_offset"] / RATE
         assert at == pytest.approx(start + 64 / 1200, abs=0.003)
         assert (
@@ -152,8 +152,10 @@ def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
     _harvest(kept, source, f"{CALL_HZ}:15000:listen-fm-signalling")
     rows = _messages(kept)
     assert [r[0] for r in rows] == ["mdc1200", "fleetsync"]
-    assert all(ok == 1 and check and raw is None for _, ok, check, _, raw in rows)
-    assert all("frame_hex" not in fields["decoded"] for _, _, _, fields, _ in rows)
+    assert all(ok == 1 and check for _, ok, check, _, _ in rows)
+    assert all(
+        raw == bytes.fromhex(fields["decoded"]["frame_hex"]) for _, _, _, fields, raw in rows
+    )
     mdc_fields = rows[0][3]
     assert mdc_fields["decoded"]["command"] == "call alert"
     assert {(p["role"], p["value"]) for p in mdc_fields["parties"]} == {
@@ -183,6 +185,35 @@ def test_double_mdc_roles_and_extended_fleetsync_cli_retained(tmp_path):
     assert not list(summary.glob("audio/*"))
 
 
+def test_retained_fleetsync_gps_position(tmp_path):
+    latitude = 51 + 30.5 / 60
+    longitude = -(2 + 15.25 / 60)
+    iq = np.zeros(4 * RATE, np.complex64)
+    wave = calling.burst(fleet_gps(1020, latitude=latitude, longitude=longitude))
+    first = round(1.0 * RATE)
+    iq[first : first + len(wave)] = wave
+    write_scene(tmp_path, "gps", iq, CALL_HZ, RATE)
+    kept = tmp_path / "kept"
+    _harvest(kept, tmp_path / "gps.sigmf-meta", f"{CALL_HZ}:15000:listen-fm-signalling")
+    rows = _messages(kept)
+    assert [row[0] for row in rows] == ["fleetsync"]
+    _, ok, check, fields, raw = rows[0]
+    assert ok == 1 and check
+    decoded = fields["decoded"]
+    assert decoded["position_format"] == "fleetsync-gps"
+    assert raw == bytes.fromhex(decoded["frame_hex"])
+    assert {(p["role"], p["value"]) for p in fields["parties"]} == {
+        ("sender", "102/1020"),
+        ("receiver", "102/1022"),
+    }
+    with closing(sqlite3.connect(kept / "harvest.db")) as db:
+        positions = db.execute("SELECT latitude,longitude,format FROM positions").fetchall()
+    assert len(positions) == 1
+    assert positions[0][0] == pytest.approx(latitude, abs=1e-5)
+    assert positions[0][1] == pytest.approx(longitude, abs=1e-5)
+    assert positions[0][2] == "fleetsync-gps"
+
+
 def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path, capsys):
     text = b"TEST MSG 1 ABCD " * 8
     iq = np.zeros(64 * RATE, np.complex64)
@@ -204,9 +235,9 @@ def test_mixed_nfm_keeps_long_fleetsync_across_minute(tmp_path, capsys):
         "mixed NFM must retain the complete crossing frame exactly once"
     )
     [(_, passed, check, fields, raw)] = rows
-    assert (passed, check, raw) == (1, "CRC15 and even parity", None)
+    assert (passed, check) == (1, "CRC15 and even parity")
+    assert raw == bytes.fromhex(fields["decoded"]["frame_hex"])
     assert fields["decoded"]["text"] == text.decode()
-    assert "frame_hex" not in fields["decoded"]
     at = fields["sample_offset"]
     assert at / RATE == pytest.approx(59.9 + 64 / 1200, abs=0.003)
     assert fields["window_first"] <= at < fields["window_first"] + fields["window_samples"]

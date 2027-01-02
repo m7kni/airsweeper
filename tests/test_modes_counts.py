@@ -7,6 +7,7 @@ import pytest
 
 from airsweeper import listen_fields, listen_modes
 from airsweeper.harvest.events import packet_events
+from airsweeper.sigmf import Meta
 from airsweeper.synth import listen_modes as tx
 from airsweeper.synth import modes
 
@@ -26,7 +27,7 @@ def test_modes_direct_checks(mode):
     assert [data["frame_hex"] for _, _, data in rows] == [
         np.packbits(bits).tobytes().hex() for bits in (first, last)
     ]
-    meta = SimpleNamespace(rate_hz=RATE, start="2000-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", RATE, 1_090_000_000, 0, "2000-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=1_090_000_000)
     )

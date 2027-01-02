@@ -92,6 +92,32 @@ def _capture(iq):
     return meta, channel
 
 
+def _alpha_header(text, *, fragment=3, more=False, number=0, signature_text=None):
+    chars = [*map(ord, text)]
+    if fragment == 3:
+        chars.insert(0, ~sum(map(ord, signature_text or text)) & 127)
+    chars.extend([3] * (-len(chars) % 3))
+    body = [_pack(chars[i : i + 3], 7) for i in range(0, len(chars), 3)]
+    header = (number << 13) | (fragment << 11) | (int(more) << 10)
+    total = sum(sum(value >> k & 255 for k in (0, 8, 16)) for value in [header, *body])
+    return header | (~total & 1023), body
+
+
+def _frame_wave(words, *, code=0x78F3, cycle=2, frame=17):
+    baud, levels, _ = MODES[code]
+    wave = paging._flex_frame(np.random.default_rng(1), code, cycle, frame)
+    head = wave[: round(0.115 * RATE)]
+    rows = np.stack([paging._flex_word(word) for word in (words + [0] * (88 - len(words)))[:88]])
+    bits = rows.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+    assert levels == 2
+    data = (bits.astype(float) * 2 - 1) * 4800
+    return fm(np.r_[head, paging._hold(data, baud)], RATE)
+
+
+def _frame(words, **kwargs):
+    return np.pad(_frame_wave(words, **kwargs), RATE // 4)
+
+
 @pytest.mark.parametrize("code", MODES, ids=["1600-2", "3200-2", "3200-4", "6400-4"])
 @pytest.mark.parametrize("inverted", [False, True])
 def test_packet_flex_is_native(code, inverted, tmp_path, monkeypatch):
@@ -237,6 +263,8 @@ def test_pocsag_near_miss_is_a_partial_not_a_checked_message():
     assert item["certainty"] == "measured" and item["check"] is None
     assert item["decoded"]["text"] is None  # a failed word can change the recipient
     assert not {"text", "address", "parties", "measurements"} & item.keys()
+    words = item["decoded"]["words"]
+    assert len(words) == 2 and len(words[0]) == 8 and words[1] is None
     assert len(_with_partials(iq, "pocsag", retain=False)) == 2
 
 
@@ -261,3 +289,451 @@ def test_partial_paging_writer(tmp_path, mode):
         not {"address", "text", "parties", "measurements", "latitude", "longitude"} & detail.keys()
     )
     assert detail["decoded"]["text"] == ("PH   0 TAIL" if mode == "flex" else None)
+
+
+def test_flex_native_long_address_and_multipart(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    header, body = _alpha_header("INVENTED LONG")
+    long_words = [
+        paging._flex_sum(3 << 10),
+        10,
+        0x1FFFFE,
+        paging._flex_sum(5 << 4 | 5 << 7 | (1 + len(body)) << 14),
+        header,
+        *body,
+    ]
+    long_iq = _frame(long_words, frame=17)
+    rows, _ = listen_paging.read(long_iq, RATE, "flex")
+    [row] = [row for _, _, row in rows if row.get("text") == "INVENTED LONG"]
+    assert (row["address"], row["service"], row["type"]) == ("0002101258", "L", "ALN")
+    assert row["frame_hex"]
+
+    first_header, first_body = _alpha_header(
+        "PART ONE ", fragment=3, more=True, number=7, signature_text="PART ONE PART TWO"
+    )
+    second_header, second_body = _alpha_header(
+        "PART TWO", fragment=0, more=False, number=7, signature_text="PART ONE PART TWO"
+    )
+    short = lambda frame, header, body: [
+        paging._flex_sum(2 << 10),
+        0x8000 + 41,
+        paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+        header,
+        *body,
+    ]
+    wave = np.r_[
+        _frame_wave(short(18, first_header, first_body), frame=18),
+        _frame_wave(short(19, second_header, second_body), frame=19),
+    ]
+    iq = np.pad(wave, RATE // 4)
+    rows, _ = listen_paging.read(iq, RATE, "flex")
+    multipart = [row for _, _, row in rows if row.get("text") == "PART ONE PART TWO"]
+    assert len(multipart) == 1
+    assert (multipart[0]["address"], multipart[0]["service"], multipart[0]["flags"]) == (
+        "0000000041",
+        "S",
+        "C",
+    )
+    assert multipart[0]["frame_hex"]
+
+
+def test_flex_failed_replacement_fragment_discards_saved_page():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, *, damage=None):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        if damage is not None:
+            words[damage] = None
+        return list(listen_paging._flex_pages(words, {"routing": "02.017.A"}, fragments=fragments))
+
+    old_header, old_body = _alpha_header("OLD ", fragment=3, more=True, number=7)
+    assert page(old_header, old_body) == []
+    assert len(fragments) == 1
+
+    bad_header, bad_body = _alpha_header("NEW ", fragment=3, more=True, number=7)
+    assert page(bad_header, bad_body, damage=4) == []
+    assert fragments == {}
+
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=7)
+    assert page(end_header, end_body) == []
+
+
+def test_flex_damaged_continuation_invalidates_saved_multipart_page():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, *, damage=None, routing="02.017.A"):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        if damage is not None:
+            words[damage] = None
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    start_header, start_body = _alpha_header(
+        "HEAD ", fragment=3, more=True, number=9, signature_text="HEAD END"
+    )
+    for fragment in range(3):
+        fragments.clear()
+        assert page(start_header, start_body) == []
+        for prior in range(fragment):
+            prior_header, prior_body = _alpha_header(
+                f"MID{prior} ", fragment=prior, more=True, number=9
+            )
+            assert page(prior_header, prior_body) == []
+        assert len(fragments) == 1
+
+        mid_header, mid_body = _alpha_header(
+            f"BAD{fragment} ", fragment=fragment, more=True, number=9
+        )
+        assert page(mid_header, mid_body, damage=4) == []
+        assert fragments == {}
+
+        end_header, end_body = _alpha_header("END", fragment=fragment, more=False, number=9)
+        assert page(end_header, end_body) == []
+
+    # Replay the review finding end to end: damaged continuations 0, 1 and 2
+    # cannot wrap the sequence number and let final fragment 0 complete HEAD END.
+    fragments.clear()
+    assert page(start_header, start_body) == []
+    for fragment in range(3):
+        mid_header, mid_body = _alpha_header(
+            f"BAD{fragment} ", fragment=fragment, more=True, number=9
+        )
+        assert page(mid_header, mid_body, damage=4) == []
+    assert fragments == {}
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=9)
+    assert page(end_header, end_body) == []
+
+
+def test_flex_valid_same_phase_multipart_still_reassembles():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, routing):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    first_header, first_body = _alpha_header(
+        "PART ONE ", fragment=3, more=True, number=10, signature_text="PART ONE PART TWO"
+    )
+    second_header, second_body = _alpha_header("PART TWO", fragment=0, more=False, number=10)
+    assert page(first_header, first_body, "02.017.A") == []
+    [item] = page(second_header, second_body, "02.018.A")
+    assert (item["text"], item["flags"]) == ("PART ONE PART TWO", "C")
+    assert fragments == {}
+
+
+def test_flex_multipart_keys_include_phase():
+    address = 0x8000 + 41
+
+    def page(header, body, routing, fragments):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    old_header, old_body = _alpha_header("OLD ", fragment=3, more=True, number=7)
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=7)
+    mixed = {}
+    assert page(old_header, old_body, "02.017.A", mixed) == []
+    assert page(end_header, end_body, "02.017.C", mixed) == []
+    assert len(mixed) == 1
+
+    first_header, first_body = _alpha_header(
+        "PART ONE ", fragment=3, more=True, number=8, signature_text="PART ONE PART TWO"
+    )
+    second_header, second_body = _alpha_header(
+        "PART TWO", fragment=0, more=False, number=8, signature_text="PART ONE PART TWO"
+    )
+    same_phase = {}
+    assert page(first_header, first_body, "02.018.A", same_phase) == []
+    [item] = page(second_header, second_body, "02.019.A", same_phase)
+    assert (item["text"], item["flags"]) == ("PART ONE PART TWO", "C")
+
+
+def test_flex_native_instruction_and_hex_vectors(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    words = [0] * 88
+    words[0] = paging._flex_sum(3 << 10)
+    words[1], words[2] = 0x8000 + 5, 0x8000 + 7
+    words[3] = paging._flex_sum(1 << 4 | 42 << 10 | 3 << 17)
+    start = 5
+    words[4] = paging._flex_sum(6 << 4 | start << 7 | 3 << 14)
+    words[start] = 3 << 13 | 1 << 15
+    words[start + 1] = 0
+    words[start + 2] = 1 << 19
+    rows, _ = listen_paging.read(_frame(words), RATE, "flex")
+    by_type = {row["type"]: row for _, _, row in rows}
+    assert by_type["INS"]["text"] == "K.GRP slot=3 deliver_frame=42"
+    assert by_type["HEX"]["text"] == "00008"
+    assert by_type["INS"]["frame_hex"] and by_type["HEX"]["frame_hex"]
+
+
+def _short_numeric(digits):
+    vector = 2 << 4
+    for offset, digit in zip((9, 13, 17), digits, strict=True):
+        vector |= digit << offset
+    return paging._flex_sum(vector)
+
+
+def test_flex_erased_address_short_vectors_are_not_checked():
+    biw = paging._flex_sum(2 << 10)
+    vectors = (
+        _short_numeric((3, 2, 1)),
+        paging._flex_sum(1 << 4 | 42 << 10 | 3 << 17),
+    )
+    for vector in vectors:
+        words: list[int | None] = [0] * 88
+        words[0], words[1], words[2] = biw, None, vector
+        [item] = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+        assert item["_reason"] == "check_failed"
+        assert not {"type", "text", "flags"} & item.keys()
+
+
+def test_flex_checked_address_short_numeric_succeeds():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = _short_numeric((3, 2, 1))
+    [item] = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+    assert (item["address"], item["type"], item["text"], item["flags"]) == (
+        "0000000005",
+        "NUM",
+        "321",
+        "K",
+    )
+    assert "_reason" not in item
+
+
+def _numbered_numeric_words(payload):
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = paging._flex_sum(7 << 4 | 5 << 7)  # kind 7, start=5, count=1
+    words[5] = payload
+    return words
+
+
+def test_flex_numbered_numeric_special_display_is_not_checked():
+    special = 0x108E08  # first payload word bit 9 marks special display
+    assert special & (1 << 9)
+    words = _numbered_numeric_words(special)
+    assert list(listen_paging._flex_pages(words, {"routing": "02.017.A"})) == []
+    rows, _ = listen_paging.read_with_partials(_frame(words), RATE, "flex")
+    assert not any(
+        row.get("passed") is True or row.get("decoded", row).get("flags") == "K"
+        for _, _, row in rows
+    )
+
+
+def test_flex_numbered_numeric_without_special_display_decodes():
+    ordinary = 0x108C0A
+    assert not ordinary & (1 << 9)
+    [item] = list(
+        listen_paging._flex_pages(_numbered_numeric_words(ordinary), {"routing": "02.017.A"})
+    )
+    assert (item["type"], item["text"], item["flags"]) == ("NNM", "32", "K")
+    assert "_reason" not in item
+    rows, _ = listen_paging.read(_frame(_numbered_numeric_words(ordinary)), RATE, "flex")
+    [row] = [row for _, check, row in rows if check and row["type"] == "NNM"]
+    assert (row["text"], row["flags"]) == ("32", "K")
+
+
+def test_flex_numeric_vector_before_payload_area_is_not_checked():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = paging._flex_sum(3 << 4 | 1 << 14)  # kind 3, start=0, count=2
+    items = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+    assert all(item.get("_reason") == "check_failed" for item in items)
+    assert not any(item.get("flags") == "K" for item in items)
+    rows, _ = listen_paging.read_with_partials(_frame(words), RATE, "flex")
+    assert not any(
+        row.get("passed") is True or row.get("decoded", row).get("flags") == "K"
+        for _, _, row in rows
+    )
+
+
+def test_flex_long_address_numeric_keeps_embedded_word():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(3 << 10)
+    words[1], words[2] = 10, 0x1FFFFE
+    words[3] = paging._flex_sum(3 << 4 | 5 << 7 | 1 << 14)
+    words[4], words[5] = 0x12345, 0x54321
+    rows, _ = listen_paging.read(_frame(words), RATE, "flex")
+    [row] = [row for _, check, row in rows if check and row["type"] == "NUM"]
+    assert (row["address"], row["service"], row["text"], row["flags"]) == (
+        "0002101258",
+        "L",
+        "1-848091.2",
+        "K",
+    )
+    assert row["frame_hex"] == "012345054321"
+
+
+def test_flex_erased_address_short_numeric_audio_is_partial(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    # Damage the third address word past BCH repair while its numeric vector stays intact.
+    output = _with_partials(_flex(0x78F3, damage=3, errors=3), "flex")
+    passed = [row for _, row in output if row["passed"]]
+    assert [(row["decoded"]["address"], row["decoded"]["text"]) for row in passed] == [
+        ("0000000037", "PHASE0 TAIL"),
+        ("0000000038", "1234"),
+    ]
+    [partial] = [row for _, row in output if not row["passed"]]
+    assert partial["partial_decode"]["reason"] == "check_failed"
+    assert partial["check"] is None
+
+
+def test_flex_native_truncated_phase_keeps_early_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    header, body = _alpha_header("HI")
+    words = [
+        paging._flex_sum(2 << 10),
+        0x8000 + 12,
+        paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+        header,
+        *body,
+    ]
+    wave = _frame_wave(words)
+    head = round(0.115 * RATE)
+    one_block = round(256 * RATE / 1600)
+    iq = np.pad(wave[: head + one_block], RATE // 4)
+    rows, _ = listen_paging.read(iq, RATE, "flex")
+    assert [(row["type"], row["text"]) for _, check, row in rows if check] == [("ALN", "HI")]
+    assert rows[0][2]["frame_hex"]
+
+
+def test_flex_silent_payload_block_is_truncated_not_checked(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    header, body = _alpha_header("SYNTHETIC PAGE TEXT")
+    assert len(body) == 7
+    words = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 12
+    words[2] = paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14)
+    words[3] = header
+    for index, word in enumerate(body):
+        words[4 + index] = word
+    complete = _frame(words)
+    rows, _ = listen_paging.read(complete, RATE, "flex")
+    assert [(row["type"], row["text"], row["flags"]) for _, check, row in rows if check] == [
+        ("ALN", "SYNTHETIC PAGE TEXT", "K")
+    ]
+    # A word-level replay whose second block onwards is silence must not treat
+    # all-zero decisions as checked fill.
+    bits = np.stack([paging._flex_word(word) for word in (words[:8] + [0] * 80)])
+    bits = bits.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+    values, _, available = listen_paging._flex_words(bits)
+    assert available == 8
+    assert values[8:11] == [None, None, None]
+    items = list(listen_paging._flex_pages(values, {"routing": "02.017.A"}, available=available))
+    assert [(item["type"], item.get("_reason"), item.get("flags")) for item in items] == [
+        ("ALN", "truncated", None)
+    ]
+    # Through the reader, a carrier that stops after word 7 while the recording
+    # continues with an unmodulated carrier (audio silence) is also truncated.
+    baud, _, _ = MODES[0x78F3]
+    wave = paging._flex_frame(np.random.default_rng(1), 0x78F3, 2, 17)
+    head = wave[: round(0.115 * RATE)]
+    rows = np.stack([paging._flex_word(word) for word in (words[:8] + [0] * 80)])
+    rows = rows.reshape(11, 8, 32).transpose(0, 2, 1).reshape(-1)
+    data = (rows.astype(float) * 2 - 1) * 4800
+    data[8 * 32 :] = 0.0
+    iq = np.pad(fm(np.r_[head, paging._hold(data, baud)], RATE), RATE // 4)
+    checked, _ = listen_paging.read(iq, RATE, "flex")
+    assert not any(row["type"] == "ALN" for _, check, row in checked if check)
+    rows, _ = listen_paging.read_with_partials(iq, RATE, "flex")
+    aln = [(check, row) for _, check, row in rows if (row.get("decoded", row)).get("type") == "ALN"]
+    assert aln
+    for check, row in aln:
+        assert check is None and row["passed"] is not True
+        assert row["partial_decode"]["reason"] == "truncated"
+
+
+def _alpha_page_words(start, count, text, *, long=False):
+    header, body = _alpha_header(text)
+    assert count == 1 + len(body)
+    words = [0] * 88
+    if long:
+        words[0] = paging._flex_sum(3 << 10)
+        words[1], words[2] = 10, 0x1FFFFE
+        words[3] = paging._flex_sum(5 << 4 | start << 7 | count << 14)
+        words[4] = header
+        offset = start
+    else:
+        words[0] = paging._flex_sum(2 << 10)
+        words[1] = 0x8000 + 12
+        words[2] = paging._flex_sum(5 << 4 | start << 7 | count << 14)
+        words[start] = header
+        offset = start + 1
+    for index, word in enumerate(body):
+        if offset + index < len(words):
+            words[offset + index] = word
+    return words
+
+
+@pytest.mark.parametrize(
+    ("long", "start", "count", "text", "checked"),
+    [
+        (False, 85, 5, "INVENTED P", False),
+        (False, 84, 4, "INVENTED", True),
+        (False, 84, 5, "INVENTED P", False),
+        (True, 85, 4, "INVENTED", True),
+        (True, 85, 5, "INVENTED P", False),
+        (True, 86, 4, "INVENTED", False),
+    ],
+)
+def test_flex_native_alpha_page_declared_range(
+    long, start, count, text, checked, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    words = _alpha_page_words(start, count, text, long=long)
+    iq = _frame(words)
+    rows, _ = listen_paging.read(iq, RATE, "flex")
+    aln = [(check, row) for _, check, row in rows if row["type"] == "ALN"]
+    if checked:
+        assert len(aln) == 1
+        assert aln[0][0] == "BCH and header checksums"
+        assert aln[0][1]["text"] == text
+        assert aln[0][1]["flags"] == "K"
+    else:
+        assert aln == []
+    partial, _ = listen_paging.read_with_partials(iq, RATE, "flex")
+    aln_partial = [
+        (check, row) for _, check, row in partial if (row.get("decoded", row)).get("type") == "ALN"
+    ]
+    if checked:
+        assert len(aln_partial) == 1 and "partial_decode" not in aln_partial[0][1]
+    else:
+        for check, row in aln_partial:
+            assert "partial_decode" in row
+            assert check is None and row["passed"] is not True

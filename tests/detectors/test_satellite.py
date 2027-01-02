@@ -141,6 +141,17 @@ def test_beacon_repairs_both_words(damage):
     np.testing.assert_array_equal(hit[3], satellite.beacon_message(True))
 
 
+def test_inmarsat_recovery_eligibility() -> None:
+    from airsweeper.detectors.satellite import InmarsatC
+
+    detector = InmarsatC()
+    assert detector.recovers(9.0, 1_542_000_000, 40_000, 2_400_000)
+    assert not detector.recovers(8.0, 1_542_000_000, 40_000, 48_000)
+    assert not detector.recovers(9.0, 1_500_000_000, 40_000, 48_000)
+    assert not detector.recovers(9.0, 1_542_000_000, 40_000, 2_400_001)
+    assert not detector.recovers(9.0, 1_542_000_000, 40_000, 60_000_000)
+
+
 def test_the_faster_weather_signal_is_told_apart() -> None:
     place = Placement(satellite.LRPT_80K, 137_900_000, 20.0)
     seen = analyse([place], 137_700_000, 1.0, detectors=OWN)
