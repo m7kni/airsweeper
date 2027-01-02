@@ -229,6 +229,25 @@ def test_variable_length_selcall_sequence(cut, mode):
     assert [row["decoded"]["digits"] for row in rows] == ["7351973"]
 
 
+def test_separated_selcall_repeat_tone_emits_once(cut):
+    from airsweeper.synth.base import fm
+
+    digits = tone_wave._five_tone("73519", tone_wave.ZVEI, 0.07)
+    repeat = np.sin(
+        2
+        * np.pi
+        * tone_wave.ZVEI[tone_wave.REPEAT]
+        * np.arange(round(0.06 * tone_wave.RATE))
+        / tone_wave.RATE
+    )
+    audio = np.r_[
+        np.zeros(2400), digits, np.zeros(round(0.12 * tone_wave.RATE)), repeat, np.zeros(4800)
+    ]
+    iq = fm(audio * 2000, 48_000)
+    rows = [row for row in tones.messages(iq, cut, 440_000_000) if row["mode"] == "zvei"]
+    assert [row["decoded"]["digits"] for row in rows] == ["73519"]
+
+
 @pytest.mark.parametrize("mode", ["dtmf", "zvei", "ccir", "eea"])
 def test_tones_have_an_honest_message_envelope(cut, mode):
     gen = next(g for g in tone_wave.GENERATORS if g.type == mode)

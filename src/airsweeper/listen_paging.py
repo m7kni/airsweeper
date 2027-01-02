@@ -712,6 +712,9 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             content = [values[index] for index in content_indices]
             frag, cont, msg_n = (header >> 11) & 3, (header >> 10) & 1, (header >> 13) & 0x3F
             initial = frag == 3
+            key = (item.get("address"), msg_n)
+            if initial:
+                fragments.pop(key, None)
             reason = None
             if None in content:
                 missing = [
@@ -738,7 +741,6 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             piece = _flex_chars(content, 7 if initial else 0)
             if piece is None:
                 continue
-            key = (item.get("address"), msg_n)
             words_here = [header, *content]
             if cont:
                 if initial:

@@ -95,6 +95,7 @@ def _sequences(symbols):
         elif gap > 0.02:
             if len(digits) >= 5:
                 yield name, digits, start, last
+            active.pop(name, None)
             digits = ""
         if digit == "E":
             if not digits:

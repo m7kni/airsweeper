@@ -338,6 +338,34 @@ def test_flex_native_long_address_and_multipart(tmp_path, monkeypatch):
     assert multipart[0]["frame_hex"]
 
 
+def test_flex_failed_replacement_fragment_discards_saved_page():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, *, damage=None):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        if damage is not None:
+            words[damage] = None
+        return list(listen_paging._flex_pages(words, {"routing": "02.017.A"}, fragments=fragments))
+
+    old_header, old_body = _alpha_header("OLD ", fragment=3, more=True, number=7)
+    assert page(old_header, old_body) == []
+    assert len(fragments) == 1
+
+    bad_header, bad_body = _alpha_header("NEW ", fragment=3, more=True, number=7)
+    assert page(bad_header, bad_body, damage=4) == []
+    assert fragments == {}
+
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=7)
+    assert page(end_header, end_body) == []
+
+
 def test_flex_native_instruction_and_hex_vectors(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
