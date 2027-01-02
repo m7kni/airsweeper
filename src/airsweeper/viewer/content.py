@@ -30,7 +30,8 @@ def too_short(row: dict[str, Any]) -> bool:
     return seconds is not None and seconds <= listen_conversations.SHORT_SECONDS
 
 
-# A decoded obfuscated, scrambled, RAS or default-key row is open over the air, not encrypted.
+# A decoded obfuscated, scrambled or default-key row is open over the air, not encrypted.
+# Access restriction is its own tier and never masks an independent protected indication.
 _ACCESS: LiteralString = """(coalesce(e.fields->>'access_restricted',e.fields#>>'{decoded,access_restricted}',e.fields#>>'{facts,access_restricted}','')='true'
     OR coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='access_restricted')"""
 _DEFAULT_KEY: LiteralString = """(coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}',e.fields#>>'{facts,key_source}','') IN ('default','published')
@@ -41,7 +42,7 @@ _SCRAMBLED: LiteralString = """(coalesce(e.fields->>'protection',e.fields#>>'{de
 _OBFUSCATED: LiteralString = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='obfuscated'
     OR coalesce(e.fields->>'obfuscated',e.fields#>>'{decoded,obfuscated}',e.fields#>>'{facts,obfuscated}','')='true'
     OR coalesce(e.fields->>'algorithm',e.fields#>>'{decoded,algorithm}',e.fields#>>'{facts,algorithm}','') IN ('basic','Hytera basic'))"""
-WEAK: LiteralString = f"({_ACCESS} OR {_DEFAULT_KEY} OR {_SCRAMBLED} OR {_OBFUSCATED})"
+WEAK: LiteralString = f"({_DEFAULT_KEY} OR {_SCRAMBLED} OR {_OBFUSCATED})"
 # The M-Bus transport header marks protected readings independently of the link check.
 METER_PROTOCOLS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
 SECURED: LiteralString = f"""(coalesce(e.fields#>>'{{decoded,security_mode}}',
@@ -132,9 +133,29 @@ def _is_true(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.lower() == "true")
 
 
+def _weak_fields(fields: Any) -> bool:
+    return (
+        _value(fields, "key_source") in ("default", "published")
+        or _is_true(_value(fields, "default_key"))
+        or _value(fields, "protection") in ("default_key", "scrambled", "obfuscated")
+        or _is_true(_value(fields, "scrambled"))
+        or _is_true(_value(fields, "obfuscated"))
+        or _value(fields, "algorithm") in ("basic", "Hytera basic")
+    )
+
+
+def _protected(fields: Any) -> bool:
+    if not isinstance(fields, dict) or _weak_fields(fields):
+        return False
+    decoded = fields.get("decoded")
+    return fields.get("protected") is True or (
+        isinstance(decoded, dict) and decoded.get("protected") is True
+    )
+
+
 def protection(fields: Any, encrypted: bool = False) -> str:
     """The protection tier of one item, matching protection_sql()."""
-    if encrypted:
+    if encrypted or _protected(fields):
         return "encrypted"
     if _is_true(_value(fields, "access_restricted")) or (
         _value(fields, "protection") == "access_restricted"

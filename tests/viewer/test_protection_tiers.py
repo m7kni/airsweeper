@@ -403,3 +403,138 @@ def test_ac3_call_status_only_encryption_is_protected_everywhere(world: World) -
     item = ask(client, f"items/{place['key']}", recording=place["recording"])
     assert (item["encrypted"], item["protection"]) == (True, "encrypted")
     assert row["header_only"] is item["header_only"]
+
+
+def test_ras_does_not_mask_independent_protection(world: World) -> None:
+    made = data.Recording("protection-ras", "EX-Receiver", START, data.TRUNKED)
+    made.add(
+        "calls", "dmr", 10, seconds=4, status="ok", slot=1, code="CC 1",
+        source="EX-A", talkgroup="EX-G", group=True,
+        protected=True, access_restricted=True,
+    )  # fmt: skip
+    made.add(
+        "calls", "dmr", 20, seconds=4, status="ok", slot=1, code="CC 1",
+        source="EX-B", talkgroup="EX-H", group=True, access_restricted=True,
+    )  # fmt: skip
+    made.add(
+        "calls", "dmr", 30, seconds=4, status="ok", slot=1, code="CC 1",
+        source="EX-C", talkgroup="EX-I", group=True,
+        protected=True, key_source="default", protection="default_key",
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    by_second = places(world, made)
+    query = "kind:call type:dmr"
+    rows = {row["key"]: row for row in ask(client, "search", q=query, limit="50")["items"]}
+
+    protected_place = by_second[10]
+    protected_row = rows[protected_place["key"]]
+    assert (
+        protected_row["encrypted"],
+        protected_row["protection"],
+        protected_row["header_only"],
+    ) == (True, "encrypted", True)
+    protected_item = ask(
+        client, f"items/{protected_place['key']}", recording=protected_place["recording"]
+    )
+    assert (
+        protected_item["encrypted"],
+        protected_item["protection"],
+        protected_item["header_only"],
+    ) == (True, "encrypted", True)
+    protected_fields = flatten(protected_item["fields"])
+    assert protected_fields.get("access_restricted") is True
+    assert protected_fields.get("protected") is True
+    assert "clear outer headers" in (protected_item.get("reason") or "")
+
+    ras_place = by_second[20]
+    ras_row = rows[ras_place["key"]]
+    assert (ras_row["encrypted"], ras_row["protection"], ras_row["header_only"]) == (
+        False,
+        "access_restricted",
+        False,
+    )
+    ras_item = ask(client, f"items/{ras_place['key']}", recording=ras_place["recording"])
+    assert (ras_item["encrypted"], ras_item["protection"], ras_item["header_only"]) == (
+        False,
+        "access_restricted",
+        False,
+    )
+    assert flatten(ras_item["fields"]).get("access_restricted") is True
+
+    weak_place = by_second[30]
+    weak_row = rows[weak_place["key"]]
+    assert (weak_row["encrypted"], weak_row["protection"], weak_row["header_only"]) == (
+        False,
+        "default_key",
+        False,
+    )
+    weak_item = ask(client, f"items/{weak_place['key']}", recording=weak_place["recording"])
+    assert (weak_item["encrypted"], weak_item["protection"]) == (False, "default_key")
+
+    assert {
+        row["key"]
+        for row in ask(client, "search", q=f"{query} protection:encrypted", limit="50")["items"]
+    } == {protected_place["key"]}
+    assert {
+        row["key"]
+        for row in ask(client, "search", q=f"{query} protection:access_restricted", limit="50")[
+            "items"
+        ]
+    } == {ras_place["key"]}
+    assert {
+        row["key"]
+        for row in ask(client, "search", q=f"{query} protection:default_key", limit="50")["items"]
+    } == {weak_place["key"]}
+
+
+def test_conversation_card_protection_follows_matching_call(world: World) -> None:
+    made = data.Recording("protection-conversation", "EX-Receiver", START, data.TRUNKED)
+    made.add(
+        "calls", "dmr", 10, seconds=4, status="ok", source="EX-A",
+        talkgroup="EX-G", group=True, slot=1, code="CC 1",
+    )  # fmt: skip
+    made.add(
+        "calls", "dmr", 15, seconds=4, status="ok", source="EX-A",
+        talkgroup="EX-G", group=True, slot=1, code="CC 1",
+        protected=True, key_source="default", protection="default_key",
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    with world.pg.transaction():
+        world.pg.execute("SET LOCAL search_path=radio,public")
+        listen_conversations.rebuild(world.pg, replica=True)
+    client = world.browser()
+    by_second = places(world, made)
+
+    [card] = ask(client, "calls/conversations")["items"]
+    assert card["calls"] == 2
+    assert card["key"] == by_second[10]["key"]
+    assert (card["protection"], card["encrypted"], card["header_only"]) == (
+        "clear",
+        False,
+        False,
+    )
+    opened = ask(client, f"items/{card['key']}", recording=card["recording"])
+    assert opened["protection"] == card["protection"] == "clear"
+
+    [matched] = ask(
+        client,
+        "calls/conversations",
+        filter=json.dumps({"protections": ["default_key"]}),
+    )["items"]
+    assert matched["calls"] == 2
+    assert matched["key"] == by_second[15]["key"]
+    assert (matched["protection"], matched["encrypted"], matched["header_only"]) == (
+        "default_key",
+        False,
+        False,
+    )
+    assert matched.get("key_source") == "default"
+    item = ask(client, f"items/{matched['key']}", recording=matched["recording"])
+    assert (item["protection"], item["header_only"], item.get("key_source")) == (
+        matched["protection"],
+        matched["header_only"],
+        matched.get("key_source"),
+    )
