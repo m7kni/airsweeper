@@ -108,6 +108,68 @@ def test_disputed_rivals_match_merger_visit_ranking(
     )
 
 
+def test_disputed_settings_winner_keeps_parent_out_and_keeps_its_rival(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "settings-rivals")
+    folder.make()
+    hz = CENTRE + 100_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(
+            catalogue,
+            0,
+            heard(taxonomy, hz, ("lora", MEASURED, 0.9), ("am-voice", MEASURED, 0.8)),
+        )
+        visit(catalogue, 1, heard(taxonomy, hz, ("meshcore", LIKELY, 0.8)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    signal = listed[hz]
+    assert (signal["type"], signal["confidence"], signal["disputed"]) == (
+        "MeshCore",
+        "likely",
+        True,
+    )
+    assert signal.get("rivals") == ["AM voice"], (
+        "a settings-derived winner must not name its own parent as rival and must keep the visit's real rival"
+    )
+    history = client.get(f"{base}/{signal['key']}").raise_for_status().json()["signal"]
+    assert history.get("rivals") == ["AM voice"], (
+        "history must match the list for a settings-derived winner"
+    )
+
+
+def test_disputed_rivals_rank_a_settings_parent_by_its_evidence(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "settings-parent-evidence")
+    folder.make()
+    hz = CENTRE + 120_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(
+            catalogue,
+            0,
+            heard(taxonomy, hz, ("lora", MEASURED, 0.9), ("meshcore", LIKELY, 0.8)),
+        )
+        visit(catalogue, 1, heard(taxonomy, hz, ("invented-a", MEASURED, 0.9)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    signal = listed[hz]
+    assert (signal["type"], signal["confidence"], signal["disputed"]) == (
+        "Invented A",
+        "measured",
+        True,
+    )
+    assert signal.get("rivals") == ["LoRa"], (
+        "a settings visit must give its parent the certainty carried by its findings"
+    )
+
+
 def test_disputed_signal_rivals_named_on_list_and_history(
     world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
