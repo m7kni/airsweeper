@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -17,13 +18,42 @@ playwright = pytest.importorskip("playwright.sync_api", reason="run just viewer-
 PAGE = b"""<!doctype html><title>Example</title><a href="/other">Go</a>
 <a href="/other" target="_blank">New</a>"""
 
+TAB_PAGE = (
+    "<!doctype html><title>Tab Reachability</title>"
+    + "".join(f"<button type='button'>Button {i}</button>" for i in range(1, 21))
+    + "<button type='button' tabindex='-1'>Skipped</button>"
+    + "<button type='button' disabled>Disabled</button>"
+).encode()
+
+TRAP_PAGE = b"""<!doctype html><title>Focus Trap</title>
+<div id="modal">
+  <button type="button" id="first">First</button>
+  <button type="button" id="second">Second</button>
+</div>
+<button type="button" id="outside">Outside</button>
+<script>
+const first = document.getElementById('first');
+const second = document.getElementById('second');
+first.focus();
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  event.preventDefault();
+  (document.activeElement === first ? second : first).focus();
+});
+</script>"""
+
 
 class _Pages(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(PAGE)
+        if self.path == "/tab-test":
+            self.wfile.write(TAB_PAGE)
+        elif self.path == "/tab-trap":
+            self.wfile.write(TRAP_PAGE)
+        else:
+            self.wfile.write(PAGE)
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -42,10 +72,13 @@ def keyboard_run() -> Iterator[Callable]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         viewer: Any = run.Viewer(f"http://127.0.0.1:{server.server_port}/", "light", database)
 
-        def go(work: Callable) -> None:
-            def path(page: Any, viewer: Any) -> None:
-                page.goto(viewer.url)
-                work(page)
+        def go(work: Callable, route: str = "") -> None:
+            def path(page: Any, current: Any) -> None:
+                page.goto(current.url + route)
+                if len(inspect.signature(work).parameters) >= 2:
+                    work(page, current)
+                else:
+                    work(page)
 
             run._run(path, "keyboard", browser, viewer, None)
 
@@ -119,3 +152,28 @@ def test_keys_alone_pass(keyboard_run: Callable) -> None:
         page.wait_for_url("**/other")
 
     keyboard_run(work)
+
+
+def test_tab_to_adapts_limit_to_page_focusables_and_rejects_unreachable(
+    keyboard_run: Callable,
+) -> None:
+    def reach_past_low_most(page: Any, viewer: Any) -> None:
+        target = page.get_by_role("button", name="Button 18")
+        viewer.tab_to(page, target, most=10)
+        assert target.evaluate("node => node === document.activeElement")
+
+    keyboard_run(reach_past_low_most, "tab-test")
+
+    def unreachable_tabindex(page: Any, viewer: Any) -> None:
+        skipped = page.get_by_role("button", name="Skipped")
+        viewer.tab_to(page, skipped, most=10)
+
+    with pytest.raises(AssertionError, match="Tab does not reach"):
+        keyboard_run(unreachable_tabindex, "tab-test")
+
+    def unreachable_in_trap(page: Any, viewer: Any) -> None:
+        outside = page.get_by_role("button", name="Outside")
+        viewer.tab_to(page, outside, most=10)
+
+    with pytest.raises(AssertionError, match="Tab does not reach"):
+        keyboard_run(unreachable_in_trap, "tab-trap")

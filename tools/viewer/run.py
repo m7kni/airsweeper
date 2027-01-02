@@ -71,6 +71,15 @@ NOTE_POINTER = """for (const type of ['pointerdown', 'pointermove', 'wheel'])
   addEventListener(type, (event) => { if (event.isTrusted) window.notePointer(type); }, true)"""
 
 
+_FOCUSABLE = (
+    'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), '
+    "select:not(:disabled), textarea:not(:disabled), summary, "
+    '[tabindex]:not([tabindex="-1"]), audio[controls], video[controls]'
+)
+_TAB_HEADROOM = 50
+_MAX_TAB_LIMIT = 1200
+
+
 @dataclass(frozen=True)
 class Viewer:
     url: str  # ends in a slash
@@ -83,7 +92,21 @@ class Viewer:
 
     def tab_to(self, page: Page, target: Locator, most: int = 250) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
-        for _ in range(most):
+        focusable = page.evaluate(
+            """selector => {
+                let count = 0;
+                for (const el of document.querySelectorAll(selector)) {
+                    if (el.closest('[hidden], [inert]') || el.getClientRects().length === 0) continue;
+                    const style = getComputedStyle(el);
+                    if (style.visibility === 'hidden' || style.display === 'none') continue;
+                    count += el.matches('audio[controls], video[controls]') ? 4 : 1;
+                }
+                return count;
+            }""",
+            _FOCUSABLE,
+        )
+        limit = max(most, min(int(focusable) + _TAB_HEADROOM, _MAX_TAB_LIMIT))
+        for _ in range(limit):
             page.keyboard.press("Tab")
             if target.evaluate("node => node === document.activeElement"):
                 return

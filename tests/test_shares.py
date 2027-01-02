@@ -130,3 +130,27 @@ def test_start_expensive_ordinary_modules_while_workers_are_free(
         Path(f"tests/{name}.py").touch()
     monkeypatch.setattr(shares, "SECONDS", {"tests/test_z.py": 50, "tests/test_b.py": 15})
     assert files(False, "1/1") == ["tests/test_z.py", "tests/test_b.py", "tests/test_a.py"]
+
+
+def test_first_offset_reserves_room_without_starving_small_shares() -> None:
+    modules = ["a", "b", "c", "d", "e"]
+    times = {"a": 100, "b": 90, "c": 80, "d": 70, "e": 60}
+    first = share(modules, "1/2", times, 6, first_offset=80)
+    second = share(modules, "2/2", times, 6, first_offset=80)
+    assert Counter(first + second) == Counter(modules)
+    assert sum(times[m] for m in first) < sum(times[m] for m in second)
+
+    # Even when the offset exceeds small modules, no share is left empty.
+    tiny = ["x", "y", "z"]
+    tiny_times = {"x": 500, "y": 5, "z": 5}
+    parts = [share(tiny, f"{i}/3", tiny_times, 5, first_offset=80) for i in (1, 2, 3)]
+    assert all(parts)
+    assert Counter(item for part in parts for item in part) == Counter(tiny)
+
+
+def test_search_four_shards_cover_all_modules() -> None:
+    parts = [files(True, f"{i}/4") for i in range(1, 5)]
+    assert all(parts)
+    all_files = [item for part in parts for item in part]
+    assert len(all_files) == len(set(all_files))
+    assert Counter(all_files) == Counter(files(True, "1/1"))
