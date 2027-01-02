@@ -589,17 +589,6 @@ class Vor:
                     "vor", Certainty.MEASURED, found[0], found[1], candidate, covers=reach
                 )
 
-    def channel_ident_length(self, iq: Complex, rate: int) -> int | None:
-        """Check a pre-cut VOR channel without resampling the full identification."""
-        if rate < 24000 or len(iq) < 12 * rate:
-            return None
-        head = iq[: 2 * rate]
-        if rate != self.RATE:
-            head = signal.resample_poly(head, *_ratio(self.RATE, rate))
-        if self._measure(head) is None:
-            return None
-        return ident_length(np.abs(iq[: 60 * rate]), rate)
-
     def _carrier(self, survey: Survey, candidate: Candidate) -> float | None:
         """The carrier of a candidate, if the survey shows something 9,960 Hz to one side of it."""
         over = 10 ** ((survey.mean_db - survey.floor_db) / 10)

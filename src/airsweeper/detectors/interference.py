@@ -522,7 +522,11 @@ class Pulses:
     facts: Mapping[str, Fact] = {"pulses": Fact("", 1, 1e6), "rate": Fact("/s", 0, 1000)}
 
     def wants(self, candidate: Candidate) -> bool:
-        return candidate.longest_s < 0.012 and candidate.width_hz > 500_000
+        return (
+            candidate.origin not in {"detector", "fold"}
+            and candidate.longest_s < 0.012
+            and candidate.width_hz > 500_000
+        )
 
     def examine(self, subject: SliceSubject, context: Context) -> Iterator[Evidence]:
         for c in subject.candidates:

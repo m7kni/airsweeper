@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from html.parser import HTMLParser
@@ -11,6 +12,7 @@ from starlette.responses import Response
 from starlette.testclient import TestClient
 
 from airsweeper.viewer import create_app
+from airsweeper.viewer.query import Filter, parse
 from airsweeper.viewer.query.parse import _LISTS
 from airsweeper.web.app import Guard
 from tests.viewer.test_app import settings
@@ -107,6 +109,44 @@ def test_list_filters_match_backend() -> None:
     assert match, "search-complete.js has no LISTS set"
     frontend = set(re.findall(r'"([^"]+)"', match.group(1)))
     assert frontend == set(_LISTS)
+
+
+def test_decoder_field_completion_parses_and_filters() -> None:
+    module = (
+        Path(__file__).resolve().parents[2] / "src/airsweeper/viewer/static/core/search-complete.js"
+    ).as_uri()
+    script = f"""import {{ keys }} from {json.dumps(module)};
+const schema = {{ names: [], types: {{ p25: ["opcode"] }}, exact: ["opcode"], enums: {{}} }};
+console.log(JSON.stringify(keys("opcode", new Set(["p25"]), schema)));
+"""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    options = [one["value"] for one in json.loads(result.stdout)]
+    assert options == [
+        "opcode=",
+        "field.opcode>=",
+        "field.opcode<=",
+        "field.opcode>",
+        "field.opcode<",
+    ]
+    for option in options:
+        query = option + "20"
+        given, read = parse(query)
+        assert Filter.read(given.json()) == given
+        assert read and read[0]["text"] == query
+        predicate = given.json()["fields"][0]
+        assert predicate["name"] == "opcode"
+        sign = option.removeprefix("field.").removeprefix("opcode")
+        if sign == "=":
+            assert predicate == {"name": "opcode", "value": "20"}
+        else:
+            assert predicate["value"] == 20 and predicate["op"] == sign
 
 
 def test_transcript_state_autocomplete() -> None:

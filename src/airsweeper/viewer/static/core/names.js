@@ -21,6 +21,7 @@ const kinds = {
   "idas-site": "NXDN iDAS site", ip: "IP address",
   "knx-group": "KNX group address", "knx-individual": "KNX individual address",
   "knx-serial-or-domain": "KNX serial number or domain", "lj1200-address": "LJ-1200 address",
+  "inmarsat-mes": "Inmarsat messaging",
   "lj1200-site": "LJ-1200 site", lorawan: "LoRaWAN device", "lorawan-netid": "LoRaWAN network",
   "lte-cell": "LTE cell", "nr-cell": "NR cell",
   mac: "MAC address", "mains-energy": "Mains energy device",

@@ -63,7 +63,7 @@ A wildcard matches within one word. Start with a letter or digit and use up to f
 
 Bad text gives the error `bad_query` with a plain message, and `at` with the start and end of the mistake.
 
-A bare field name works if no filter has that name. `field.` in front always means the decoder's field, such as `field.kind:x`. `src/airsweeper/viewer/fields.py` lists the fields by type.
+A bare field name works for an exact value if no filter has that name. `field.` in front always means the decoder's field, such as `field.kind:x`, and numeric comparisons need it, as in `field.header.length>=12`. `src/airsweeper/viewer/fields.py` lists the fields by type.
 
 ## Rules that hold everywhere
 
