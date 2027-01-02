@@ -2058,3 +2058,73 @@ test("expanded bursts stay open across empty and non-empty search continuations"
     document.body.replaceChildren();
   }
 });
+
+test("compare with previous keeps receiver-only primary identities and rejects other senders", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [{ id: "pocsag::EX-A", scheme: "pocsag", value: "EX-A", role: "receiver" }],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:20.000Z" },
+      { name: "freq_hz", value: 153_350_000 },
+    ],
+    source: [{ name: "type", value: "pocsag" }],
+  };
+  const otherPager = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "pocsag::EX-B" };
+  const otherSender = { key: "e".repeat(64), recording: "f".repeat(32), primary_party: "pocsag::EX-SENDER" };
+  const earlierSame = { key: "1".repeat(64), recording: "2".repeat(32), primary_party: "pocsag::EX-A" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return Response.json({ items: [otherPager, otherSender, earlierSame], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, earlierSame);
+  const filter = JSON.parse(new URL(calls[0], "https://example.invalid").searchParams.get("filter"));
+  assert.deepEqual(filter.identities, [{ id: "pocsag::EX-A" }]);
+  assert.deepEqual(filter.roles, ["receiver"]);
+  assert.equal(filter.frequencies, undefined);
+});
+
+test("packet diff includes extracted decoder check groups", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const base = {
+    type: "pocsag",
+    encrypted: false,
+    heard: [{ name: "t", value: "2025-01-01T00:00:00.000Z" }, { name: "freq_hz", value: 153_350_000 }, { name: "snr_db", value: 14 }],
+    fields: [],
+    readings: [],
+  };
+  const a = {
+    ...base,
+    checks: {
+      payload: [
+        { name: "checked", label: "Payload check", value: "passed", says: "Passed" },
+        { name: "crc", label: "CRC", value: "0x1234" },
+      ],
+      corrected: [{ name: "corrected_bits", label: "Corrected bits", value: 0 }],
+      certainty: [{ name: "certainty", label: "Certainty", value: "decoded" }],
+      other: [{ name: "alternatives", label: "Alternatives", parts: [{ name: "0", label: "0", value: "ALPHA" }] }],
+    },
+  };
+  const b = {
+    ...base,
+    checks: {
+      payload: [
+        { name: "checked", label: "Payload check", value: "failed", says: "Failed" },
+        { name: "crc", label: "CRC", value: "0x5678" },
+      ],
+      corrected: [{ name: "corrected_bits", label: "Corrected bits", value: 2 }],
+      certainty: [{ name: "certainty", label: "Certainty", value: "decoded" }],
+      other: [{ name: "alternatives", label: "Alternatives", parts: [{ name: "0", label: "0", value: "BRAVO" }] }],
+    },
+  };
+  const diff = compareItems(a, b);
+  const byName = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.equal(byName["checks.corrected.corrected_bits"].status, "changed");
+  assert.equal(byName["checks.corrected.corrected_bits"].delta, 2);
+  assert.equal(byName["checks.payload.checked"].status, "changed");
+  assert.equal(byName["checks.payload.crc"].status, "changed");
+  assert.equal(byName["checks.certainty.certainty"].status, "same");
+  assert.equal(byName["checks.other.alternatives.0"].status, "changed");
+});

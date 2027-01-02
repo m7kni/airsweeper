@@ -107,12 +107,13 @@ function readingCard(part) {
 const PREVIOUS_PAGES = 20; // A page can be empty while the search is still running.
 const PRIMARY_ROLES = ["device", "sender", "source", "address-0", "address-1", "address-2"];
 const PRIMARY_ORDER = new Map(PRIMARY_ROLES.map((name, index) => [name, index]));
+const primaryRank = (role) => PRIMARY_ORDER.get(role) ?? 9;
 const textOrder = (a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0);
 
 function primaryIdentity(identities) {
   return [...identities]
-    .filter((who) => PRIMARY_ORDER.has(who.role))
-    .sort((a, b) => PRIMARY_ORDER.get(a.role) - PRIMARY_ORDER.get(b.role)
+    .filter((who) => who && !who.hidden && who.id)
+    .sort((a, b) => primaryRank(a.role) - primaryRank(b.role)
       || textOrder(a.scheme, b.scheme) || textOrder(a.value, b.value))[0];
 }
 
@@ -122,12 +123,14 @@ export async function findPrevious(found, signal) {
   const at = found.heard.find((part) => part.name === "t")?.value;
   const hzValue = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
   const primary = primaryIdentity(found.identities || []);
-  const currentParty = primary ? `${primary.scheme}::${primary.value}` : null;
+  const currentParty = primary
+    ? (primary.scheme && primary.value !== undefined ? `${primary.scheme}::${primary.value}` : primary.id)
+    : null;
   if (!at || !protocol) return { error: "This item has no time or protocol to compare." };
   const filter = { to: at, routine: true };
   if (primary) {
     filter.identities = [{ id: primary.id }];
-    filter.roles = [...PRIMARY_ROLES];
+    if (primary.role) filter.roles = PRIMARY_ORDER.has(primary.role) ? [...PRIMARY_ROLES] : [primary.role];
   } else if (Number.isFinite(hzValue)) {
     filter.types = [protocol];
     filter.frequencies = [{ hz: hzValue, tolerance: 0 }];

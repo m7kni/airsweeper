@@ -44,6 +44,25 @@ function addPositions(left, right, a, b) {
   for (const [key, part] of positionsOf(b)) right.set(key, part);
 }
 
+/** Extracted decoder check groups are separate from `fields`, so compare them under stable keys. */
+function checksOf(found) {
+  const map = new Map();
+  const groups = found?.checks;
+  if (!groups || typeof groups !== "object") return map;
+  for (const group of Object.keys(groups).sort(textOrder)) {
+    for (const part of flatten(groups[group], `checks.${group}`)) {
+      if (!part.path) continue;
+      map.set(part.path, { ...part, label: part.label || String(part.name ?? part.path) });
+    }
+  }
+  return map;
+}
+
+function addChecks(left, right, a, b) {
+  for (const [key, part] of checksOf(a)) left.set(key, part);
+  for (const [key, part] of checksOf(b)) right.set(key, part);
+}
+
 /** The extracted frame type is not in `fields`, so compare it under a stable key. */
 function addFrameType(left, right, a, b) {
   const key = "heard.frame_type";
@@ -122,7 +141,8 @@ const sameValue = (a, b) => {
   if (a?.hidden || b?.hidden) return a?.hidden === b?.hidden;
   return JSON.stringify(a?.value) === JSON.stringify(b?.value)
     && (a?.unit || "") === (b?.unit || "")
-    && (a?.scheme || "") === (b?.scheme || "");
+    && (a?.scheme || "") === (b?.scheme || "")
+    && (a?.says || "") === (b?.says || "");
 };
 
 function heard(found, name) {
@@ -147,6 +167,7 @@ export function compareItems(a, b) {
   const snrA = parseNumber(heard(a, "snr_db")?.value);
   const snrB = parseNumber(heard(b, "snr_db")?.value);
   const left = fieldsOf(a), right = fieldsOf(b);
+  addChecks(left, right, a, b);
   addFrameType(left, right, a, b);
   addIdentities(left, right, a, b);
   addPositions(left, right, a, b);
