@@ -57,7 +57,11 @@ _PROTECTED_FIELDS = frozenset(
     device_version device_medium wize_version network_id counter l6_app
     latitude longitude altitude_m speed_kmh course_deg position_format fix_time
     packet_type packet_name aes_id ges_id q_no ref_no seq_no no_of_bytes_in_last_su
-    direction registration label block_id ack more incomplete
+    direction registration label block_id ack more incomplete aircraft_address bit_rate
+    channel_type ground_station flight flight_id call_details binary text_encoding application
+    announcement station satellite les_id logical_channel mes_id mes_id_hex presentation
+    message_reference_number number_of_packets sub_address downlink_mhz address_hex shape area
+    service_name
     """.split()  # noqa: SIM905 - easier to read
 )
 

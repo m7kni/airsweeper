@@ -68,14 +68,14 @@ def _wire(frame, *, step=23):
     return rows.ravel()
 
 
-def _iq(seed, frame, *, wrong=False, prefix=419, repeat=1):
+def _iq(seed, frame, *, wrong=False, prefix=419, repeat=1, suffix=317):
     rng = np.random.default_rng(seed)
     sps = RATE // 1200
     pulse = rrc_taps(sps, 0.6, span=16)
     pulse /= np.linalg.norm(pulse)
     # The wrong control has the same carrier and marker but a different row order.
     rows = _wire(frame, step=1 if wrong else 23)
-    wire = np.r_[rng.choice((-1, 1), prefix), np.tile(rows, repeat), rng.choice((-1, 1), 317)]
+    wire = np.r_[rng.choice((-1, 1), prefix), np.tile(rows, repeat), rng.choice((-1, 1), suffix)]
     samples = np.pad(shape(wire, sps, pulse), (7, 0))
     t = np.arange(len(samples)) / RATE
     samples = samples * np.exp(2j * np.pi * (167 * t + 0.37 * t**2) + 1.1j * seed)
@@ -248,6 +248,31 @@ def test_inmarsat_preserves_satdump_results(tmp_path, monkeypatch):
     assert row["frame"] == 42 and row["services"] == 258
     assert row["frame_hex"] == packet.hex() and row["safetynet"] == []
     assert row["timing"] == "window" and row["time_window_s"] == len(samples) / RATE
+    assert "duration_s" not in row
+
+
+def test_satdump_uncertainty_window_survives_packet_events(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
+
+    packet = _bulletin()
+    _satdump(tmp_path, monkeypatch, packet.ljust(640, b"\0"))
+    samples = _iq(2, packet + _egc(), repeat=7)
+    rows = list(listen_space.read(samples, RATE, MODE))
+    assert rows
+    meta = Meta("generated", "cf32_le", RATE, 1_542_000_000, 0, "2000-01-01T00:00:00Z", "gen")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)],
+        candidate=SimpleNamespace(centre_hz=1_542_000_000, width_hz=4_000),
+        seconds=len(samples) / RATE,
+    )
+    events = packet_events(meta, channel, f"packet-{MODE}", True, rows)
+    assert events
+    duration = events[0][1]["duration_s"]
+    assert duration == pytest.approx(len(samples) / RATE, abs=0.01)
+    assert duration > 30
 
 
 def test_weak_inmarsat_cli_saves_checked_fields_and_frames(tmp_path, monkeypatch):
@@ -611,3 +636,502 @@ def test_egc_multipacket_continues_across_frames():
     assert rows2[0]["text"] == "PART ONE PART TWO"
     assert rows2[0]["packet_numbers"] == [1, 2]
     assert rows2[0]["frame_hex"] == (first + second).hex()
+
+
+def _iq_with_frame_at(seed, frame, *, at_s=10.0, seconds=20.0):
+    prefix = round(at_s * 1200)
+    suffix = round(seconds * 1200) - prefix - 64 * 162
+    assert suffix >= 0
+    return _iq(seed, frame, prefix=prefix, suffix=suffix)
+
+
+def _iq_frames(seed, frames, *, prefix=419):
+    rng = np.random.default_rng(seed)
+    sps = RATE // 1200
+    pulse = rrc_taps(sps, 0.6, span=16)
+    pulse /= np.linalg.norm(pulse)
+    rows = np.concatenate([_wire(frame) for frame in frames])
+    wire = np.r_[rng.choice((-1, 1), prefix), rows, rng.choice((-1, 1), 317)]
+    samples = np.pad(shape(wire, sps, pulse), (7, 0))
+    t = np.arange(len(samples)) / RATE
+    samples = samples * np.exp(2j * np.pi * (167 * t + 0.37 * t**2) + 1.1j * seed)
+    sigma = np.sqrt(0.5 * 10 ** (-1 / 10))
+    noise = sigma * (rng.standard_normal(len(t)) + 1j * rng.standard_normal(len(t)))
+    return (samples + noise).astype("c8")
+
+
+def _announcement(
+    logical_channel=7,
+    count=2,
+    presentation=0,
+    *,
+    mes_id=b"\x12\x34\x56",
+    sat_les=0x44,
+    service=0,
+    reference=1,
+):
+    body = (
+        mes_id
+        + bytes((sat_les, 0x20, 0xD0, service << 4, logical_channel))
+        + reference.to_bytes(3, "big")
+        + bytes((0, presentation, count, 1))
+    )
+    return _packet(bytes((0x81, len(body) + 2)) + body)
+
+
+def _message(logical_channel, sequence, payload, *, sat_les=0x44):
+    body = bytes((sat_les, logical_channel, sequence)) + payload
+    return _packet(bytes((0xAA, len(body) + 2)) + body)
+
+
+def _logical_clear(logical_channel, *, mes_id=b"\x12\x34\x56", sat_les=0x44):
+    body = mes_id + bytes((sat_les, logical_channel))
+    return _packet(bytes((0x27,)) + body)
+
+
+def test_single_ship_message_joins_across_frames_and_links_announcement():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    rows = list(listen_space.signalling(first + second, "inmarsat-c"))
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    row = messages[0]
+    assert row["text"] == "PART ONE PART TWO"
+    assert row["packet_numbers"] == [0, 1]
+    assert row["mes_id_hex"] == "123456"
+    assert row["announcement"]["message_reference_number"] == 1
+    assert row["parties"] == [
+        {"role": "receiver", "scheme": "inmarsat-mes", "value": "123456"},
+        {"role": "sender", "scheme": "inmarsat-les", "value": "1:4"},
+    ]
+    assert "incomplete" not in row
+    assert row["frame_hex"] == (_message(7, 0, b"PART ONE ") + _message(7, 1, b"PART TWO")).hex()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"mes_id": b"\x12\x34\x56"}, {"mes_id": b"\x65\x43\x21"}),
+        ({"reference": 1}, {"reference": 2}),
+    ],
+    ids=["recipient", "message-reference"],
+)
+def test_single_ship_changed_announcement_flushes_previous_message(first, second):
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2, **first) + _message(7, 0, b"OLD ")).ljust(
+        640, b"\0"
+    )
+    changed = (_announcement(count=2, **second) + _message(7, 1, b"NEW")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(start), *parser.parse_frame(changed), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "OLD "
+    assert old["mes_id_hex"] == first.get("mes_id", b"\x12\x34\x56").hex().upper()
+    assert old["message_reference_number"] == first.get("reference", 1)
+    assert old["packet_numbers"] == [0]
+    assert old["incomplete"] is True
+    assert old["payload_state"] == "incomplete"
+    assert old["payload_reason"] == "announcement changed"
+    assert new["text"] == "NEW"
+    assert new["mes_id_hex"] == second.get("mes_id", b"\x12\x34\x56").hex().upper()
+    assert new["message_reference_number"] == second.get("reference", 1)
+    assert new["packet_numbers"] == [1]
+    assert new["payload_reason"] == "missing message packet"
+
+
+def test_single_ship_late_announcement_completes_buffered_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    packets = (_bulletin() + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO")).ljust(640, b"\0")
+    late = _announcement(count=2).ljust(640, b"\0")
+    changed = _announcement(count=2, reference=2).ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(packets),
+        *parser.parse_frame(late),
+        *parser.parse_frame(changed),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["text"] == "ONE TWO"
+    assert message["packet_numbers"] == [0, 1]
+    assert message["mes_id_hex"] == "123456"
+    assert message["message_reference_number"] == 1
+    assert "incomplete" not in message
+    assert "payload_state" not in message
+    assert "payload_reason" not in message
+
+
+def test_single_ship_repeated_announcement_keeps_joining_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2) + _message(7, 0, b"OLD ")).ljust(640, b"\0")
+    repeat = (_announcement(count=2) + _message(7, 1, b"NEW")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(start), *parser.parse_frame(repeat), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    assert messages[0]["text"] == "OLD NEW"
+    assert messages[0]["packet_numbers"] == [0, 1]
+    assert "incomplete" not in messages[0]
+
+
+def test_single_ship_logical_clear_flushes_assembly_and_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2) + _message(7, 0, b"OLD ")).ljust(640, b"\0")
+    cleared = _logical_clear(7).ljust(640, b"\0")
+    after = _message(7, 1, b"NEW").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(start),
+        *parser.parse_frame(cleared),
+        *parser.parse_frame(after),
+        *parser.flush(),
+    ]
+    clear_rows = [row for row in rows if row["variant"] == "logical-channel-clear"]
+    assert len(clear_rows) == 1
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "OLD "
+    assert old["packet_numbers"] == [0]
+    assert old["mes_id_hex"] == "123456"
+    assert old["incomplete"] is True
+    assert old["payload_state"] == "incomplete"
+    assert old["payload_reason"] == "logical channel cleared"
+    assert new["text"] == "NEW"
+    assert new["packet_numbers"] == [1]
+    assert "mes_id_hex" not in new
+    assert "announcement" not in new
+    assert "parties" not in new
+
+
+def test_single_ship_unannounced_dollar_text_is_not_binary():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    frame = (_bulletin() + _message(7, 0, b"PRICE $100")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(frame), *parser.flush()]
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "PRICE $100"
+    assert message["presentation"] == 0
+    assert "binary" not in message
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing announcement"
+
+
+def test_single_ship_unannounced_suffix_is_incomplete():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    frame = (_bulletin() + _message(7, 5, b"LATE PART")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(frame), *parser.flush()]
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "LATE PART"
+    assert message["packet_numbers"] == [5]
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing message packet"
+
+
+def test_single_ship_identical_retransmission_keeps_pending_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO ")
+    ).ljust(640, b"\0")
+    retransmit = _message(7, 1, b"TWO ").ljust(640, b"\0")
+    last = _message(7, 2, b"THREE").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(retransmit),
+        *parser.parse_frame(last),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["text"] == "ONE TWO THREE"
+    assert message["packet_numbers"] == [0, 1, 2]
+    assert "incomplete" not in message
+    assert (
+        message["frame_hex"]
+        == (_message(7, 0, b"ONE ") + _message(7, 1, b"TWO ") + _message(7, 2, b"THREE")).hex()
+    )
+
+
+def test_single_ship_changed_retransmission_starts_new_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO ")
+    ).ljust(640, b"\0")
+    changed = _message(7, 1, b"TWO?").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(changed),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "ONE TWO "
+    assert old["packet_numbers"] == [0, 1]
+    assert old["incomplete"] is True
+    assert old["payload_reason"] == "new message on logical channel"
+    assert new["text"] == "TWO?"
+    assert new["packet_numbers"] == [1]
+    assert new["incomplete"] is True
+    assert new["payload_reason"] == "missing message packet"
+    assert "mes_id_hex" not in new
+    assert "announcement" not in new
+    assert "parties" not in new
+
+
+def test_single_ship_completed_message_retires_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [*parser.parse_frame(first), *parser.parse_frame(second), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    one, two = messages
+    assert one["text"] == "FIRST"
+    assert one["mes_id_hex"] == "123456"
+    assert one["message_reference_number"] == 1
+    assert "incomplete" not in one
+    assert two["text"] == "SECOND"
+    assert two["packet_numbers"] == [0]
+    assert two["incomplete"] is True
+    assert two["payload_state"] == "incomplete"
+    assert two["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in two
+    assert "message_reference_number" not in two
+    assert "announcement" not in two
+    assert "parties" not in two
+
+
+def test_single_ship_completed_message_ignores_duplicate_retransmit_and_repeat_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    retransmit = (_announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(retransmit),
+        *parser.parse_frame(second),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    assert messages[0]["text"] == "FIRST"
+    assert "incomplete" not in messages[0]
+    assert messages[1]["text"] == "SECOND"
+    assert messages[1]["incomplete"] is True
+    assert messages[1]["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in messages[1]
+    assert "announcement" not in messages[1]
+
+
+def test_single_ship_late_announcement_retires_after_completing_buffered_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    late = _announcement(count=1).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(late),
+        *parser.parse_frame(second),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    assert messages[0]["text"] == "FIRST"
+    assert messages[0]["mes_id_hex"] == "123456"
+    assert "incomplete" not in messages[0]
+    assert messages[1]["text"] == "SECOND"
+    assert messages[1]["incomplete"] is True
+    assert messages[1]["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in messages[1]
+    assert "announcement" not in messages[1]
+
+
+def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():
+    packets = (
+        _bulletin()
+        + _message(7, 0, bytes((0x14, 0x01)))
+        + _message(7, 1, bytes((0x12, 0x12, 0x18)))
+    )
+    announcement = _announcement(presentation=6)
+    frame = (packets + announcement).ljust(640, b"\0")
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "HELLO"
+    assert message["text_encoding"] == "ita2"
+    assert message["mes_id_hex"] == "123456"
+    assert message["packet_numbers"] == [0, 1]
+
+
+def test_single_ship_missing_part_is_marked_incomplete():
+    frame = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 2, b"THREE")
+    ).ljust(640, b"\0")
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["packet_numbers"] == [0, 2]
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing message packet"
+    assert message["frame_hex"] == (_message(7, 0, b"ONE ") + _message(7, 2, b"THREE")).hex()
+
+
+def test_single_ship_bad_checksum_is_skipped_and_rest_is_incomplete():
+    damaged = bytearray(_message(7, 1, b"TWO"))
+    damaged[4] ^= 0x01
+    frame = (_bulletin() + _announcement(count=2) + _message(7, 0, b"ONE ") + bytes(damaged)).ljust(
+        640, b"\0"
+    )
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    assert messages[0]["packet_numbers"] == [0]
+    assert messages[0]["incomplete"] is True
+    assert messages[0]["payload_reason"] == "missing message packet"
+
+
+def test_single_ship_binary_keeps_clear_headers_and_payload():
+    payload = bytes((0x00, 0x01, 0x02, 0x03))
+    frame = (_bulletin() + _announcement(count=1, presentation=7) + _message(7, 0, payload)).ljust(
+        640, b"\0"
+    )
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["presentation"] == 7 and message["binary"] is True
+    assert "text" not in message
+    assert message["payload_hex"] == payload.hex()
+    assert message["mes_id_hex"] == "123456" and message["logical_channel"] == 7
+    assert message["frame_hex"] == _message(7, 0, payload).hex()
+
+
+def test_strong_and_weak_inmarsat_c_readings_give_the_same_fields():
+    frame = (
+        _bulletin() + _announcement(count=2) + _message(7, 0, b"HELLO ") + _message(7, 1, b"WORLD")
+    ).ljust(640, b"\0")
+    strong = list(listen_space.signalling(frame, "inmarsat-c"))
+    weak = [row for _, _, row in listen_inmarsat.read(_iq(2, frame), RATE)]
+    assert len(strong) == len(weak) == 3
+    for expected, actual in zip(strong, weak, strict=True):
+        for key in ("timing", "time_window_s", "duration_s"):
+            actual.pop(key)
+        assert actual == expected
+    message = next(row for row in weak if row["variant"] == "message")
+    assert message["text"] == "HELLO WORLD"
+    assert message["mes_id_hex"] == "123456"
+
+
+def test_strong_and_weak_inmarsat_c_join_across_frames():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    strong = list(listen_space.signalling(first + second, "inmarsat-c"))
+    weak = [row for _, _, row in listen_inmarsat.read(_iq_frames(2, [first, second]), RATE)]
+    strong_messages = [row for row in strong if row["variant"] == "message"]
+    weak_messages = [row for row in weak if row["variant"] == "message"]
+    assert len(strong_messages) == len(weak_messages) == 1
+    for key in ("timing", "time_window_s", "duration_s"):
+        weak_messages[0].pop(key)
+    assert weak_messages[0] == strong_messages[0]
+
+
+def test_native_inmarsat_frame_window_is_relative_to_onset():
+    samples = _iq_with_frame_at(2, _bulletin())
+    ((delay, check, row),) = listen_inmarsat.read(samples, RATE)
+    assert check == "Fletcher-16" and row["variant"] == "bulletin"
+    assert delay == pytest.approx(10.0, abs=0.01)
+    assert row["timing"] == "window"
+    # An STD-C frame lasts 8.64 seconds, and the event window starts at delay.
+    assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+    assert row["duration_s"] == pytest.approx(row["time_window_s"], abs=0.01)
+    assert delay + row["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_inmarsat_flush_window_is_relative_to_onset():
+    fragment = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"INVENTED", sequence=20, packet_number=1, continuation=True
+    )
+    frame = _bulletin() + fragment + _announcement(count=2) + _message(7, 0, b"PART ONE ")
+    samples = _iq_with_frame_at(2, frame)
+    rows = list(listen_inmarsat.read(samples, RATE))
+    flushed = [row for _, _, row in rows if row["variant"] in ("SafetyNET", "message")]
+    assert {row["variant"] for row in flushed} == {"SafetyNET", "message"}
+    for delay, check, row in rows:
+        assert check == "Fletcher-16" and row["timing"] == "window"
+        assert delay == pytest.approx(10.0, abs=0.01)
+        assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+        assert row["duration_s"] == pytest.approx(row["time_window_s"], abs=0.01)
+        assert delay + row["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_joined_message_keeps_first_fragment_onset_and_window():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    samples = _iq_frames(2, [first, second])
+    rows = list(listen_inmarsat.read(samples, RATE))
+    messages = [(delay, row) for delay, _, row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    delay, message = messages[0]
+    assert message["text"] == "PART ONE PART TWO"
+    assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
+    assert message["time_window_s"] == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    assert message["duration_s"] == pytest.approx(message["time_window_s"], abs=0.01)
+    assert delay + message["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_joined_message_keeps_assembled_harvest_duration():
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
+
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    samples = _iq_frames(2, [first, second])
+    rows = list(listen_inmarsat.read(samples, RATE))
+    ((delay, _, row),) = [(d, check, r) for d, check, r in rows if r["variant"] == "message"]
+    assert row["duration_s"] == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    meta = Meta("generated", "cf32_le", RATE, 1_542_000_000, 0, "2000-01-01T00:00:00Z", "gen")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)],
+        candidate=SimpleNamespace(centre_hz=1_542_000_000, width_hz=4_000),
+        seconds=len(samples) / RATE,
+    )
+    events = packet_events(meta, channel, f"packet-{MODE}", True, rows)
+    ((kind, event),) = [
+        (kind, item)
+        for kind, item in events
+        if kind == "messages" and item["decoded"].get("variant") == "message"
+    ]
+    assert kind == "messages"
+    assert event["decoded"]["text"] == "PART ONE PART TWO"
+    duration = event["duration_s"]
+    assert duration == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    assert event["sample_offset"] / RATE == pytest.approx(delay, abs=0.002)
+    assert event["sample_offset"] / RATE == pytest.approx(0.35, abs=0.01)
+    # The event span must reach the end of the second frame, where the final fragment ends.
+    assert event["sample_offset"] / RATE + duration == pytest.approx(
+        delay + 2 * listen_inmarsat._FRAME_S, abs=0.01
+    )

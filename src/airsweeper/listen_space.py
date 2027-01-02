@@ -16,9 +16,17 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
 
 NAME = "listen_space"
-VERSION = 6
+VERSION = 7
 BAND_VERSION = 6  # Standalone Iridium reads the band and expanded IMS/ISY/IRA messages.
-MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
+MODES = (
+    "orbcomm",
+    "inmarsat-c",
+    *listen_aero.MODES,
+    "iridium",
+    "sat-telemetry",
+    "lrpt",
+    "hrpt",
+)
 
 # A stalled tool may leave no diagnostic. Keep a time limit for those runs.
 _TRY_SECONDS = 150
@@ -121,7 +129,7 @@ def _run(args, work, data=None):
 
 
 def _satdump_pipeline_args(pipeline, source, work, params):
-    if pipeline == listen_aero.PIPELINE:
+    if pipeline in listen_aero._PIPELINES.values():
         # The file adapter has a fixed input name, rate and working directory.
         return [listen_aero.PROGRAM, pipeline]
     style = os.getenv("SATDUMP_PIPELINE_STYLE", "pipeline")
@@ -370,7 +378,7 @@ def _one(work, suffix):
     return paths[0]
 
 
-def _aero(iq, rate):
+def _aero(iq, rate, mode=listen_aero.MODE):
     from math import gcd
 
     if rate <= 0 or iq.ndim != 1:
@@ -386,10 +394,13 @@ def _aero(iq, rate):
         work = Path(tmp)
         source = work / listen_aero.INPUT
         iq.astype("<c8", copy=False).tofile(source)
-        _run(_satdump_pipeline_args(listen_aero.PIPELINE, source, work, ()), work)
+        _run(
+            _satdump_pipeline_args(listen_aero.mode_pipeline(mode), source, work, ()),
+            work,
+        )
         rows = [
             dict(fields, timing="window", time_window_s=duration)
-            for fields in listen_aero.parse_output(work)
+            for fields in listen_aero.parse_output(work, mode=mode)
         ]
     for fields in rows:
         yield 0.0, "Aero signal unit CRC-16", fields
@@ -425,7 +436,11 @@ def _satdump_inmarsat(iq, rate):
             yield (
                 0.0,
                 "Fletcher-16",
-                dict(item, timing="window", time_window_s=len(iq) / rate),
+                dict(
+                    item,
+                    timing="window",
+                    time_window_s=len(iq) / rate,
+                ),
             )
 
 
@@ -468,8 +483,8 @@ def read(
     if mode == "iridium":
         yield from _iridium(iq, rate, centre, band_width)
         return
-    if mode == listen_aero.MODE:
-        yield from _aero(iq, rate)
+    if mode in listen_aero.MODES:
+        yield from _aero(iq, rate, mode)
         return
     if mode == "inmarsat-c":
         yield from _inmarsat(iq, rate)
