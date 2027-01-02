@@ -2146,3 +2146,97 @@ def test_packet_export_applies_protection_filter(exports: Exports) -> None:
         "/api/v1/exports/packets", json={"type": "ax25", "protection": "weak"}
     )
     assert bad.status_code == 400
+
+
+def test_packet_export_matches_list_for_every_screen_filter(exports: Exports) -> None:
+    _load_extra(
+        exports,
+        "packet-export-filters",
+        [
+            (
+                "meshtastic",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "check": "example",
+                    "snr_db": 14,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "source": "EX-MS1",
+                        "destination": "EX-MS2",
+                        "portnum": 3,
+                        "hop_limit": 2,
+                        "text": "Example mesh text",
+                        "frame_hex": "aabbcc",
+                    },
+                    "parties": [
+                        {"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"},
+                        {"scheme": "meshtastic", "value": "EX-MS2", "role": "receiver"},
+                    ],
+                    "measurements": [{"name": "temperature_C", "unit": "°C", "value": 21.5}],
+                },
+            ),
+            (
+                "ramses2",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "check": "example",
+                    "snr_db": 8,
+                    "decoded": {"opcode": "02", "addresses": ["EX-A"], "variant": "sum-zero"},
+                    "parties": [{"scheme": "ramses2", "value": "EX-A", "role": "address-0"}],
+                },
+            ),
+            (
+                "zwave",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "check": "example",
+                    "snr_db": 20,
+                    "decoded": {"home": "01020304", "source": 1, "destination": 5},
+                    "parties": [{"scheme": "zwave", "value": "01020304/1", "role": "sender"}],
+                },
+            ),
+        ],
+    )
+    cases = [
+        {"type": "meshtastic", "q": "Example mesh"},
+        {"type": "meshtastic", "id": "EX-MS1"},
+        {"type": "meshtastic", "id": "meshtastic::EX-MS1"},
+        {"type": "zwave", "snr_min": "19"},
+        {"type": "ramses2", "field.opcode": "02"},
+        {"type": "meshtastic", "field.portnum": "3"},
+        {"type": "meshtastic", "field.hop_limit>=": "2"},
+        {"type": "zwave", "field.home": "01020304"},
+        {"type": "ramses2", "field.addresses": "EX-A"},
+        {"type": "meshtastic", "protection": "clear"},
+    ]
+    document = exports.client.get("/api/v1/openapi.json").json()
+    schema = document["paths"]["/api/v1/exports/packets"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+    validator = Draft202012Validator(document).evolve(schema=schema)
+    for filters in cases:
+        validator.validate(filters)
+        listed = exports.client.get("/api/v1/packets", params=filters)
+        assert listed.status_code == 200, listed.text
+        shown = listed.json()["items"]
+        assert shown, f"{filters} should match an invented packet"
+        reply = exports.client.post("/api/v1/exports/packets", json=filters)
+        assert reply.status_code == 200, reply.text
+        frozen = reply.json()
+        assert frozen["items"] == len(shown), filters
+        made = exports.ask(format="json", selection=frozen["selection"])
+        assert exports.claim() == UUID(made["id"])
+        rows = json.loads(exports.finish(made))["items"]
+        assert [row["key"] for row in rows] == [row["key"] for row in shown]
+    assert not validator.is_valid({"nope": "x"})
+    for bad in (
+        {"snr_min": "nan"},
+        {"field.bad name": "1"},
+        {"field.hop_limit>=": "many"},
+        {"field.": "1"},
+        {"field.opcode": ""},
+    ):
+        assert exports.client.post("/api/v1/exports/packets", json=bad).status_code == 400, bad

@@ -565,8 +565,21 @@ OPERATIONS = {
                 "protection": enum(*content.TIERS),
                 "from": S,
                 "to": S,
+                "q": S
+                | {"description": "Words to find in clear decoded fields, text or protocol."},
+                "id": S | {"description": "A whole identity or its value."},
+                "snr_min": S | {"description": "Minimum signal-to-noise ratio in dB."},
             }
-        ),
+        )
+        | {
+            "patternProperties": {
+                "^field\\.": S
+                | {
+                    "description": "Decoder field equality or numeric comparison: name, "
+                    "name>=N, name>N, name<=N or name<N."
+                }
+            }
+        },
         description="Freeze every packet that matches the packet filters into a selection for an export.",
     ),
     "GET /exports/{id}": op(ref("Export")),
