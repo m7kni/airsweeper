@@ -59,7 +59,16 @@ def _streams(channel: Channel, baud: int) -> Iterable[bytes]:
             samples = resample_poly(iq, target // divisor, rate // divisor)
             phase = np.angle(samples[1:] * samples[:-1].conj())
             track = uniform_filter1d(phase, _SPS)
-            track -= np.median(track)
+            active = channel.active[start:stop]
+            positions = np.arange(samples.size) * active.size // samples.size
+            on = active[np.minimum(positions, active.size - 1)]
+            on = on[:-1] & on[1:]
+            edges = np.flatnonzero(np.diff(np.concatenate(([0], on.view(np.int8), [0]))))
+            if edges.size:
+                for begin, end in edges.reshape(-1, 2).tolist():
+                    track[begin:end] -= np.median(track[begin:end])
+            else:
+                track -= np.median(track)
             for offset in range(_SPS):
                 signs = (track[offset::_SPS] > 0).astype(np.uint8).tobytes()
                 yield signs
@@ -87,7 +96,7 @@ def _tetrapol_framed(bits: bytes) -> bool:
 
 class Tetrapol:
     name = "tetrapol"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("tetrapol",)
     needs: tuple[str, ...] = ()
@@ -103,7 +112,7 @@ class Tetrapol:
 
 class ProVoice:
     name = "provoice"
-    version = 2
+    version = 3
     scope: Literal["channel"] = "channel"
     types = ("provoice",)
     needs: tuple[str, ...] = ()
