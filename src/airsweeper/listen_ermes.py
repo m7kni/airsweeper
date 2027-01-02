@@ -22,7 +22,6 @@ from airsweeper.model import Candidate, Span
 NAME = "ermes"
 VERSION = 4
 MODES = ("ermes",)
-RATE = 50_000
 _BAUD = Ermes.BAUD
 _SYNC = np.array([int(x) * 3 for x in Ermes.START], dtype=np.uint8)
 _GRAY = np.array([0, 1, 3, 2], dtype=np.uint8)
