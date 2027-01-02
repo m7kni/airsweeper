@@ -376,6 +376,40 @@ def test_pr_browser_tool_selection(
         ),
         (
             "pull_request",
+            ("src/airsweeper/viewer/static/screens/trunked.js",),
+            "smoke",
+            "table_downloads,trunked",
+        ),
+        (
+            "pull_request",
+            ("src/airsweeper/viewer/static/screens/messages.js",),
+            "smoke",
+            "messages,report_pictures",
+        ),
+        (
+            "pull_request",
+            ("src/airsweeper/viewer/static/screens/packets.js",),
+            "smoke",
+            "packet_diff,packet_export,protocol_cards",
+        ),
+        (
+            "pull_request",
+            (
+                "src/airsweeper/viewer/static/screens/calls.js",
+                "src/airsweeper/viewer/static/screens/packets.js",
+                "src/airsweeper/viewer/static/screens/messages.js",
+            ),
+            "full",
+            "",
+        ),
+        (
+            "merge_group",
+            ("src/airsweeper/viewer/static/screens/trunked.js",),
+            "full",
+            "",
+        ),
+        (
+            "pull_request",
             tuple(f"tools/viewer/check_s{i}.py" for i in range(7)),
             "full",
             "",
@@ -419,6 +453,22 @@ def test_pr_changed_browser_checks_output(
     flags = dict(line.split("=", 1) for line in out.splitlines())
     assert flags["browser"] == expected_browser
     assert flags["browser_checks"] == expected_checks
+
+
+def test_viewer_coupled_checks_all_exist() -> None:
+    """Every coupled viewer file and check name must match a real file in the checkout."""
+    from tools.ci_scope import VIEWER_COUPLED_CHECKS
+
+    root = WORKFLOW.parents[2]
+    assert VIEWER_COUPLED_CHECKS
+    for source, checks in VIEWER_COUPLED_CHECKS.items():
+        assert (root / source).is_file(), f"missing coupled viewer source: {source}"
+        assert 1 <= len(checks) <= 3, (
+            f"{source} maps too many checks for single-screen smoke: {checks}"
+        )
+        for name in checks:
+            check_file = root / f"tools/viewer/check_{name}.py"
+            assert check_file.is_file(), f"missing coupled viewer check: {check_file}"
 
 
 @pytest.mark.parametrize(

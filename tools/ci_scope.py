@@ -653,6 +653,70 @@ def bench_families_for(path: str) -> set[str] | None:
     return None
 
 
+# Shared and screen viewer scripts coupled to specific browser checks on PRs.
+# Keep each entry small (1-3 checks) so single-screen PRs stay on viewer-smoke
+# (<= 6 checks), while broad shared-shell PRs promote naturally to full 4-shard
+# viewer-browser.
+VIEWER_COUPLED_CHECKS: dict[str, set[str]] = {
+    "src/airsweeper/viewer/static/core/bursts.js": {"packet_diff"},
+    "src/airsweeper/viewer/static/core/packet-diff.js": {"packet_diff"},
+    "src/airsweeper/viewer/static/core/panel.js": {"detail_playback", "clearview_access"},
+    "src/airsweeper/viewer/static/core/player.js": {"detail_playback", "player_shortcuts"},
+    "src/airsweeper/viewer/static/core/results.js": {"results", "receptions", "packet_diff"},
+    "src/airsweeper/viewer/static/core/suggestions.js": {"suggestions", "suggested_names"},
+    "src/airsweeper/viewer/static/core/table_export.js": {"table_downloads", "packet_export"},
+    "src/airsweeper/viewer/static/panel/identities.js": {
+        "suggestions",
+        "identity_controls",
+        "release",
+    },
+    "src/airsweeper/viewer/static/panel/sequence.js": {"packet_diff"},
+    "src/airsweeper/viewer/static/panel/summary.js": {
+        "detail_playback",
+        "clearview_access",
+        "protection_tiers",
+    },
+    "src/airsweeper/viewer/static/screens/alerts.js": {"alerts", "alert_inbox"},
+    "src/airsweeper/viewer/static/screens/calls.js": {
+        "calls",
+        "calls_layout",
+        "clearview_access",
+    },
+    "src/airsweeper/viewer/static/screens/collections.js": {
+        "collections",
+        "collection_health",
+    },
+    "src/airsweeper/viewer/static/screens/devices.js": {
+        "devices",
+        "device_directory",
+        "receptions",
+    },
+    "src/airsweeper/viewer/static/screens/messages.js": {"messages", "report_pictures"},
+    "src/airsweeper/viewer/static/screens/packets.js": {
+        "protocol_cards",
+        "packet_diff",
+        "packet_export",
+    },
+    "src/airsweeper/viewer/static/screens/pictures.js": {"pictures", "report_pictures"},
+    "src/airsweeper/viewer/static/screens/recordings.js": {
+        "recordings",
+        "recording_controls",
+    },
+    "src/airsweeper/viewer/static/screens/rules.js": {"rules", "rule_toggle"},
+    "src/airsweeper/viewer/static/screens/search.js": {"search_tabs", "receptions"},
+    "src/airsweeper/viewer/static/screens/shared/call-groups.js": {
+        "calls",
+        "calls_layout",
+    },
+    "src/airsweeper/viewer/static/screens/sweep.js": {"sweep", "sweep_history"},
+    "src/airsweeper/viewer/static/screens/tags/suggestions.js": {
+        "suggestions",
+        "suggested_names",
+    },
+    "src/airsweeper/viewer/static/screens/trunked.js": {"trunked", "table_downloads"},
+}
+
+
 def browser_tool(path: str) -> bool:
     """Whether a path is part of the browser test harness or CI selection."""
     return path in {
@@ -672,7 +736,8 @@ def scope() -> tuple[set[str], set[str], set[str]]:
 
     Returns (selected_jobs, bench_families, browser_checks).
     Empty bench_families means all 6 bench shards; browser_checks names changed
-    tools/viewer/check_*.py modules to run beside viewer-smoke on pull_request.
+    tools/viewer/check_*.py modules and coupled viewer checks to run beside
+    viewer-smoke on pull_request.
     """
     event = os.environ["EVENT"]
     if event == "schedule" and os.environ.get("PROOF") == "success:" + os.environ["GITHUB_SHA"]:
@@ -776,6 +841,8 @@ def scope() -> tuple[set[str], set[str], set[str]]:
             and (m := re.fullmatch(r"tools/viewer/check_([A-Za-z0-9_]+)\.py", path))
         ):
             browser_checks.add(m[1])
+        if event == "pull_request" and kind in {b"A", b"M"} and path in VIEWER_COUPLED_CHECKS:
+            browser_checks.update(VIEWER_COUPLED_CHECKS[path])
         needs = jobs(path, kind.decode())
         if "browser" in needs and (
             path.startswith(("src/airsweeper/viewer/static/", "tools/viewer/"))
