@@ -42,6 +42,7 @@ SHORTEST_S = 0.25
 BAND_HZ = 1_250_000.0  # every useful symbol length is a whole number of samples at this rate
 SMOOTH_HZ = 20_000.0
 CONTRAST = 8.0  # noise reaches this about once in 1e19 tries
+EDGE_HZ = 120_000  # short dips closed in extent(), and the shoulder a wide cell owns
 LEAST_ALIKE = 0.15
 
 
@@ -222,7 +223,7 @@ def extent(
     top, bottom = float(np.percentile(level[a:b], 90)), float(level.min())
     on = level > top - np.clip((top - bottom) / 2, 2.0, 4.0)
     # close short dips, which fading and idle carriers make, but not the gap between two channels
-    gap = round(120_000 / survey.bin_hz)
+    gap = round(EDGE_HZ / survey.bin_hz)
     edges = np.flatnonzero(np.diff(np.concatenate([[0], on.astype(np.int8), [0]])))
     runs: list[list[int]] = []
     for start, stop in edges.reshape(-1, 2).tolist():
@@ -280,7 +281,7 @@ def attach(subject: SliceSubject, new: Candidate) -> Candidate:
     return new
 
 
-def _covered_extent(survey: Survey, core: Candidate, measured: Candidate) -> tuple[int, int] | None:
+def covered_extent(survey: Survey, core: Candidate, measured: Candidate) -> tuple[int, int] | None:
     """Use the measured edges, but stop before a separate peak in either extension."""
     if core.low_hz <= measured.low_hz and measured.high_hz <= core.high_hz:
         return None  # no extension beyond the existing bounds
@@ -703,7 +704,7 @@ class Ofdm:
         score = score_db(20 * float(np.log10(prefix.contrast / CONTRAST)))
         where = attach(look.subject, place)
         # Keep the search candidate as the owner, without losing the measured edge strips.
-        covers = _covered_extent(look.survey, where, place) if type_id in {"dab", "ofdm"} else None
+        covers = covered_extent(look.survey, where, place) if type_id in {"dab", "ofdm"} else None
         return Evidence(type_id, Certainty.MEASURED, score, facts, where, covers=covers)
 
 
