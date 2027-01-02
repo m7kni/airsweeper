@@ -13,6 +13,7 @@ from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import match
 
 _MAX_REVIEW = 200
 _MAX_COUNT = 10_000
@@ -40,6 +41,7 @@ async def suggestions(request: Request) -> JSONResponse:
         raise Problem("bad_source", "Give an evidence source of up to 200 characters.")
     if support not in ("", "name", "context") or (matches and review):
         raise Problem("bad_support", "Filter the review queue by name or background only.")
+    page = _MAX_REVIEW + 1
     values = {
         "subject": subject,
         "matching": bool(matches),
@@ -47,7 +49,8 @@ async def suggestions(request: Request) -> JSONResponse:
         "source": source,
         "support": support,
         "context": support == "context",
-        "limit": _MAX_REVIEW + 1 if review else None,
+        "limit": page if review else None,
+        "offset": 0,
     }
     reply: dict[str, Any] = {
         "writable": bool(request.app.state.settings.edit_dsn),
@@ -62,32 +65,55 @@ async def suggestions(request: Request) -> JSONResponse:
             if matches:
                 return JSONResponse(reply)
             raise Problem("not_migrated", "Run the viewer migration to use suggestions.", 503)
-        await rows.execute(
-            f"""SELECT t.subject,t.uses,t.frames,n.name,
-                count(c.id) AS count,(array_agg(c.proposal->>'name' ORDER BY c.priority))[1] AS possible
-            FROM viewer.name_target t LEFT JOIN viewer.name n ON n.identity=t.subject
-            LEFT JOIN viewer.open_candidate c ON c.subject=t.subject AND {_FILTER}
-            WHERE (%(subject)s::text IS NULL OR t.subject=%(subject)s)
-                AND (NOT %(matching)s OR t.subject=ANY(%(matches)s) OR t.tunings && %(matches)s::text[])
-            GROUP BY t.subject,n.name
-            HAVING count(c.id)>0 OR (%(matching)s AND n.name IS NOT NULL)
-            ORDER BY t.uses DESC,t.frames DESC,t.subject LIMIT %(limit)s""".encode(),
-            values,
-        )
-        found = await rows.fetchall()
-        if subject and found:
+        found = []
+        saved: dict[str, str] = {}
+        while True:
             await rows.execute(
-                f"""SELECT id::text,proposal FROM viewer.open_candidate c
-                WHERE subject=%(subject)s AND {_FILTER} ORDER BY priority LIMIT %(limit)s""".encode(),
+                f"""SELECT t.subject,t.uses,t.frames,n.name,
+                    count(c.id) AS count,(array_agg(c.proposal->>'name' ORDER BY c.priority))[1] AS possible
+                FROM viewer.name_target t LEFT JOIN viewer.name n ON n.identity=t.subject
+                LEFT JOIN viewer.open_candidate c ON c.subject=t.subject AND {_FILTER}
+                WHERE (%(subject)s::text IS NULL OR t.subject=%(subject)s)
+                    AND (NOT %(matching)s OR t.subject=ANY(%(matches)s) OR t.tunings && %(matches)s::text[])
+                GROUP BY t.subject,n.name
+                HAVING count(c.id)>0 OR (%(matching)s AND n.name IS NOT NULL)
+                ORDER BY t.uses DESC,t.frames DESC,t.subject
+                LIMIT %(limit)s OFFSET %(offset)s""".encode(),
                 values,
             )
-            choices = []
-            async for row in rows:
-                proposal = row["proposal"]
-                if not review:
-                    proposal.pop("imported_at", None)
-                choices.append(proposal | {"id": row["id"]})
-            found[0]["candidates"] = choices[:_MAX_REVIEW] if review else choices
+            batch = await rows.fetchall()
+            if batch:
+                saved.update(await match.names(conn, [row["subject"] for row in batch]))
+            for row in batch:
+                canonical = match.name_aliases(row["subject"])[0]
+                if canonical in saved:
+                    if not matches:
+                        continue
+                    row["name"] = saved[canonical]
+                    row["count"] = 0
+                    row["possible"] = None
+                found.append(row)
+            # Skip named protocol aliases before deciding the review page and its `more` flag.
+            if not review or len(found) > _MAX_REVIEW or len(batch) < page:
+                break
+            values["offset"] += len(batch)
+        if subject and found:
+            canonical = match.name_aliases(found[0]["subject"])[0]
+            if canonical in saved:
+                found[0]["candidates"] = []
+            else:
+                await rows.execute(
+                    f"""SELECT id::text,proposal FROM viewer.open_candidate c
+                    WHERE subject=%(subject)s AND {_FILTER} ORDER BY priority LIMIT %(limit)s""".encode(),
+                    values,
+                )
+                choices = []
+                async for row in rows:
+                    proposal = row["proposal"]
+                    if not review:
+                        proposal.pop("imported_at", None)
+                    choices.append(proposal | {"id": row["id"]})
+                found[0]["candidates"] = choices[:_MAX_REVIEW] if review else choices
         if review:
             reply["more"] = bool(
                 len(found) > _MAX_REVIEW or (subject and found and found[0]["count"] > _MAX_REVIEW)
@@ -99,18 +125,37 @@ async def suggestions(request: Request) -> JSONResponse:
 async def overview(request: Request) -> JSONResponse:
     """Count open name candidates, including background evidence, without returning their content."""
     count = 0
+    more = False
+    page = _MAX_COUNT + 1
     async with tables(request.app.state.db.read(2)) as conn:
         if await refresh.existing(conn, "viewer.open_candidate"):
-            row = await (
-                await conn.execute(
-                    "SELECT count(*) FROM (SELECT 1 FROM viewer.open_candidate LIMIT %s) capped",
-                    (_MAX_COUNT + 1,),
-                )
-            ).fetchone()
-            if row:
-                (count,) = row
+            after: UUID | None = None
+            while True:
+                if after is None:
+                    rows = await conn.execute(
+                        "SELECT id,subject FROM viewer.open_candidate ORDER BY id LIMIT %s",
+                        (page,),
+                    )
+                else:
+                    rows = await conn.execute(
+                        "SELECT id,subject FROM viewer.open_candidate WHERE id>%s ORDER BY id LIMIT %s",
+                        (after, page),
+                    )
+                batch = await rows.fetchall()
+                if not batch:
+                    break
+                saved = await match.names(conn, [subject for _, subject in batch])
+                for _, subject in batch:
+                    if match.name_aliases(subject)[0] not in saved:
+                        count += 1
+                        if count > _MAX_COUNT:
+                            more = True
+                            break
+                if more or len(batch) < page:
+                    break
+                after = batch[-1][0]
     reply = {"open_count": min(count, _MAX_COUNT)}
-    return JSONResponse(reply | ({"more": True} if count > _MAX_COUNT else {}))
+    return JSONResponse(reply | ({"more": True} if more else {}))
 
 
 async def preview(request: Request) -> JSONResponse:
@@ -127,6 +172,8 @@ async def preview(request: Request) -> JSONResponse:
             "SELECT 1 FROM viewer.open_candidate WHERE subject=%s LIMIT 1", (str(subject),)
         )
         if not await exists.fetchone():
+            return JSONResponse({"calls": []})
+        if match.name_aliases(str(subject))[0] in await match.names(conn, [str(subject)]):
             return JSONResponse({"calls": []})
         # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
         events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"
@@ -181,14 +228,18 @@ async def refuse(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.edit()) as conn:
         await store.lock(conn)
         rows = await conn.execute(
-            "SELECT fingerprint FROM viewer.open_candidate WHERE id=ANY(%s)", (list(chosen),)
+            "SELECT subject,fingerprint FROM viewer.open_candidate WHERE id=ANY(%s)",
+            (list(chosen),),
         )
-        fingerprints = await rows.fetchall()
-        if len(fingerprints) != len(chosen):
+        found = await rows.fetchall()
+        if len(found) != len(chosen):
+            raise _stale()
+        saved = await match.names(conn, [subject for subject, _ in found])
+        if any(match.name_aliases(subject)[0] in saved for subject, _ in found):
             raise _stale()
         await conn.execute(
             "INSERT INTO viewer.name_refusal SELECT DISTINCT unnest(%s::text[])",
-            ([fingerprint for (fingerprint,) in fingerprints],),
+            ([fingerprint for _, fingerprint in found],),
         )
     return JSONResponse({"refused": len(chosen)})
 
@@ -213,6 +264,8 @@ async def decide(request: Request) -> JSONResponse:
             raise _stale()
         subject, fingerprint, proposal = row
         if action == "refuse":
+            if match.name_aliases(subject)[0] in await match.names(conn, [subject]):
+                raise _stale()
             await conn.execute("INSERT INTO viewer.name_refusal VALUES(%s)", (fingerprint,))
             return JSONResponse({"refused": True})
         if proposal["context_only"]:
