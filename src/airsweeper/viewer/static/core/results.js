@@ -748,7 +748,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       }
       const children = group.items.map(rowElement);
       if (grid) {
-        made.push(h("tr", { class: "burst-group" },
+        made.push(h("tr", { class: "burst-group", "data-burst-group": "true", "data-burst-count": String(group.items.length) },
           h("td", { colspan: columns.length },
             h("details", { class: "burst" }, h("summary", {}, burstSummary(group)),
               h("table", { class: "wide burst-children", "aria-label": `${grid.label}: repeated` },

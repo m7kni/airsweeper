@@ -72,30 +72,51 @@ class Element extends EventTarget {
   }
   after(node) {
     if (!this.parent) return;
+    if (node.parent) node.remove();
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node);
   }
   before(node) {
     if (!this.parent) return;
+    if (node.parent) node.remove();
     node.parent = this.parent;
     this.parent.children.splice(this.parent.children.indexOf(this), 0, node);
+  }
+  insertBefore(node, reference) {
+    if (node.parent) node.remove();
+    node.parent = this;
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(node);
+    else this.children.splice(at, 0, node);
+    return node;
   }
   contains(node) {
     return this === node || this.all().includes(node);
   }
   remove() {
+    if (!this.parent) return;
     this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
   }
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
     if (name === "value") this.value = String(value);
+    if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
   }
   removeAttribute(name) {
     this.attributes.delete(name);
+    if (name.startsWith("data-")) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+  get parentNode() {
+    return this.parent;
+  }
+  get nextSibling() {
+    if (!this.parent) return null;
+    const at = this.parent.children.indexOf(this);
+    return at < 0 ? null : this.parent.children[at + 1] ?? null;
   }
   getBoundingClientRect() {
     return { top: 0, bottom: 10, left: 0, right: 10 };
@@ -1194,4 +1215,126 @@ test("burst collapsing joins consecutive repeats and uses best SNR", async () =>
   const fallback = collapseBursts([rows[4], row("2025-01-01T00:01:38.000Z", 3, null, "abc123")]);
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].items.length, 2);
+});
+
+test("collapsed burst rows keep search grouping headings and item counts", async (t) => {
+  const { groupedBy } = await load("screens/search/groups.js");
+  const { resultList } = await load("core/results.js");
+  const { startRouter } = await load("core/router.js");
+  const observers = [];
+  const PreviousObserver = globalThis.MutationObserver;
+  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener"]
+    .map((name) => [name, globalThis[name]]));
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.window = {};
+  globalThis.location = { hash: "#/search" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) {
+      this.state = state;
+      if (hash) globalThis.location.hash = hash;
+    },
+  };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  document.body.replaceChildren(h("div", { id: "view" }));
+  startRouter({ screens: [], head: () => [], changed: () => {} });
+  let current = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).split("?")[0];
+    if (path === "/api/v1/search") return Response.json({
+      items: current, filter: {}, titles: {}, notes: [], after: null, loading: false, empty: null,
+      indexing: false, marker: "m1", preview: false, captured: true,
+    });
+    if (path === "/api/v1/search/count") return Response.json({ state: "exact", count: current.length });
+    if (path === "/api/v1/search/arrivals") return Response.json({ state: "exact", count: 0 });
+    throw new Error(`unexpected request ${url}`);
+  });
+  const packet = (key, at, type, freq, primary) => ({
+    key, recording: "r".repeat(32), kind: "frame", encrypted: false,
+    title: type, text: "", freq_hz: freq, channel_name: null, suggestion: null,
+    seconds: null, checked: "none", unconfirmed: false, tags: [], matched: [],
+    identities: [], t: at, snr_db: 12, type, primary_party: primary, raw_hash: null,
+  });
+  const describe = (body) => [...body.children].map((row) => {
+    const classes = (row.getAttribute("class") || "").split(" ");
+    if (classes.includes("search-group")) return `heading:${row.textContent}`;
+    if (row.dataset?.burstGroup) {
+      const keys = row.querySelectorAll("tr[data-key]").map((child) => child.getAttribute("data-key"));
+      return `burst:${row.dataset.burstCount}:${keys.join("+")}`;
+    }
+    return `row:${row.getAttribute("data-key")}`;
+  });
+  const check = async (group, items) => {
+    current = items;
+    const stop = new AbortController();
+    const grouped = groupedBy(group, stop.signal);
+    const list = resultList({ address: parse("#/search"), signal: stop.signal }, {
+      grid: grouped.grid, collapse: { enabled: () => true, windowSeconds: 5 },
+    });
+    document.body.replaceChildren(list.node);
+    grouped.watch(list.node);
+    await settle();
+    const body = list.node.querySelector("tbody");
+    observers.at(-1).callback([{ removedNodes: [], addedNodes: [...body.children] }]);
+    const order = describe(body);
+    stop.abort();
+    list.pause();
+    document.body.replaceChildren();
+    await settle();
+    return order;
+  };
+  const frequency = [
+    packet("a1", "2025-01-01T00:00:10.500Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("a2", "2025-01-01T00:00:10.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b1", "2025-01-01T00:00:08.000Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("a3", "2025-01-01T00:00:05.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b2", "2025-01-01T00:00:02.500Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("b3", "2025-01-01T00:00:02.000Z", "lora", 868_000_000, "lora::EX-B"),
+  ];
+  const protocol = frequency.map((row) => row.key.startsWith("b")
+    ? { ...row, type: "fsk", title: "fsk", primary_party: "fsk::EX-B" }
+    : row);
+  const burstsOnly = [
+    packet("a1", "2025-01-01T00:00:10.500Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("a2", "2025-01-01T00:00:10.000Z", "lora", 433_000_000, "lora::EX-A"),
+    packet("b1", "2025-01-01T00:00:08.000Z", "lora", 868_000_000, "lora::EX-B"),
+    packet("b2", "2025-01-01T00:00:07.500Z", "lora", 868_000_000, "lora::EX-B"),
+  ];
+  try {
+    assert.deepEqual(await check("frequency", frequency), [
+      "heading:433.000 MHz · 3 loaded",
+      "burst:2:a1+a2",
+      "row:a3",
+      "heading:868.000 MHz · 3 loaded",
+      "row:b1",
+      "burst:2:b2+b3",
+    ]);
+    assert.deepEqual(await check("protocol", protocol), [
+      "heading:lora · 3 loaded",
+      "burst:2:a1+a2",
+      "row:a3",
+      "heading:fsk · 3 loaded",
+      "row:b1",
+      "burst:2:b2+b3",
+    ]);
+    assert.deepEqual(await check("frequency", burstsOnly), [
+      "heading:433.000 MHz · 2 loaded",
+      "burst:2:a1+a2",
+      "heading:868.000 MHz · 2 loaded",
+      "burst:2:b1+b2",
+    ]);
+  } finally {
+    if (PreviousObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = PreviousObserver;
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+    document.body.replaceChildren();
+  }
 });
