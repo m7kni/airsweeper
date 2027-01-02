@@ -14,13 +14,14 @@ from starlette.testclient import TestClient
 from airsweeper.bench import Task, work
 from airsweeper.cli import main
 from airsweeper.config import Config
-from airsweeper.detectors.base import SliceSubject
+from airsweeper.detectors.base import Inventory, SliceSubject
 from airsweeper.detectors.gen2 import _sidebands
 from airsweeper.model import Candidate, Certainty, Span
 from airsweeper.storage import Folder
 from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.gen2 import pie, query, query_train
+from airsweeper.synth.keying import train
 from airsweeper.synth.scene import Placement, mix, write_scene
 from airsweeper.trial import analyse, examine_iq, one
 from airsweeper.web import create_app
@@ -324,3 +325,47 @@ def test_reader_capture_hides_own_sidebands_and_keeps_independent_signal() -> No
         if id(o) not in {id(reader[0]), id(other[0])}
     ]
     assert not extras, f"reader left own pieces visible: {extras}"
+
+
+def test_reader_sideband_channel_checks_keep_independent_signal_visible() -> None:
+    # An independent keyed word overlaps a reader sideband and still receives
+    # a LIKELY mirror match. Channel checks prove the measured word and keep it.
+    centre, rate = 866_000_000, 2_000_000
+    rng = np.random.default_rng(1)
+    packet = query(24, "DSB")
+    iq = np.ones(round(rate * 1.5), np.complex64)
+    at = 3000
+    while at + len(packet) < len(iq):
+        iq[at : at + len(packet)] = packet
+        at += rng.choice([4800, 11600])
+    noise = rng.normal(size=len(iq)) + 1j * rng.normal(size=len(iq))
+    iq = ((iq + 0.01 * noise) * 0.5).astype(np.complex64)
+    offset = 367_188
+    word = train(0.0004, rate, repeats=6, remote=True)
+    start = round(0.4 * rate)
+    iq[start : start + len(word)] += (
+        0.02 * word * np.exp(2j * np.pi * offset * np.arange(len(word)) / rate)
+    )
+    seen = examine_iq(iq, centre, rate, detectors=["rfid-gen2", "srd"])
+    reader = next(o for o in seen if o.named.type == "rfid-uhf")
+    inventory = next(
+        f.evidence for f in reader.findings if f.evidence and isinstance(f.evidence, Inventory)
+    )
+    matches = [
+        o
+        for o in seen
+        if not o.inside
+        and o.named.type == "ook-device"
+        and abs(o.candidate.centre_hz - centre - offset) < 4_000
+    ]
+    assert len(matches) == 1, "independent measured word was hidden with the reader sideband"
+    match = matches[0]
+    assert match.named.certainty == Certainty.MEASURED
+    assert inventory.sidebands[match.candidate.id] == Certainty.LIKELY
+    assert any(
+        f.detector == "srd"
+        and f.evidence
+        and f.evidence.type == "ook-device"
+        and f.evidence.certainty == Certainty.MEASURED
+        for f in match.findings
+    )

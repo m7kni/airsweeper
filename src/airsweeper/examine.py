@@ -517,12 +517,9 @@ class Examiner:
             if isinstance(row.evidence, Inventory)
             for index, level in row.evidence.sidebands.items()
         }
-        # A matched mirror of the reader modulation is a piece of the reader,
-        # unless another detector already proved it is a signal of its own.
-        inside |= {
-            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
-        }
-        protected = {index for index, rows in findings.items() if self._own(rows)}
+        # Matched sidebands still get channel checks, so a stronger independent
+        # signal can prove itself before the reader sideband is hidden.
+        protected = {index for index, rows in findings.items() if self._own(rows)} | set(sidebands)
         inside |= candidates.companions(
             [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
         )
@@ -598,6 +595,11 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         inside |= self._paired_duplicates(found, findings, paired_checks, inside)
+        # A matched mirror of the reader modulation is a piece of the reader,
+        # unless channel checks or another detector proved it is its own signal.
+        inside |= {
+            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
+        }
         self.step("naming")
         observations = []
         combs = [c for c in found if c.teeth]
