@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 import numpy as np
@@ -30,6 +30,7 @@ from airsweeper.detectors.base import Context, SliceSubject
 from airsweeper.detectors.ofdm import (
     CELL_RATE,
     CONTRAST,
+    EDGE_HZ,
     FACTS,
     LOOK_S,
     SHORTEST_S,
@@ -39,11 +40,13 @@ from airsweeper.detectors.ofdm import (
     attach,
     bands,
     cellular_prefix,
+    covered_extent,
     extent,
     look_at,
     patch,
     seen,
     slot_symbols,
+    usable_edges,
 )
 from airsweeper.model import (
     Candidate,
@@ -499,7 +502,34 @@ class Cellular:
                         facts["sync_ms"] = interval
                 done.append(place)
                 score = score_db(20 * float(np.log10(prefix.contrast / CONTRAST)))
-                yield Evidence(name, Certainty.MEASURED, score, facts, attach(subject, place))
+                # Keep the measured edges, and the nearby shoulder, as covered range.
+                low, high = usable_edges(survey)
+                span = min(CELL_RATE, place.width_hz / 2)
+                core = replace(
+                    place,
+                    low_hz=round(place.centre_hz - span / 2),
+                    high_hz=round(place.centre_hz + span / 2),
+                )
+                outer = replace(
+                    place,
+                    low_hz=round(max(low, place.low_hz - EDGE_HZ)),
+                    high_hz=round(min(high, place.high_hz + EDGE_HZ)),
+                )
+                covers = covered_extent(survey, core, outer)
+                if covers is not None:
+                    # Stop before a separate peak that the gap closing in extent() bridged.
+                    trim_low = max(place.low_hz, covers[0])
+                    trim_high = min(place.high_hz, covers[1])
+                    if trim_low > place.low_hz or trim_high < place.high_hz:
+                        place = replace(
+                            place,
+                            low_hz=trim_low,
+                            high_hz=trim_high,
+                            centre_hz=round((trim_low + trim_high) / 2),
+                        )
+                yield Evidence(
+                    name, Certainty.MEASURED, score, facts, attach(subject, place), covers=covers
+                )
                 break
 
 
