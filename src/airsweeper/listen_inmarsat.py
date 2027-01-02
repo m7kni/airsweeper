@@ -825,6 +825,7 @@ class StdcParser:
             if held is None:
                 pending["announcement"] = dict(row)
                 pending["presentation"] = row.get("presentation")
+                flushed = self._retire_if_complete(key, pending, pending["announcement"])
             elif not self._same_announcement(held, row):
                 del self.messages[key]
                 flushed = self._message_row(key, pending, held, "announcement changed")
@@ -1011,17 +1012,27 @@ class StdcParser:
             state["presentation"] = announcement.get("presentation")
         if announcement is None:
             return out
+        row = self._retire_if_complete(key, state, announcement)
+        if row is None:
+            return out
+        if out is not None:
+            return [out, row]  # type: ignore[return-value]
+        return row
+
+    def _retire_if_complete(
+        self,
+        key: tuple[int, int, int],
+        state: dict[str, Any],
+        announcement: dict[str, Any],
+    ) -> dict | None:
         expected = announcement.get("number_of_packets") or 1
         numbers = sorted(state["parts"])
-        if len(numbers) >= expected:
-            del self.messages[key]
-            contiguous = numbers == list(range(numbers[0], numbers[0] + expected))
-            reason = None if contiguous and len(numbers) == expected else "missing message packet"
-            row = self._message_row(key, state, announcement, reason)
-            if out is not None:
-                return [out, row]  # type: ignore[return-value]
-            return row
-        return out
+        if len(numbers) < expected:
+            return None
+        del self.messages[key]
+        contiguous = numbers == list(range(numbers[0], numbers[0] + expected))
+        reason = None if contiguous and len(numbers) == expected else "missing message packet"
+        return self._message_row(key, state, announcement, reason)
 
     def flush_messages(self) -> list[tuple[float, dict]]:
         """Drain joined single-ship messages, retaining missing parts as incomplete."""

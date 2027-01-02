@@ -742,6 +742,31 @@ def test_single_ship_changed_announcement_flushes_previous_message(first, second
     assert new["payload_reason"] == "missing message packet"
 
 
+def test_single_ship_late_announcement_completes_buffered_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    packets = (_bulletin() + _message(7, 0, b"ONE ") + _message(7, 1, b"TWO")).ljust(640, b"\0")
+    late = _announcement(count=2).ljust(640, b"\0")
+    changed = _announcement(count=2, reference=2).ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(packets),
+        *parser.parse_frame(late),
+        *parser.parse_frame(changed),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["text"] == "ONE TWO"
+    assert message["packet_numbers"] == [0, 1]
+    assert message["mes_id_hex"] == "123456"
+    assert message["message_reference_number"] == 1
+    assert "incomplete" not in message
+    assert "payload_state" not in message
+    assert "payload_reason" not in message
+
+
 def test_single_ship_repeated_announcement_keeps_joining_message():
     from airsweeper.listen_inmarsat import StdcParser
 
