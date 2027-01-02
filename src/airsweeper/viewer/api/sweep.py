@@ -292,6 +292,11 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
         for spec in known.values()
         if spec.settings and spec.parent and spec.parent in known
     }
+    wide_types = {
+        spec.label: {"kind": spec.kind, "general": spec.general, "told_by": spec.told_by}
+        for spec in known.values()
+        if spec.wide
+    }
     # Competing names come from tied visits and disputed readings at the winning
     # rank. Weaker or superseded visits keep their own warnings only.
     for reading in await _rows(
@@ -340,12 +345,31 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
                 CASE WHEN (%(types)s::jsonb -> winner) ->> 'parent' IS NOT NULL
                     THEN (%(types)s::jsonb -> winner) ->> 'parent' ELSE winner END AS rank_winner
             FROM (SELECT DISTINCT key,winner FROM readings) w
-        ), rivals AS (
-            SELECT v.key AS key,v.type AS rival
+        ), tied AS (
+            SELECT v.key AS key,v.type AS type
             FROM visits v JOIN top t ON (t.key,t.sure)=(v.key,v.sure)
             JOIN champions c ON (c.key,c.visits)=(v.key,v.visits)
-            JOIN winners w ON w.key=v.key
-            WHERE v.type<>w.rank_winner AND NOT (%(types)s::jsonb ? v.type)
+            WHERE NOT (%(types)s::jsonb ? v.type)
+        ), candidates AS (
+            SELECT t.key,t.type,%(wide)s::jsonb -> t.type AS meta
+            FROM tied t
+        ), exact_bases AS (
+            SELECT DISTINCT key,meta->>'told_by' AS basis
+            FROM candidates
+            WHERE meta IS NOT NULL AND meta->>'kind'='signal'
+                AND coalesce((meta->>'general')::boolean,false)=false
+                AND coalesce(meta->>'told_by','')<>''
+        ), rivals AS (
+            SELECT c.key,c.type AS rival
+            FROM candidates c JOIN winners w ON w.key=c.key
+            WHERE c.type<>w.rank_winner
+                AND NOT (c.meta IS NOT NULL
+                    AND coalesce((c.meta->>'general')::boolean,false)
+                    AND coalesce(c.meta->>'told_by','')<>''
+                    AND EXISTS (
+                        SELECT 1 FROM exact_bases e
+                        WHERE e.key=c.key AND e.basis=c.meta->>'told_by'
+                    ))
             UNION
             SELECT r.key,value AS rival
             FROM readings r JOIN top t ON t.key=r.key JOIN winners w ON w.key=r.key
@@ -361,7 +385,12 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
         WHERE r.rival IS NOT NULL AND r.rival<>''
             AND r.rival<>w.shown AND r.rival<>w.rank_winner
         GROUP BY r.key""",
-        {"id": snapshot, "keys": disputed, "types": Jsonb(settings_parents)},
+        {
+            "id": snapshot,
+            "keys": disputed,
+            "types": Jsonb(settings_parents),
+            "wide": Jsonb(wide_types),
+        },
     ):
         by_key[reading.pop("key")]["rivals"] = reading["rivals"]
 

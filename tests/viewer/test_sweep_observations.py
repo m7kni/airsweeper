@@ -141,6 +141,32 @@ def test_disputed_settings_winner_keeps_parent_out_and_keeps_its_rival(
     )
 
 
+def test_disputed_rivals_exclude_explained_general_label(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "general-rivals")
+    folder.make()
+    hz = CENTRE + 140_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, heard(taxonomy, hz, ("dab", MEASURED, 0.9)))
+        visit(catalogue, 1, heard(taxonomy, hz, ("dvb-t", MEASURED, 0.9)))
+        visit(catalogue, 2, heard(taxonomy, hz, ("ofdm", MEASURED, 0.9)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    signal = listed[hz]
+    assert (signal["type"], signal["disputed"]) == ("DAB digital radio", True)
+    assert signal.get("rivals") == ["DVB-T television"], (
+        "a general waveform label explained by exact wideband types must not be a rival"
+    )
+    history = client.get(f"{base}/{signal['key']}").raise_for_status().json()["signal"]
+    assert history.get("rivals") == ["DVB-T television"], (
+        "history must match the list for an explained general label"
+    )
+
+
 def test_disputed_rivals_rank_a_settings_parent_by_its_evidence(
     world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
