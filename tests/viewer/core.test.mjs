@@ -1070,6 +1070,25 @@ test("packet diff bounds a huge byte shift to the frame sizes", async () => {
   assert.ok(elapsed < 100, `huge shift took ${elapsed} ms`);
 });
 
+test("packet diff counts unmatched bytes as differences without an XOR", async () => {
+  const { hexDiff } = await load("core/packet-diff.js");
+  const added = hexDiff("aa", "aabb");
+  assert.equal(added.differing, 1);
+  assert.equal(added.xorBits, 0);
+  assert.deepEqual(added.bytes[1], { offset: 1, a: null, b: 0xbb, xor: null, differs: true });
+  const removed = hexDiff("aabb", "aa");
+  assert.equal(removed.differing, 1);
+  assert.equal(removed.xorBits, 0);
+  assert.deepEqual(removed.bytes[1], { offset: 1, a: 0xbb, b: null, xor: null, differs: true });
+  const shifted = hexDiff("aa", "bb", 1);
+  assert.equal(shifted.differing, 2);
+  assert.equal(shifted.xorBits, 0);
+  assert.deepEqual(shifted.bytes.map((one) => [one.offset, one.a, one.b, one.xor, one.differs]), [
+    [0, 0xaa, null, null, true],
+    [1, null, 0xbb, null, true],
+  ]);
+});
+
 test("compare with previous follows an empty page cursor to the earlier item", async (t) => {
   const { findPrevious } = await load("panel/summary.js");
   const found = {
@@ -1081,7 +1100,7 @@ test("compare with previous follows an empty page cursor to the earlier item", a
     ],
     source: [{ name: "type", value: "meshtastic" }],
   };
-  const previous = { key: "c".repeat(64), recording: "d".repeat(32) };
+  const previous = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "meshtastic::EX-ONE" };
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     calls.push(url);
@@ -1097,7 +1116,36 @@ test("compare with previous follows an empty page cursor to the earlier item", a
   assert.equal(second.get("after"), "cursor-1");
   assert.deepEqual(JSON.parse(second.get("filter")), {
     to: "2025-01-01T00:00:10.000Z", routine: true, identities: [{ id: "meshtastic::EX-ONE" }],
+    roles: ["device", "sender", "source", "address-0", "address-1", "address-2"],
   });
+});
+
+test("compare with previous skips traffic where the primary device is the receiver", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [
+      { id: "meshtastic::EX-A", scheme: "meshtastic", value: "EX-A", role: "sender" },
+      { id: "meshtastic::EX-B", scheme: "meshtastic", value: "EX-B", role: "receiver" },
+    ],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:20.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const reverse = { key: "c".repeat(64), recording: "d".repeat(32), primary_party: "meshtastic::EX-B" };
+  const earlier = { key: "e".repeat(64), recording: "f".repeat(32), primary_party: "meshtastic::EX-A" };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return Response.json({ items: [reverse, earlier], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, earlier);
+  const filter = JSON.parse(new URL(calls[0], "https://example.invalid").searchParams.get("filter"));
+  assert.deepEqual(filter.identities, [{ id: "meshtastic::EX-A" }]);
+  assert.deepEqual(filter.roles, ["device", "sender", "source", "address-0", "address-1", "address-2"]);
 });
 
 test("compare with previous stops following cursors when cancelled or bounded", async (t) => {

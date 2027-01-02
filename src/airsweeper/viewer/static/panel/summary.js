@@ -105,18 +105,30 @@ function readingCard(part) {
 }
 
 const PREVIOUS_PAGES = 20; // A page can be empty while the search is still running.
+const PRIMARY_ROLES = ["device", "sender", "source", "address-0", "address-1", "address-2"];
+const PRIMARY_ORDER = new Map(PRIMARY_ROLES.map((name, index) => [name, index]));
+const textOrder = (a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0);
+
+function primaryIdentity(identities) {
+  return [...identities]
+    .filter((who) => PRIMARY_ORDER.has(who.role))
+    .sort((a, b) => PRIMARY_ORDER.get(a.role) - PRIMARY_ORDER.get(b.role)
+      || textOrder(a.scheme, b.scheme) || textOrder(a.value, b.value))[0];
+}
 
 /** The nearest earlier item for this device or frequency, following empty search pages. */
 export async function findPrevious(found, signal) {
   const protocol = found.source?.find((part) => part.name === "type")?.value;
   const at = found.heard.find((part) => part.name === "t")?.value;
   const hzValue = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
-  const primary = found.identities.find((who) =>
-    ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role));
+  const primary = primaryIdentity(found.identities || []);
+  const currentParty = primary ? `${primary.scheme}::${primary.value}` : null;
   if (!at || !protocol) return { error: "This item has no time or protocol to compare." };
   const filter = { to: at, routine: true };
-  if (primary) filter.identities = [{ id: primary.id }];
-  else if (Number.isFinite(hzValue)) {
+  if (primary) {
+    filter.identities = [{ id: primary.id }];
+    filter.roles = [...PRIMARY_ROLES];
+  } else if (Number.isFinite(hzValue)) {
     filter.types = [protocol];
     filter.frequencies = [{ hz: hzValue, tolerance: 0 }];
   } else {
@@ -129,7 +141,9 @@ export async function findPrevious(found, signal) {
     if (after) ask.after = after;
     const reply = await get("/search", ask, signal);
     if (signal?.aborted) return { cancelled: true };
-    const previous = reply.items.find((row) => !(row.key === found.key && row.recording === found.recording));
+    const previous = reply.items.find((row) =>
+      !(row.key === found.key && row.recording === found.recording)
+      && (!primary || row.primary_party === currentParty));
     if (previous) return { item: previous };
     if (!reply.after) return { complete: true };
     after = reply.after;
@@ -224,7 +238,7 @@ export default {
     const { facts, fields, readings } = callParts(found);
     const chosen = protocolParts(found, fields);
     const preview = protocolText(found);
-    const device = identities.find((who) => ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role))
+    const device = identities.find((who) => PRIMARY_ROLES.includes(who.role))
       || (readings.length > 0 ? identities[0] : undefined);
     const hz = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
     const type = found.source.find((part) => part.name === "type")?.value;

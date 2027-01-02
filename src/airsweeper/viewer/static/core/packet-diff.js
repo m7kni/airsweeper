@@ -130,11 +130,13 @@ export function hexDiff(aHex, bHex, shift = 0) {
     const rightIndex = offset - at;
     const right = rightIndex >= 0 && rightIndex < b.length ? b[rightIndex] : null;
     const xor = left !== null && right !== null ? left ^ right : null;
-    if (xor) {
+    // An unmatched byte is an addition or removal, with no XOR to count.
+    const differs = left !== right;
+    if (differs) {
       differing++;
-      xorBits += bitsInByte(xor);
+      if (xor !== null) xorBits += bitsInByte(xor);
     }
-    bytes.push({ offset, a: left, b: right, xor, differs: Boolean(xor) });
+    bytes.push({ offset, a: left, b: right, xor, differs });
   }
   return { bytes, differing, xorBits, invalid: false };
 }

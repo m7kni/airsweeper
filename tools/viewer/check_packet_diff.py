@@ -117,7 +117,11 @@ def _check_diff(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
     expect(table.locator("mark.xor-bit")).to_have_count(2)
     shift = page.get_by_label("Shift B (bytes)")
     shift.fill("1")
-    expect(page.get_by_text(re.compile("3 differing bytes"))).to_be_visible()
+    expect(page.get_by_text(re.compile("5 differing bytes"))).to_be_visible()
+    expect(table.locator('.hex-diff-byte[data-side="a"].is-diff')).to_have_count(4)
+    expect(table.locator('.hex-diff-byte[data-side="b"].is-diff')).to_have_count(4)
+    expect(table.locator(".xor-byte.is-diff")).to_have_count(3)
+    expect(table.locator("mark.xor-bit")).to_have_count(10)
     shift.fill("0")
     expect(
         page.get_by_text("A: 4 bytes · B: 4 bytes · 1 differing byte · 2 differing bits")

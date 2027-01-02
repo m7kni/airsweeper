@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 from tests.viewer import data
 from tests.viewer.test_edits import World, world
@@ -102,6 +103,55 @@ def test_packet_id_sequence_lists_hops_and_flags_gaps(world: World) -> None:
     assert found[hop1[0]]["primary_party"] == "meshtastic::EX-MS1"
     assert found[hop1[0]]["raw_hash"] == hashlib.sha256(bytes.fromhex("aabbccdd")).hexdigest()
     assert {one["role"] for one in found[hop1[0]]["identities"]} == {"sender", "receiver"}
+
+
+def test_previous_packet_filter_scopes_to_primary_device_role(world: World) -> None:
+    rec = data.Recording("previous-primary", "EX-Prev-Mesh", data.EMPTY_HOUR, data.SENSOR)
+    forward = [
+        {"scheme": "meshtastic", "value": "EX-A", "role": "sender"},
+        {"scheme": "meshtastic", "value": "EX-B", "role": "receiver"},
+    ]
+    reverse = [
+        {"scheme": "meshtastic", "value": "EX-B", "role": "sender"},
+        {"scheme": "meshtastic", "value": "EX-A", "role": "receiver"},
+    ]
+    for second, parties, source, destination in (
+        (10, forward, "EX-A", "EX-B"),
+        (11, reverse, "EX-B", "EX-A"),
+        (12, forward, "EX-A", "EX-B"),
+    ):
+        rec.heard(
+            "meshtastic", second, snr_db=10,
+            decoded={"type": "PHY frame", "source": source, "destination": destination,
+                     "packet_id": second, "frame_hex": "aabbccdd"},
+            parties=parties,
+        )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Prev-Mesh", "meshtastic")
+    assert len(keys) == 3
+    earlier, between, current = keys
+    ask = {"to": current[2], "routine": True, "identities": [{"id": "meshtastic::EX-A"}]}
+    everything = client.get(
+        "/api/v1/search",
+        params={"filter": json.dumps(ask), "sort": "newest", "limit": 5},
+    ).json()["items"]
+    assert [row["key"] for row in everything] == [between[0], earlier[0]]
+    scoped = client.get(
+        "/api/v1/search",
+        params={
+            "filter": json.dumps(
+                {
+                    **ask,
+                    "roles": ["device", "sender", "source", "address-0", "address-1", "address-2"],
+                }
+            ),
+            "sort": "newest",
+            "limit": 5,
+        },
+    ).json()["items"]
+    assert [row["key"] for row in scoped] == [earlier[0]]
+    assert scoped[0]["primary_party"] == "meshtastic::EX-A"
 
 
 def test_counter_and_fcnt_sequences_flag_missing_steps(world: World) -> None:
