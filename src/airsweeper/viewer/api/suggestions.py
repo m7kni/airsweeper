@@ -13,6 +13,7 @@ from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.edits import store
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import match
 
 _MAX_REVIEW = 200
 _MAX_COUNT = 10_000
@@ -75,19 +76,35 @@ async def suggestions(request: Request) -> JSONResponse:
             values,
         )
         found = await rows.fetchall()
+        saved = await match.names(conn, [row["subject"] for row in found])
+        eligible = []
+        for row in found:
+            canonical = match.name_aliases(row["subject"])[0]
+            if canonical in saved:
+                if not matches:
+                    continue
+                row["name"] = saved[canonical]
+                row["count"] = 0
+                row["possible"] = None
+            eligible.append(row)
+        found = eligible
         if subject and found:
-            await rows.execute(
-                f"""SELECT id::text,proposal FROM viewer.open_candidate c
-                WHERE subject=%(subject)s AND {_FILTER} ORDER BY priority LIMIT %(limit)s""".encode(),
-                values,
-            )
-            choices = []
-            async for row in rows:
-                proposal = row["proposal"]
-                if not review:
-                    proposal.pop("imported_at", None)
-                choices.append(proposal | {"id": row["id"]})
-            found[0]["candidates"] = choices[:_MAX_REVIEW] if review else choices
+            canonical = match.name_aliases(found[0]["subject"])[0]
+            if canonical in saved:
+                found[0]["candidates"] = []
+            else:
+                await rows.execute(
+                    f"""SELECT id::text,proposal FROM viewer.open_candidate c
+                    WHERE subject=%(subject)s AND {_FILTER} ORDER BY priority LIMIT %(limit)s""".encode(),
+                    values,
+                )
+                choices = []
+                async for row in rows:
+                    proposal = row["proposal"]
+                    if not review:
+                        proposal.pop("imported_at", None)
+                    choices.append(proposal | {"id": row["id"]})
+                found[0]["candidates"] = choices[:_MAX_REVIEW] if review else choices
         if review:
             reply["more"] = bool(
                 len(found) > _MAX_REVIEW or (subject and found and found[0]["count"] > _MAX_REVIEW)
@@ -99,18 +116,18 @@ async def suggestions(request: Request) -> JSONResponse:
 async def overview(request: Request) -> JSONResponse:
     """Count open name candidates, including background evidence, without returning their content."""
     count = 0
+    more = False
     async with tables(request.app.state.db.read(2)) as conn:
         if await refresh.existing(conn, "viewer.open_candidate"):
-            row = await (
-                await conn.execute(
-                    "SELECT count(*) FROM (SELECT 1 FROM viewer.open_candidate LIMIT %s) capped",
-                    (_MAX_COUNT + 1,),
-                )
-            ).fetchone()
-            if row:
-                (count,) = row
+            rows = await conn.execute(
+                "SELECT subject FROM viewer.open_candidate LIMIT %s", (_MAX_COUNT + 1,)
+            )
+            subjects = [subject async for (subject,) in rows]
+            saved = await match.names(conn, subjects)
+            count = sum(1 for subject in subjects if match.name_aliases(subject)[0] not in saved)
+            more = len(subjects) > _MAX_COUNT or count > _MAX_COUNT
     reply = {"open_count": min(count, _MAX_COUNT)}
-    return JSONResponse(reply | ({"more": True} if count > _MAX_COUNT else {}))
+    return JSONResponse(reply | ({"more": True} if more else {}))
 
 
 async def preview(request: Request) -> JSONResponse:
@@ -127,6 +144,8 @@ async def preview(request: Request) -> JSONResponse:
             "SELECT 1 FROM viewer.open_candidate WHERE subject=%s LIMIT 1", (str(subject),)
         )
         if not await exists.fetchone():
+            return JSONResponse({"calls": []})
+        if match.name_aliases(str(subject))[0] in await match.names(conn, [str(subject)]):
             return JSONResponse({"calls": []})
         # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
         events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"

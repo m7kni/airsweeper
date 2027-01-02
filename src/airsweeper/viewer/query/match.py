@@ -503,10 +503,18 @@ def channel_identities(protocols: Iterable[str | None], hz: int | None) -> list[
     return found
 
 
-async def open_suggestions(conn: AsyncConnection, subjects: list[str]) -> dict[str, dict[str, Any]]:
-    """The highest-priority open name suggestion for each subject that has one."""
+async def open_suggestions(
+    conn: AsyncConnection,
+    subjects: list[str],
+    named: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """The highest-priority open name suggestion for each subject that has one.
+
+    A saved name closes suggestions for every spelling of the same channel tuning.
+    """
     if not subjects or not await refresh.existing(conn, "viewer.open_candidate"):
         return {}
+    saved = named if named is not None else await names(conn, subjects)
     rows = await conn.execute(
         """SELECT DISTINCT ON (subject) subject,id::text,proposal FROM viewer.open_candidate
             WHERE subject=ANY(%s) ORDER BY subject,priority""",
@@ -514,6 +522,8 @@ async def open_suggestions(conn: AsyncConnection, subjects: list[str]) -> dict[s
     )
     found: dict[str, dict[str, Any]] = {}
     async for subject, ident, proposal in rows:
+        if name_aliases(subject)[0] in saved:
+            continue
         name = proposal.get("name") if isinstance(proposal, dict) else None
         context = not isinstance(proposal, dict) or bool(proposal.get("context_only"))
         found[subject] = {
@@ -532,8 +542,9 @@ async def named_or_suggested(
 ) -> list[tuple[str | None, dict[str, Any] | None]]:
     """For each row, its saved channel name and its top open name suggestion.
 
-    A saved channel name wins over other protocol spellings of the same tuning. An open
-    suggestion is taken from the channel subjects first, then the active talkgroup.
+    A saved channel name wins over other protocol spellings of the same tuning and closes
+    their suggestions. An open suggestion is taken from the channel subjects first, then the
+    active talkgroup.
     """
     talkgroups = talkgroups or [None] * len(channels)
     wanted = sorted(
@@ -542,7 +553,7 @@ async def named_or_suggested(
     if not wanted:
         return [(None, None) for _ in channels]
     named = await names(conn, wanted)
-    suggested = await open_suggestions(conn, wanted)
+    suggested = await open_suggestions(conn, wanted, named)
     found = []
     for group, talkgroup in zip(channels, talkgroups, strict=True):
         channel_name = next((named[one] for one in group if one in named), None)

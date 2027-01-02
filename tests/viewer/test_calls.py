@@ -1598,6 +1598,112 @@ def test_channel_name_guard_uses_logical_alias_slot(world: World, client: TestCl
     assert shown() == "Alias Owner"
 
 
+def test_channel_name_suppresses_suggestions_for_protocol_aliases(
+    world: World, client: TestClient
+) -> None:
+    made = Recording("ex-alias-suggest", "EX-Receiver-1", calls.SIX, 452_000_000)
+    made.add(
+        "calls",
+        "nxdn96",
+        10,
+        2,
+        slot=1,
+        code="CC 1",
+        talkgroup="EX-NG1",
+        group=True,
+        source="EX-ND1",
+        seconds=4,
+        status="audio",
+        file="ex-nd1.mp3",
+    )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    key = keys(world)["ex-nd1.mp3"]
+    alias = "channel:nxdn96:452025000"
+    canonical = "channel:nxdn:452025000"
+    detail = ask(client, key)
+    [call] = [row for row in detail["calls"] if row["key"] == key]
+    talkgroup = call["to"]["id"]
+    assert talkgroup.endswith("-group::EX-NG1")
+    _open_name(world, alias, "Example Channel Suggestion")
+    _open_name(world, talkgroup, "EX Group Suggestion")
+
+    def calls_suggestion() -> tuple[dict[str, Any], dict[str, Any]]:
+        found = ask(client, key)
+        [row] = [one for one in found["calls"] if one["key"] == key]
+        return found["suggestion"], row["suggestion"]
+
+    def search_row() -> dict[str, Any]:
+        return {row["key"]: row for row in in_search(client)}[key]
+
+    def timeline_row() -> dict[str, Any]:
+        items = client.get("/api/v1/trunked/items", params={"view": "timeline"}).json()["items"]
+        return {row["key"]: row for row in items}[key]
+
+    def channel_summary_row() -> dict[str, Any]:
+        rows = client.get("/api/v1/trunked/summary", params={"view": "channels"}).json()["rows"]
+        return next(row for row in rows if row["freq_hz"] == 452_025_000)
+
+    def inline() -> dict[str, dict[str, Any]]:
+        rows = client.get("/api/v1/edits/suggestions", params={"match": [alias, talkgroup]}).json()[
+            "suggestions"
+        ]
+        return {row["subject"]: row for row in rows}
+
+    header, call_suggestion = calls_suggestion()
+    assert (header["subject"], call_suggestion["subject"]) == (alias, alias)
+    assert search_row()["suggestion"]["subject"] == alias
+    assert timeline_row()["suggestion"]["subject"] == alias
+    assert channel_summary_row()["suggestion"]["subject"] == alias
+    before = inline()
+    assert before[alias]["possible"] == "Example Channel Suggestion"
+    assert before[talkgroup]["possible"] == "EX Group Suggestion"
+    assert client.get("/api/v1/edits/suggestions/overview").json()["open_count"] == 2
+
+    change(client, "name", "Example Saved", subject=canonical)
+    header, call_suggestion = calls_suggestion()
+    assert ask(client, key)["channel_name"] == "Example Saved"
+    assert (header["subject"], call_suggestion["subject"]) == (talkgroup, talkgroup)
+    assert header["label"] == call_suggestion["label"] == "EX Group Suggestion"
+    assert search_row()["channel_name"] == "Example Saved"
+    assert search_row()["suggestion"]["subject"] == talkgroup
+    assert timeline_row()["channel_name"] == "Example Saved"
+    assert timeline_row()["suggestion"]["subject"] == talkgroup
+    assert channel_summary_row()["channel_name"] == "Example Saved"
+    assert "suggestion" not in channel_summary_row()
+    after = inline()
+    assert after[alias]["name"] == "Example Saved"
+    assert after[alias]["possible"] is None and after[alias]["count"] == 0
+    assert after[talkgroup]["possible"] == "EX Group Suggestion"
+    assert (
+        client.get("/api/v1/edits/suggestions", params={"subject": alias, "review": "yes"}).json()[
+            "suggestions"
+        ]
+        == []
+    )
+    assert client.get("/api/v1/edits/suggestions/overview").json()["open_count"] == 1
+    queue = client.get("/api/v1/edits/suggestions").json()["suggestions"]
+    assert [row["subject"] for row in queue] == [talkgroup]
+
+    change(client, "name", None, subject=canonical, was="Example Saved")
+    header, call_suggestion = calls_suggestion()
+    assert (header["subject"], call_suggestion["subject"]) == (alias, alias)
+    assert header["label"] == "Example Channel Suggestion"
+    assert search_row()["suggestion"]["subject"] == alias
+    assert timeline_row()["suggestion"]["subject"] == alias
+    assert channel_summary_row()["suggestion"]["subject"] == alias
+    restored = inline()
+    assert restored[alias]["possible"] == "Example Channel Suggestion"
+    assert restored[alias]["count"] == 1
+    assert client.get("/api/v1/edits/suggestions", params={"subject": alias}).json()["suggestions"][
+        0
+    ]["candidates"]
+    assert client.get("/api/v1/edits/suggestions/overview").json()["open_count"] == 2
+    queue = client.get("/api/v1/edits/suggestions").json()["suggestions"]
+    assert {row["subject"] for row in queue} == {alias, talkgroup}
+
+
 def test_channel_directory_returns_observed_tunings(world: World, client: TestClient) -> None:
     made = Recording("ex-tunings", "EX-Receiver-1", calls.SIX, 452_000_000)
     made.add("calls", "dmr", 1, frequency_hz=452_000_000, seconds=1, status="ok")
