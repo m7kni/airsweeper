@@ -103,7 +103,9 @@ def conversations(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     three = key["ex-lamp-three.mp3"]
     main = card(page, three)
     expect(main).to_have_count(1)
-    expect(main.locator(".row-title")).to_have_text("EX-301 and EX-302")
+    expect(main.locator(".row-title")).to_have_text(calls.GROUP)
+    expect(main.locator(".speaker-chip")).to_have_text(["EX-301", "EX-302"])
+    expect(main.locator(".call-access")).to_have_text(["TS1", "CC 3"])
     for words in (calls.GROUP, "451.000 MHz", "4 calls", "17:59:50", "Thu 10 Jul", f"First words: {calls.WORDS}"):  # fmt: skip
         expect(main).to_contain_text(words)
     shut = card(page, key["encrypted-skip"])
@@ -908,7 +910,7 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     expect(page.locator(".conversation > details").filter(has=why)).to_contain_text(
         "They are calls to one talkgroup"
     )
-    four = line(page, key["audio"]).get_by_role("button", name="EX-302, 18:00:07")
+    four = line(page, key["audio"]).get_by_role("button", name="EX-302", exact=True)
     viewer.tab_to(page, four, most=300)  # round the whole page, with its player
     page.keyboard.press("Enter")
     expect(line(page, key["audio"])).to_have_attribute("aria-current", "true")

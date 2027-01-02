@@ -30,7 +30,10 @@ def invented_machine(monkeypatch):
 
 def publish(node, plan):
     reporter = job_snapshots.Reporter(node)
-    reporter.report(plan, done=7, opened=2, left=5, progress=1100, paused=False)
+    reporter.snapshot(
+        plan,
+        {"passes.done": 7, "passes.open": 2, "passes.left": 5, "progress": 1100, "paused": 0},
+    )
     reporter.close()
 
 
@@ -182,7 +185,16 @@ def test_stalled_export_does_not_block_producer(receiver, monkeypatch):
     reporter = job_snapshots.Reporter("green")
     try:
         for count in range(200):
-            reporter.report("first", done=count, opened=2, left=5, progress=1100, paused=False)
+            reporter.snapshot(
+                "first",
+                {
+                    "passes.done": count,
+                    "passes.open": 2,
+                    "passes.left": 5,
+                    "progress": 1100,
+                    "paused": 0,
+                },
+            )
             assert entered.wait(timeout=2)
         assert not timed_out.is_set()
     finally:

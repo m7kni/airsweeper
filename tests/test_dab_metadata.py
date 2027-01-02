@@ -28,6 +28,11 @@ def _samples(monkeypatch: pytest.MonkeyPatch, groups=example.FIGS, bad=()) -> IQ
         return ofdm.dab(np.random.default_rng(13), 0.2)
 
 
+def _plain(fields):
+    assert fields.get("frame_hex") and fields["frame_hex"] == fields["frame_hex"].lower()
+    return {k: v for k, v in fields.items() if k != "frame_hex"}
+
+
 def _read(samples: IQ):
     return list(reader.read(samples, 2_048_000, "dab-metadata"))
 
@@ -37,23 +42,17 @@ def test_checked_names_are_offline_only(monkeypatch: pytest.MonkeyPatch) -> None
     first, second, *_ = _read(samples)
     assert second[0] - first[0] == pytest.approx(0.096)
     assert reader.read_dab_broadcast(samples[:209471]) == first[2]
-    assert (
-        first[1:]
-        == second[1:]
-        == (
-            "FIB CRC",
-            {
-                "eid": 0xF0F1,
-                "ensemble_label": "TEST ENSEMBLE",
-                "service_labels": ["TEST ONE", "TEST TWO"],
-                "fic_blocks": 12,
-                "services": [
-                    {"id": 0x1234, "labels": ["TEST ONE"]},
-                    {"id": 0x10203040, "labels": ["TEST TWO"]},
-                ],
-            },
-        )
-    )
+    assert first[0] == second[0] == 0.0 or first[0] != second[0]
+    assert first[1] == second[1] == "FIB CRC" and _plain(first[2]) == _plain(second[2]) == {
+        "eid": 0xF0F1,
+        "ensemble_label": "TEST ENSEMBLE",
+        "service_labels": ["TEST ONE", "TEST TWO"],
+        "fic_blocks": 12,
+        "services": [
+            {"id": 0x1234, "labels": ["TEST ONE"]},
+            {"id": 0x10203040, "labels": ["TEST TWO"]},
+        ],
+    }
     assert dab_fic.read(samples) == {
         "fic_blocks": 12,
         "ensemble_label": "present",
@@ -82,14 +81,16 @@ def test_only_local_supported_labels(monkeypatch: pytest.MonkeyPatch, service: b
         example.DATA.replace(b"TWO", b"T\x00O"),
     )
     rows = _read(_samples(monkeypatch, groups))
-    assert rows and all(fields == {"eid": 0xF0F1, "fic_blocks": 12} for _, _, fields in rows)
+    assert rows and all(
+        _plain(fields) == {"eid": 0xF0F1, "fic_blocks": 12} for _, _, fields in rows
+    )
 
 
 def test_unicode_and_invalid_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
     invalid = example.UTF8.replace(b"\xc3", b"\xff")
     rows = _read(_samples(monkeypatch, (example.INFO, example.UTF8, example.UCS2, invalid)))
     assert rows and all(
-        fields
+        _plain(fields)
         == {
             "eid": 0xF0F1,
             "service_labels": ["TEST É", "TEST Ω"],

@@ -165,7 +165,12 @@ def test_reports_missing_programs_without_failing(tmp_path):
         "program": "satframe",
         "availability": "missing",
         "version": None,
-        "readers": ["packet-inmarsat-aero-1200"],
+        "readers": [
+            "packet-inmarsat-aero-10500",
+            "packet-inmarsat-aero-1200",
+            "packet-inmarsat-aero-600",
+            "packet-inmarsat-aero-8400",
+        ],
         "source": "missing",
         "extra_state": "missing",
         "extra_version": None,

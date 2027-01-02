@@ -37,7 +37,7 @@ def test_empty_station_input(
             "13000000/12",
             gsm_broadcast(103),
             gsm_broadcast(103, bad_check=True),
-            {"frame_number": 103, "bsic": 37},
+            {"frame_number": 103, "bsic": 37, "frame_hex": "9400649804"},
         ),
         (
             "lte",
@@ -76,6 +76,14 @@ def test_checked_station_block(
         assert not capsys.readouterr().out
 
 
+def _gsm_fields(iq: IQ):
+    fields = read_gsm_broadcast(iq)
+    if fields is None:
+        return None
+    assert fields.get("frame_hex") and fields["frame_hex"] == fields["frame_hex"].lower()
+    return {k: v for k, v in fields.items() if k != "frame_hex"}
+
+
 def test_gsm_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "public.cf32"
     argv = ["listen", "station", "gsm", "--public-fields", "--rate-hz", "13000000/12", str(path)]
@@ -84,7 +92,12 @@ def test_gsm_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
         path.write_bytes(iq.astype("<c8").tobytes())
         assert main(argv) == expected
         out = capsys.readouterr().out
-        return json.loads(out) if out else None
+        if not out:
+            return None
+        fields = json.loads(out)
+        assert fields.get("frame_hex") and fields["frame_hex"] == fields["frame_hex"].lower()
+        fields.pop("frame_hex")
+        return fields
 
     base = {
         "frame_number": 103,
@@ -202,7 +215,9 @@ def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     block = samples[:209471].astype("<c8").tobytes()
     path.write_bytes(block)
     assert main(args) == 0
-    assert json.loads(capsys.readouterr().out) == {
+    fields = json.loads(capsys.readouterr().out)
+    assert fields.pop("frame_hex")
+    assert fields == {
         "eid": ofdm.ENSEMBLE,
         "ensemble_label": ofdm.LABEL,
         "fic_blocks": 12,
@@ -216,10 +231,10 @@ def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 @pytest.mark.parametrize("frame", [1, 11, 21, 31, 2048 * 1326 - 10])
 def test_sch_timing_across_hyperframe(frame: int) -> None:
     iq = gsm_broadcast(frame)
-    assert read_gsm_broadcast(iq) == {"frame_number": frame, "bsic": 37}
-    assert read_gsm_broadcast(iq[:-1]) is None
+    assert _gsm_fields(iq) == {"frame_number": frame, "bsic": 37}
+    assert _gsm_fields(iq[:-1]) is None
     iq[170] *= -1
-    assert read_gsm_broadcast(iq) is None
+    assert _gsm_fields(iq) is None
 
 
 def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
@@ -228,7 +243,7 @@ def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
     for arfcn in (1, 124):
         channel[15 - ((arfcn - 1) >> 3)] |= 1 << ((arfcn - 1) & 7)
     si1 = bytes((0x49, 6, 0x19)) + bytes(channel) + bytes((0x40, 0x12, 0x34, 0x2B))
-    assert read_gsm_broadcast(gsm_si_block(si1, frame=1)) == {
+    assert _gsm_fields(gsm_si_block(si1, frame=1)) == {
         "frame_number": 1,
         "bsic": 37,
         "cell_channel_arfcn": [1, 124],
@@ -245,7 +260,7 @@ def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
     for arfcn in (5, 20):
         neighbour[15 - ((arfcn - 1) >> 3)] |= 1 << ((arfcn - 1) & 7)
     si2 = bytes((0x49, 6, 0x1A)) + bytes(neighbour) + bytes((0x03, 0x44, 0x00, 0x01))
-    assert read_gsm_broadcast(gsm_si_block(si2, frame=52)) == {
+    assert _gsm_fields(gsm_si_block(si2, frame=52)) == {
         "frame_number": 52,
         "bsic": 37,
         "neighbour_arfcn": [5, 20],
@@ -261,7 +276,7 @@ def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
     # SI4 TC=3, LAI, cell selection and RACH control.
     si4 = bytes((0x49, 6, 0x1C)) + b"\x00\xf1\x10\x12\x34" + bytes((0x22, 0xC5, 0, 0, 0))
     si4 += bytes((0x2B,)) * 10
-    assert read_gsm_broadcast(gsm_si_block(si4, frame=154)) == {
+    assert _gsm_fields(gsm_si_block(si4, frame=154)) == {
         "frame_number": 154,
         "bsic": 37,
         "mcc": "001",
@@ -290,7 +305,7 @@ def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
         + bytes((0xD5, 0x6B, 0x18, 0x73, 0xB6, 0x8A, 0x8E, 0x5F, 0x6E))
         + bytes((0x2B,)) * 4
     )
-    fields = read_gsm_broadcast(gsm_si_block(block, frame=103))
+    fields = _gsm_fields(gsm_si_block(block, frame=103))
     assert fields is not None
     assert fields["cell_id"] == 0x4321
     assert fields["control_channel"] == {

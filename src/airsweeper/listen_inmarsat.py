@@ -12,6 +12,7 @@ cropinghigh/inmarsatc cda1242e79981d71cd8608e971c8dbc691942b10,
 inmarsatc_decoder.cpp (public whitening sequence).
 """
 
+import math
 from functools import cache
 from math import ceil, gcd
 from typing import Any
@@ -357,17 +358,51 @@ def _ita2(data: bytes) -> str:
     return "".join(out)
 
 
+_BINARY_CONTROLS = frozenset(
+    {
+        0x01,
+        0x05,
+        0x06,
+        0x07,
+        0x08,
+        0x0B,
+        0x0C,
+        0x0E,
+        0x0F,
+        0x10,
+        0x11,
+        0x12,
+        0x13,
+        0x14,
+        0x15,
+        0x16,
+        0x17,
+        0x18,
+        0x19,
+        0x1A,
+        0x1C,
+        0x1D,
+        0x1E,
+        0x1F,
+    }
+)
+
+
+def _binary_payload(payload: bytes) -> bool:
+    return any((byte & 0x7F) in _BINARY_CONTROLS for byte in payload)
+
+
 def _decode_text(presentation: int, payload: bytes) -> tuple[str | None, dict]:
     if presentation == 0:
         return _ia5(payload), {}
     if presentation == 6:
         return _ita2(payload), {"text_encoding": "ita2"}
     if presentation == 7:
-        return None, {"payload_hex": payload.hex()}
+        return None, {"payload_hex": payload.hex(), "binary": True}
     printable = sum(1 for byte in payload if 0x20 <= (byte & 0x7F) <= 0x7E or byte in (0x0A, 0x0D))
     if payload and printable * 100 >= len(payload) * 85:
         return _ia5(payload), {}
-    return None, {"payload_hex": payload.hex()}
+    return None, {"payload_hex": payload.hex(), "binary": True}
 
 
 def _parse_stations(records: bytes, count: int) -> list[dict]:
@@ -469,11 +504,25 @@ def _egc_area(service: int, address: bytes) -> tuple[dict, str, dict]:
 class StdcParser:
     """Parse one checked 640-byte STD-C frame at a time, retaining EGC assemblies."""
 
-    def __init__(self):
-        self.egc: dict[tuple[int, int], dict[str, Any]] = {}
+    def __init__(self, certainty: str = "measured"):
+        self.certainty = certainty
+        self.egc: dict[tuple[int, int, int, int, bytes], dict[str, Any]] = {}
+        self.messages: dict[tuple[int, int, int], dict[str, Any]] = {}
+        self.announcements: dict[tuple[int, int, int], dict[str, Any]] = {}
+        self._completed: dict[tuple[int, int, int], tuple[dict[str, Any], dict[int, bytes]]] = {}
         self.satellite: int | None = None
         self.les_id: int | None = None
         self.anchored = False
+        self._timings: dict[int, tuple[float, float]] = {}
+
+    def _remember_timing(self, row: dict, onset: float | None, last: float | None) -> dict:
+        if onset is not None and last is not None:
+            self._timings[id(row)] = (onset, last)
+        return row
+
+    def timing(self, row: dict) -> tuple[float, float] | None:
+        """Return the first and last frame delays of an assembled row, if timed."""
+        return self._timings.pop(id(row), None)
 
     def _base(self, packet: bytes, header_size: int, variant: str) -> dict:
         row = {
@@ -482,11 +531,13 @@ class StdcParser:
             "descriptor": f"0x{packet[0]:02X}",
             "header_size": header_size,
             "frame_hex": packet.hex(),
+            "certainty": self.certainty,
         }
         if self.satellite is not None:
             row["satellite"] = self.satellite
         if self.les_id is not None:
             row["les_id"] = self.les_id
+            row["station"] = self.les_id
         return row
 
     def _egc_row(
@@ -522,6 +573,7 @@ class StdcParser:
             "presentation": assembly["presentation"],
             "address_hex": assembly["address"].hex(),
             "frame_hex": b"".join(raw).hex(),
+            "certainty": self.certainty,
         }
         if incomplete:
             row.update(
@@ -546,6 +598,8 @@ class StdcParser:
             row["satellite"] = self.satellite
         if self.les_id is not None:
             row["les_id"] = self.les_id
+            row["station"] = self.les_id
+        self._remember_timing(row, assembly.get("delay"), assembly.get("last_delay"))
         return row
 
     def _egc(
@@ -569,7 +623,7 @@ class StdcParser:
         address = packet[address_start : address_start + address_length]
         payload = packet[address_start + address_length : len(packet) - 2]
         part = 2 if kind == 0x32 else 1 if kind == 0x31 else 0
-        key = (service, message_sequence)
+        key = (self.satellite or 0, self.les_id or 0, service, message_sequence, address)
         assembly: dict[str, Any] | None = self.egc.get(key)
         if assembly is None:
             assembly = {
@@ -583,6 +637,7 @@ class StdcParser:
                 "raw": {},
                 "double": False,
                 "delay": delay,
+                "last_delay": delay,
                 "last_header_size": header_size,
                 "last_packet_number": packet_number,
                 "last_continuation": continuation,
@@ -601,6 +656,8 @@ class StdcParser:
         assembly["last_continuation"] = continuation
         if assembly["delay"] is None and delay is not None:
             assembly["delay"] = delay
+        if delay is not None:
+            assembly["last_delay"] = delay
         if continuation or part == 1:
             return None
         reason = self._egc_coverage(assembly, packet_number)
@@ -650,6 +707,7 @@ class StdcParser:
                 )
             )
         self.egc.clear()
+        pending.extend(self.flush_messages())
         return pending
 
     def flush(self) -> list[dict]:
@@ -725,7 +783,19 @@ class StdcParser:
         )
         return row
 
-    def _announcement(self, packet: bytes, header_size: int) -> dict | None:
+    @staticmethod
+    def _same_announcement(first: dict[str, Any], second: dict[str, Any]) -> bool:
+        fields = (
+            "mes_id",
+            "satellite",
+            "les_id",
+            "logical_channel",
+            "message_reference_number",
+            "sub_address",
+        )
+        return all(first.get(field) == second.get(field) for field in fields)
+
+    def _announcement(self, packet: bytes, header_size: int) -> dict | list[dict] | None:
         body = packet[header_size:-2]
         if len(body) < 15:
             return None
@@ -739,6 +809,7 @@ class StdcParser:
                 "mes_id_hex": body[0:3].hex().upper(),
                 "satellite": sat_les >> 6,
                 "les_id": sat_les & 0x3F,
+                "station": sat_les & 0x3F,
                 "downlink_mhz": round(downlink, 4),
                 "service": service_byte >> 4,
                 "direction": (service_byte >> 2) & 3,
@@ -751,6 +822,30 @@ class StdcParser:
                 "last_count": body[14],
             }
         )
+        key = (row["satellite"], row["les_id"], row["logical_channel"])
+        pending = self.messages.get(key)
+        flushed: dict | None = None
+        keep_announcement = True
+        if pending is not None:
+            held = pending.get("announcement")
+            if held is None:
+                pending["announcement"] = dict(row)
+                pending["presentation"] = row.get("presentation")
+                flushed = self._retire_if_complete(key, pending, pending["announcement"])
+                if flushed is not None:
+                    keep_announcement = False
+            elif not self._same_announcement(held, row):
+                del self.messages[key]
+                flushed = self._message_row(key, pending, held, "announcement changed")
+        else:
+            completed = self._completed.get(key)
+            if completed is not None and self._same_announcement(completed[0], row):
+                keep_announcement = False
+        if keep_announcement:
+            self._completed.pop(key, None)
+            self.announcements[key] = dict(row)
+        if flushed is not None:
+            return [flushed, row]
         return row
 
     def _login_ack(self, packet: bytes, header_size: int) -> dict | None:
@@ -792,31 +887,209 @@ class StdcParser:
             row["text"] = _ia5(packet[13:-2])
         return row
 
-    def _message(self, packet: bytes, header_size: int) -> dict | None:
+    def _message_row(
+        self,
+        key: tuple[int, int, int],
+        state: dict[str, Any],
+        announcement: dict[str, Any] | None,
+        reason: str | None,
+    ) -> dict:
+        satellite, les_id, logical_channel = key
+        numbers = sorted(state["parts"])
+        payload = b"".join(state["parts"][number] for number in numbers)
+        first_packet = state["raw"][numbers[0]]
+        header_size = 2 if first_packet[0] & 0x40 == 0 else 3
+        row = self._base(first_packet, header_size, "message")
+        self._remember_timing(row, state.get("delay"), state.get("last_delay"))
+        row.update(
+            {
+                "satellite": satellite,
+                "les_id": les_id,
+                "station": les_id,
+                "logical_channel": logical_channel,
+                "packet_numbers": numbers,
+                "packet_number": numbers[-1],
+                "packet_sequence_number": numbers[-1],
+                "sequence": numbers[-1],
+                "frame_hex": b"".join(state["raw"][number] for number in numbers).hex(),
+            }
+        )
+        presentation = state.get("presentation")
+        if presentation is None and announcement is not None:
+            presentation = announcement.get("presentation")
+        if presentation is None:
+            presentation = 7 if _binary_payload(payload) else 0
+        row["presentation"] = presentation
+        if announcement is not None:
+            for field in (
+                "mes_id",
+                "mes_id_hex",
+                "message_reference_number",
+                "sub_address",
+                "service",
+                "direction",
+                "priority",
+                "downlink_mhz",
+                "number_of_packets",
+                "last_count",
+            ):
+                if field in announcement:
+                    row[field] = announcement[field]
+            row["announcement"] = {
+                field: announcement[field]
+                for field in (
+                    "mes_id",
+                    "mes_id_hex",
+                    "message_reference_number",
+                    "sub_address",
+                    "presentation",
+                    "number_of_packets",
+                    "last_count",
+                    "service",
+                    "direction",
+                    "priority",
+                    "downlink_mhz",
+                )
+                if field in announcement
+            }
+            mes_hex = announcement.get("mes_id_hex")
+            if mes_hex:
+                row["parties"] = [
+                    {"role": "receiver", "scheme": "inmarsat-mes", "value": mes_hex},
+                    {"role": "sender", "scheme": "inmarsat-les", "value": f"{satellite}:{les_id}"},
+                ]
+        text, extra = _decode_text(presentation, payload)
+        if text is not None:
+            row["text"] = text
+        row.update(extra)
+        if reason is not None:
+            row.update(incomplete=True, payload_state="incomplete", payload_reason=reason)
+        return row
+
+    def _message(
+        self,
+        packet: bytes,
+        header_size: int,
+        delay: float | None = None,
+    ) -> dict | list[dict] | None:
         body = packet[header_size:-2]
         if len(body) < 3:
             return None
         sat_les = body[0]
-        row = self._base(packet, header_size, "message")
-        row.update(
-            {
-                "satellite": sat_les >> 6,
-                "les_id": sat_les & 0x3F,
-                "logical_channel": body[1],
-                "packet_number": body[2],
-                "packet_sequence_number": body[2],
-                "sequence": body[2],
-            }
-        )
+        satellite, les_id = sat_les >> 6, sat_les & 0x3F
+        logical_channel = body[1]
+        sequence = body[2]
         payload = body[3:]
-        text, extra = _decode_text(
-            0 if sum(0x20 <= (b & 0x7F) <= 0x7E for b in payload) * 100 >= len(payload) * 85 else 7,
-            payload,
-        )
-        if text is not None:
-            row["text"] = text
-        row.update(extra)
+        key = (satellite, les_id, logical_channel)
+        announcement = self.announcements.get(key)
+        state: dict[str, Any] | None = self.messages.get(key)
+        if state is None:
+            completed = self._completed.get(key)
+            if completed is not None:
+                if completed[1].get(sequence) == packet:
+                    return None
+                self._completed.pop(key, None)
+        if state is not None:
+            numbers = state["parts"]
+            if sequence in numbers and state["raw"].get(sequence) == packet:
+                return None
+            expected = announcement.get("number_of_packets") if announcement else None
+            new_message = sequence in numbers
+            if expected:
+                new_message = new_message or sequence >= expected
+            elif sequence == 0 and numbers and 0 not in numbers:
+                new_message = True
+            if new_message:
+                previous = state
+                del self.messages[key]
+                self.announcements.pop(key, None)
+                announcement = None
+                out = self._message_row(
+                    key, previous, previous.get("announcement"), "new message on logical channel"
+                )
+                state = None
+            else:
+                out = None
+        else:
+            out = None
+        if state is None:
+            fresh: dict[str, Any] = {
+                "parts": {},
+                "raw": {},
+                "delay": delay,
+                "last_delay": delay,
+                "presentation": announcement.get("presentation") if announcement else None,
+                "announcement": announcement,
+            }
+            self.messages[key] = fresh
+            state = fresh
+        state["parts"][sequence] = payload
+        state["raw"][sequence] = packet
+        if state["delay"] is None and delay is not None:
+            state["delay"] = delay
+        if delay is not None:
+            state["last_delay"] = delay
+        if announcement is not None:
+            state["announcement"] = announcement
+            state["presentation"] = announcement.get("presentation")
+        if announcement is None:
+            return out
+        row = self._retire_if_complete(key, state, announcement)
+        if row is None:
+            return out
+        if out is not None:
+            return [out, row]  # type: ignore[return-value]
         return row
+
+    @staticmethod
+    def _message_coverage(announcement: dict[str, Any] | None, numbers: list[int]) -> str | None:
+        """Return why a message assembly is uncertain, or None when complete."""
+        if not numbers or numbers[0] != 0:
+            return "missing message packet"
+        if announcement is None:
+            return "missing announcement"
+        expected = announcement.get("number_of_packets") or 1
+        if numbers != list(range(expected)):
+            return "missing message packet"
+        return None
+
+    def _retire_if_complete(
+        self,
+        key: tuple[int, int, int],
+        state: dict[str, Any],
+        announcement: dict[str, Any],
+    ) -> dict | None:
+        expected = announcement.get("number_of_packets") or 1
+        numbers = sorted(state["parts"])
+        if len(numbers) < expected:
+            return None
+        del self.messages[key]
+        self.announcements.pop(key, None)
+        reason = self._message_coverage(announcement, numbers)
+        if reason is None:
+            self._completed[key] = (dict(announcement), dict(state["raw"]))
+        else:
+            self._completed.pop(key, None)
+        return self._message_row(key, state, announcement, reason)
+
+    def flush_messages(self) -> list[tuple[float, dict]]:
+        """Drain joined single-ship messages, retaining missing parts as incomplete."""
+        pending: list[tuple[float, dict]] = []
+        for key in sorted(self.messages):
+            state = self.messages[key]
+            numbers = sorted(state["parts"])
+            announcement = state.get("announcement") or self.announcements.get(key)
+            reason = self._message_coverage(announcement, numbers)
+            pending.append(
+                (
+                    state["delay"] or 0.0,
+                    self._message_row(key, state, announcement, reason),
+                )
+            )
+        self.messages.clear()
+        self.announcements.clear()
+        self._completed.clear()
+        return pending
 
     def _les_list(self, packet: bytes, header_size: int) -> dict | None:
         body = packet[header_size:-2]
@@ -833,7 +1106,7 @@ class StdcParser:
         )
         return row
 
-    def _logical_clear(self, packet: bytes, header_size: int) -> dict | None:
+    def _logical_clear(self, packet: bytes, header_size: int) -> dict | list[dict] | None:
         body = packet[header_size:-2]
         if len(body) < 5:
             return None
@@ -848,6 +1121,15 @@ class StdcParser:
                 "logical_channel": body[4],
             }
         )
+        key = (row["satellite"], row["les_id"], row["logical_channel"])
+        pending = self.messages.pop(key, None)
+        self.announcements.pop(key, None)
+        self._completed.pop(key, None)
+        if pending is not None:
+            flushed = self._message_row(
+                key, pending, pending.get("announcement"), "logical channel cleared"
+            )
+            return [flushed, row]
         return row
 
     def parse_frame(self, frame: bytes, delay: float | None = None) -> list[dict]:
@@ -877,7 +1159,7 @@ class StdcParser:
             at += length
             if not _checked(packet):
                 continue
-            row: dict | None = None
+            row: dict | list[dict] | None = None
             if kind in (0x30, 0x31, 0x32) and header_size in (2, 3):
                 row = self._egc(packet, header_size, kind, delay)
                 if row is not None:
@@ -900,12 +1182,14 @@ class StdcParser:
             elif kind == 0x23 and header_size >= 2:
                 row = self._individual_poll(packet, header_size)
             elif kind == 0x2A and header_size >= 2:
-                row = self._message(packet, header_size)
+                row = self._message(packet, header_size, delay)
             elif kind == 0x2B and header_size >= 2:
                 row = self._les_list(packet, header_size)
             elif kind == 0x02 and header_size == 1:
                 row = self._logical_clear(packet, header_size)
-            if row is not None:
+            if isinstance(row, list):
+                rows.extend(row)
+            elif row is not None:
                 rows.append(row)
         if bulletin_row is not None:
             bulletin_row["safetynet"] = [dict(row) for row in egc_rows]
@@ -960,14 +1244,42 @@ def _frame(soft):
     return octets.tobytes()
 
 
-def read(iq, rate):
+def _certainty(context, seconds: float) -> str:
+    duration = max(0.0, context.seconds if context is not None else seconds)
+    trials = max(4.0, ceil(duration / 24.0) * 10.0)
+    bits = 8.0 + 16.0 - math.log2(10_000 / 65_536)
+    return "decoded" if math.log2(trials) - bits < math.log2(1e-6) else "measured"
+
+
+def read(iq, rate, context=None):
     """Yield timed, checksum-verified STD-C packets from complete frames."""
     if not 4800 <= rate <= 96000 or iq.ndim != 1:
         return
     step = _STEP_S * rate
     margin = _MARGIN_S * rate
     frame_samples = ceil(_FRAME_S * rate)
-    parser = StdcParser()
+    parser = StdcParser(_certainty(context, len(iq) / rate))
+    window = len(iq) / rate
+
+    def timed(row, delay):
+        timing = parser.timing(row)
+        if timing is None:
+            span = _FRAME_S
+        else:
+            delay, last = timing
+            span = max(_FRAME_S, last - delay + _FRAME_S)
+        duration = min(span, max(0.0, window - delay))
+        return (
+            delay,
+            "Fletcher-16",
+            dict(
+                row,
+                timing="window",
+                time_window_s=duration,
+                duration_s=duration,
+            ),
+        )
+
     for begin in range(0, len(iq) - frame_samples + 1, step):
         start = max(0, begin - margin)
         end = min(len(iq), begin + step + frame_samples + margin)
@@ -984,24 +1296,6 @@ def read(iq, rate):
             if not rows:
                 continue
             for row in rows:
-                yield (
-                    delay,
-                    "Fletcher-16",
-                    dict(
-                        row,
-                        timing="window",
-                        time_window_s=_FRAME_S,
-                        duration_s=_FRAME_S,
-                    ),
-                )
+                yield timed(row, delay)
     for delay, row in parser.flush_timed():
-        yield (
-            delay,
-            "Fletcher-16",
-            dict(
-                row,
-                timing="window",
-                time_window_s=_FRAME_S,
-                duration_s=_FRAME_S,
-            ),
-        )
+        yield timed(row, delay)

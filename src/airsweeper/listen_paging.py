@@ -21,7 +21,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_paging"
-VERSION = 7
+VERSION = 8
 MODES = ("pocsag", "flex")
 
 TOLERANCE = 0.011
@@ -333,10 +333,12 @@ def _body(parts, function):
 def _pocsag(pcm, clock_map):
     """Only a checked address and its contiguous checked message words form a page."""
 
-    def uncertain(item, output, reason, words):
+    def uncertain(item, output, reason, words, body=None):
         item.update(certainty="uncertain", text=None, type=None, _reason=reason)
         if words:
             item["words"] = [f"{word:08x}" if isinstance(word, int) else word for word in words]
+            if all(isinstance(word, int) for word in words):
+                item["frame_hex"] = "".join(f"{word:08x}" for word in words)
         output.append(item)
 
     pages = defaultdict(list)
@@ -351,7 +353,7 @@ def _pocsag(pcm, clock_map):
             counts[speed][1] += len(words) - (valid if exact >= 3 else 0)
             if current is not None and (exact < 3 or abs(at - last - Pocsag.BATCH) > 1):
                 reason = "check_failed" if abs(at - last - Pocsag.BATCH) <= 1 else "truncated"
-                uncertain(current, pages[speed], reason, page_words)
+                uncertain(current, pages[speed], reason, page_words, body)
                 current = None
                 body = []
                 page_words = []
@@ -364,7 +366,7 @@ def _pocsag(pcm, clock_map):
                 # within two in 529/2048. Never use the latter as a boundary.
                 if checked is None or (checked[1] == 2 and not checked[0] >> 31):
                     if current is not None:
-                        uncertain(current, pages[speed], "check_failed", [*page_words, None])
+                        uncertain(current, pages[speed], "check_failed", [*page_words, None], body)
                         current = None
                         body = []
                         page_words = []
@@ -1207,9 +1209,23 @@ def read_with_partials(iq, rate, mode, *, owned=None, retry_on_tool_failure=Fals
         fields = _page_fields(item)
         if reason := item.get("_reason"):
             fields.pop("certainty", None)
+            if isinstance(raw := fields.get("frame_hex"), str):
+                fields["bytes"] = list(bytes.fromhex(raw))
+                fields["bytes_hex"] = raw.lower()
             readable = [
                 k
-                for k in ("address", "function", "routing", "type", "text")
+                for k in (
+                    "address",
+                    "function",
+                    "routing",
+                    "type",
+                    "text",
+                    "words",
+                    "frame_hex",
+                    "bytes",
+                    "bytes_hex",
+                    "speed",
+                )
                 if fields.get(k) is not None
             ]
             marker = {"reason": reason, "fields": readable}

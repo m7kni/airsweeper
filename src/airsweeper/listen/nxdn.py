@@ -11,7 +11,7 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
-VERSION = 8
+VERSION = 9
 
 # Baud, RAN and polarity identify the candidate; each value keeps the sample
 # index within the cut, carrier offset in Hz, checked Channel Access Information
@@ -415,12 +415,30 @@ def _packets(blocks, wave):
         header = None
 
 
+def _raw_bits(soft: np.ndarray) -> bytes:
+    """Recover the candidate frame bytes from soft bits without accepting the CRC."""
+    length = len(soft)
+    if length == 60:
+        columns, pattern = 12, [1, 1, 1, 1, 1, 0]
+    elif length == 144:
+        columns, pattern = 16, [1, 0, 1, 1]
+    else:
+        columns, pattern = 12, [1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1]
+    ordered = soft.reshape(columns, -1).T.reshape(length)
+    keep = np.tile(np.array(pattern, bool), length // sum(pattern))
+    full = np.zeros(len(keep))
+    full[keep] = ordered
+    bits = radio.viterbi(full.reshape(1, -1, 2), radio.K5, 4)[0, :-4]
+    return np.packbits(bits).tobytes()
+
+
 def frames(
     bank: radio.Bank,
     *,
     site_history: SiteHistory | None = None,
     base_sample: int = 0,
     owned: range | None = None,
+    partials: bool = False,
 ) -> Iterator[tuple[float, dict]]:
     """Read checked frames; only owned CACs can advance replay's site history."""
     access: SiteHistory = {} if site_history is None else site_history
@@ -465,8 +483,33 @@ def frames(
             words = radio.nxdn_data(np.stack([row[3][:300] for row in control]))
             # Bind the addressing mode to a recent SITE_INFO on this RAN,
             # polarity and carrier. A logical SITE_INFO explicitly resets it.
-            for (hit, link, _, _), word in zip(control, words, strict=True):
+            for (hit, link, _, soft_row), word in zip(control, words, strict=True):
                 if word is None:
+                    if not partials:
+                        continue
+                    # Keep a clear, parsed CAC body from a failed check as an isolated partial.
+                    raw = _raw_bits(soft_row[:300])
+                    fields = _cac(raw)
+                    if (
+                        fields is not None
+                        and not fields.get("protected")
+                        and not fields.get("encrypted")
+                    ):
+                        fields.pop("parties", None)
+                        fields.update(bytes=list(raw), bytes_hex=raw.hex())
+                        delay = (hit.at + 18 * wave.sps) / wave.rate
+                        yield (
+                            delay,
+                            {
+                                "passed": False,
+                                "partial_decode": {
+                                    "reason": "check_failed",
+                                    "corrected": 0,
+                                    "fields": list(fields),
+                                },
+                                "decoded": fields,
+                            },
+                        )
                     continue
                 delay = (hit.at + 18 * wave.sps) / wave.rate
                 sample = base_sample + round(bank.rate * delay)
@@ -559,6 +602,47 @@ def frames(
         for i, (hit, link, _, _) in enumerate(candidates):
             for offset, raw in ((0, whole[i]), (60, halves[2 * i]), (204, halves[2 * i + 1])):
                 if raw is None:
+                    if not partials:
+                        continue
+                    if wave.baud >= 4800:
+                        if offset:
+                            continue
+                        soft_bits = soft[i]
+                    else:
+                        if offset == 0:
+                            continue
+                        start_bit = 60 if offset == 60 else 204
+                        soft_bits = soft[i][start_bit : start_bit + 144]
+                    raw = _raw_bits(soft_bits)
+                    fields = _fields(raw)
+                    if (
+                        fields is not None
+                        and not fields.get("protected")
+                        and not fields.get("encrypted")
+                    ):
+                        fields.pop("parties", None)
+                        fields.update(
+                            bytes=list(raw),
+                            bytes_hex=raw.hex(),
+                            lich=link,
+                            rf_channel=link >> 5,
+                            function=link >> 3 & 3,
+                            option_bits=link >> 1 & 3,
+                            outbound=bool(link & 1),
+                        )
+                        sample = hit.at + (18 + offset // 2) * wave.sps
+                        yield (
+                            sample / wave.rate,
+                            {
+                                "passed": False,
+                                "partial_decode": {
+                                    "reason": "check_failed",
+                                    "corrected": 0,
+                                    "fields": list(fields),
+                                },
+                                "decoded": fields,
+                            },
+                        )
                     continue
                 sample = hit.at + (18 + offset // 2) * wave.sps
                 fields = _fields(raw)

@@ -108,12 +108,18 @@ P2. It needs a recording at 5 MS/s or more with 4 MHz of usable spectrum centred
 reports timing and counts in a matching window, not replies or aircraft identities. Its tests use
 synthetic IQ only.
 
-Aero is an explicit channel reader, not a sweep detector. Select `inmarsat-aero-1200` in listen or
-`packet-inmarsat-aero-1200` in harvest. It needs the file-only SatDump Aero adapter, `satframe`, on
-`PATH` on Linux with libseccomp. Stock `satdump` is not a substitute. The reader blocks socket
-creation and reports only how many complete signal units pass the CRC in each window. Other Aero
-rates are not supported. The automatic tests use invented IQ and a stand-in for the adapter; the
-optional `test_real_adapter_on_invented_aero` exercises the installed adapter on the same invented IQ.
+Aero has a sweep detector (`aero`) that names the four rates: `inmarsat-aero-600`,
+`inmarsat-aero-1200`, `inmarsat-aero-10500` and `inmarsat-aero-8400`. The matching explicit
+readers are `inmarsat-aero-600`, `inmarsat-aero-1200`, `inmarsat-aero-10500` and
+`inmarsat-aero-8400` in listen, or `packet-inmarsat-aero-600`, `packet-inmarsat-aero-1200`,
+`packet-inmarsat-aero-10500` and `packet-inmarsat-aero-8400` in harvest. They need the file-only
+SatDump Aero adapter, `satframe`, on `PATH` on Linux with libseccomp. Stock `satdump` is not a
+substitute. The reader blocks socket creation, keeps every CRC-16-valid signal unit with
+`frame_hex`, direction, channel type and aircraft address where sent, joins ACARS, ADS-C and CPDLC
+messages and marks incomplete messages. The 8,400 bit/s C-channel keeps signalling and call details
+but no AMBE audio because the codec licence does not allow redistribution here. The automatic tests
+use invented IQ and a stand-in for the adapter; the optional
+`test_real_adapter_on_invented_aero` exercises the installed adapter on the same invented IQ.
 
 ## Add a packet reader too
 

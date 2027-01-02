@@ -22,7 +22,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.listen_srd import frames
 
 NAME = "listen_sensors"
-VERSION = 15
+VERSION = 16
 MODES = ("toyota-tpms", "sensor-rtl433", "tyre-rtl433", "telemetry-crc8", "eurochron")
 UNITS = {
     "C": "°C",
@@ -134,6 +134,20 @@ def typed(event):
     return result
 
 
+def _readings(event: dict) -> list[dict]:
+    """Measurements for an isolated partial, without promoting a party."""
+    result = []
+    for key, value in event.items():
+        if type(value) not in (int, float):
+            continue
+        unit = _FIELD_UNITS.get(key) or next(
+            (v for k, v in UNITS.items() if key.endswith("_" + k)), None
+        )
+        if unit:
+            result.append({"name": key, "value": value, "unit": unit})
+    return result
+
+
 def _partial_fields(event):
     """Keep clear readings for a marked partial without promoting metadata."""
     fields = {}
@@ -150,8 +164,6 @@ def _partial_fields(event):
             "mp3",
         }:
             continue
-        if key != "frame_hex" and key.endswith("_hex"):
-            continue
         if isinstance(value, dict):
             continue
         if isinstance(value, (list, tuple)):
@@ -160,6 +172,9 @@ def _partial_fields(event):
             fields[key] = list(value)
             continue
         fields[key] = value
+    readings = _readings(event)
+    if readings:
+        fields["readings"] = readings
     return fields
 
 
@@ -379,6 +394,23 @@ def _external(iq, rate, model, *, native=False, partials=False):
         delay = max(0.0, sensors._start(event) - pad / rate)
         # Receiver frequency is a synthetic reference, never a device field.
         fields = {k: v for k, v in event.items() if k not in sensors.RECEPTION}
+        if "frame_hex" not in fields:
+            codes = event.get("codes")
+            if isinstance(codes, str):
+                codes = [codes]
+            if isinstance(codes, list):
+                for code in codes:
+                    if not isinstance(code, str):
+                        continue
+                    raw = code.split("}", 1)[1] if "}" in code else code
+                    raw = raw.strip().split(" ", 1)[0]
+                    if (
+                        raw
+                        and len(raw) % 2 == 0
+                        and all(c in "0123456789abcdefABCDEF" for c in raw)
+                    ):
+                        fields["frame_hex"] = raw.lower()
+                        break
         if (
             row is not None
             and bits == 0
@@ -453,6 +485,9 @@ def read(iq, rate, mode, *, partials=False):
                         for key, value in fields.items()
                         if key not in ("parties", "measurements", "id")
                     }
+                    readings = _readings(fields)
+                    if readings:
+                        kept["readings"] = readings
                     yield start, None, partial_packet(kept, "repeat_only")
 
 

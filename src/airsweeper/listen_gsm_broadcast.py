@@ -24,6 +24,9 @@ type _Bits = NDArray[np.uint8]
 type _IQ = NDArray[np.complex64]
 
 
+VERSION = 2
+
+
 class Broadcast(TypedDict, total=False):
     """Only the fields justified by checked public broadcasts, preserving leading zeros."""
 
@@ -41,6 +44,7 @@ class Broadcast(TypedDict, total=False):
     cell_channel_arfcn: list[int]
     neighbour_arfcn: list[int]
     ncc_permitted: int
+    frame_hex: str
 
 
 def downlink_arfcn(carrier_hz: float) -> int | None:
@@ -137,7 +141,7 @@ def _burst_soft(
     return bits, llr
 
 
-def _sch(iq: _IQ) -> tuple[int, int] | None:
+def _sch(iq: _IQ) -> tuple[int, int, bytes] | None:
     result = _burst_soft(iq, 0, SYNC, ((3, 42), (106, 145)))
     if result is None:
         return None
@@ -158,7 +162,8 @@ def _sch(iq: _IQ) -> tuple[int, int] | None:
         return None
     t3 = 10 * reduced + 1
     frame = 1326 * t1 + 51 * ((t3 - t2) % 26) + t3
-    return frame, first >> 2
+    sch = np.packbits(np.concatenate((info, parity)), bitorder="little").tobytes()
+    return frame, first >> 2, sch
 
 
 def _si_block(iq: _IQ, bsic: int, frame: int) -> bytes | None:
@@ -328,12 +333,13 @@ def read_gsm_broadcast(iq: _IQ, *, public_fields: bool = True) -> Broadcast | No
     checked = _sch(iq)
     if checked is None:
         return None
-    frame, bsic = checked
-    result: Broadcast = {"frame_number": frame}
+    frame, bsic, sch = checked
+    result: Broadcast = {"frame_number": frame, "frame_hex": sch.hex()}
     if not public_fields:
         return result
     result["bsic"] = bsic
     if iq.shape == (20592,) and (block := _si_block(iq, bsic, frame)) is not None:
+        result["frame_hex"] = block.hex()
         result.update(_parse_si(block, frame))
     return result
 

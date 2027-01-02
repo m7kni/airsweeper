@@ -76,6 +76,8 @@ _CHANNEL = obj(
         "seconds": nullable(N),
         "recording": nullable(REC),
         "key": nullable(KEY),
+        "channel_name": nullable(S),
+        "suggestion": ref("NamePossibility"),
     },
 )
 _IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, events=I, uses=arr(obj(role=S, kind=S, events=I)))

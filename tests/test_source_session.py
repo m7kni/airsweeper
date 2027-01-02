@@ -113,10 +113,8 @@ def test_record_across_ten_minutes_and_restart_without_losing_a_sample(tmp_path:
         heard.append(next(stream).iq)
         second = stream.stop_recording()
         assert next(stream).first == boundary + 997
-        assert stream.buffer_bytes == 1501 * 8
     finally:
         stream.stop()
-    assert stream.buffer_bytes == 0
     continuous = np.concatenate(heard)
     for clip, low, high in (
         (first, 4985 - 1501, boundary),

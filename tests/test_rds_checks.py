@@ -41,7 +41,9 @@ def test_rds_checks_count_complete_words_once(monkeypatch, tmp_path):
     assert checks == (90, 0)
     damaged, checks = listen.rds_with_checks(bad, RATE)
     assert checks == (88, 2)
-    assert rows[0][1] == {**damaged[0][1], "blocks": 90}
+    clean_fields = {k: v for k, v in rows[0][1].items() if k != "frame_hex"}
+    damaged_fields = {k: v for k, v in damaged[0][1].items() if k != "frame_hex"}
+    assert clean_fields == {**damaged_fields, "blocks": 90}
     assert damaged[0][1]["blocks"] == 88
     assert set(damaged[0][1]) == {
         "type",
@@ -53,7 +55,11 @@ def test_rds_checks_count_complete_words_once(monkeypatch, tmp_path):
         "ms",
         "station",
         "di",
+        "frame_hex",
     }
+    # #1643 AC2: frame_hex lists only the checked data words in wire order.
+    assert len(rows[0][1]["frame_hex"]) == 90 * 4
+    assert len(damaged[0][1]["frame_hex"]) == 88 * 4
     assert damaged[0][1]["station"] == "TEST FM1" and damaged[0][1]["ms"] is True
     cut = Cut(
         tmp_path / "test",

@@ -33,26 +33,30 @@ export function measure(samples, rate) {
   return result;
 }
 
-/** Paint once per change, not once per playback tick. The slider shows progress. */
+/** Paint once per change, not once per playback tick. Played bars are darker than the rest. */
 export function waveform(canvas) {
   let data;
   let frame;
+  let progress = 0;
   function paint() {
     const width = canvas.width = Math.round(canvas.clientWidth * devicePixelRatio);
     const height = canvas.height = Math.round(canvas.clientHeight * devicePixelRatio);
     if (!width || !height || !data) return;
     const { levels, peak, duration, gaps } = data;
     const pen = canvas.getContext("2d");
-    pen.fillStyle = getComputedStyle(canvas).color;
+    const colour = getComputedStyle(canvas).color;
+    pen.fillStyle = colour;
     pen.globalAlpha = 0.18;
     for (const [from, to] of gaps) pen.fillRect(width * from / duration, 0, width * (to - from) / duration, height);
-    pen.globalAlpha = 0.7;
+    const cut = Math.round(width * Math.max(0, Math.min(1, progress)));
     for (let x = 0; x < width; x++) {
       let level = 0;
       for (let i = Math.floor(x * levels.length / width); i < (x + 1) * levels.length / width; i++) {
         level = Math.max(level, levels[i]);
       }
       const h = peak ? height * level / peak : 0;
+      pen.globalAlpha = x < cut ? 0.95 : 0.32;
+      pen.fillStyle = colour;
       pen.fillRect(x, (height - h) / 2, 1, h);
     }
   }
@@ -62,8 +66,17 @@ export function waveform(canvas) {
   }
   new ResizeObserver(schedule).observe(canvas);
   new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  return (wave) => {
-    data = wave;
+  return function update(wave, played) {
+    if (!arguments.length) {
+      data = undefined;
+      progress = 0;
+    } else {
+      if (wave !== undefined) {
+        data = wave;
+        progress = 0;
+      }
+      if (played !== undefined) progress = played;
+    }
     schedule();
   };
 }

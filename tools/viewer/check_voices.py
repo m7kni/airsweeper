@@ -168,7 +168,7 @@ def check(page, viewer):
 
 def keyboard(page, viewer):
     target = _open(page, viewer)
-    viewer.tab_to(page, target.locator("summary"), most=240)
+    viewer.tab_to(page, target.locator("summary"), most=400)
     page.keyboard.press("Enter")
     page.keyboard.press("Tab")
     page.keyboard.type("Example amber")

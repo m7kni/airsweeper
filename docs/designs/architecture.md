@@ -40,7 +40,9 @@ socket. Each forked child starts with clean decoder state. Both paths use the sa
 A DMR decoder that times out gets one fresh attempt on either path, as described in
 [what listen saves](../listen.md#what-it-saves).
 Private `listen` and `harvest --retain` use the three-tier protection model. Clear traffic is kept
-in full. Obfuscation, weak voice scramblers, DMR RAS access marks and ciphers using published or
+in full. Verified BLE, 802.15.4, DECT, ERMES, Wize, MSF/DCF77/TDF162, DGPS and Inmarsat-C frames are
+promoted to `decoded` only when an analytical union bound over the whole recording keeps the noise
+false-pass rate below one in a million; otherwise their check remains `measured`. Obfuscation, weak voice scramblers, DMR RAS access marks and ciphers using published or
 factory-default keys carry `protection`, `key_source` or `access_restricted` fields and never
 `encrypted=True` once decoded; their readings, `frame_hex` and audio are retained. Only an unknown
 non-default secret key is `encrypted=True`, which withholds ciphertext and garbled audio while
@@ -564,7 +566,10 @@ Confidence is at most measured. Readers must leave missing characters missing an
 never supply protected content. Clear text, digits, addresses and positions stay in
 `decoded` with the marker, not in a text index, party, measurement or position row.
 A reader may keep the original clear frame in `decoded.frame_hex` for replay. The loader
-checks those bytes against the raw column. Raw bytes alone do not turn a failed check into a
+checks those bytes against the raw column. Isolated partial rows may also carry clear
+`*_hex` byte fields, `bytes`, `readings`, `callsigns` and `text` in `decoded`; the validator
+allows those fields only inside the marked partial payload and still rejects a nested
+`frame_hex` or any protected content. Raw bytes alone do not turn a failed check into a
 success. A checked event at the same sample has a different key and cannot upgrade a partial.
 An absent marker preserves the original rules. Paging, AX.25, ACARS and the
 checked VDL2 link reader can keep narrowly defined near misses on explicit

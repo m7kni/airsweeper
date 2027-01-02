@@ -277,6 +277,9 @@ export function describe(name, value) {
   if (name === "field.status" && !/^\d+$/.test(value)) return statusName(value);
   if (name === "field.ctcss_hz") return `CTCSS tone: ${value} Hz`;
   if (name === "field.dcs_code") return `DCS code: ${value}`;
+  if (name === "field.ran") return `RAN: ${value}`;
+  if (name === "field.nac") return `NAC: ${value}`;
+  if (name === "field.network") return `Network: ${value}`;
   if (name === "audio_peak_min") return `Audio peak: at least ${value} dBFS`;
   if (name === "field.privacy_evidence") return `DMR privacy evidence: ${value}`;
   if (name === "kind") return KINDS[value] || value;
@@ -424,6 +427,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
  * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
+ * followArrivals(): when true, new arrivals refresh the list and keep filters, selection and place.
  * sort: the order to pass to this list's page endpoint, if it offers a choice.
  * scope: a worklist that owns its request, response check, freeze body and matching playback.
  * It can supply an expiry action when reloading the same address cannot recover.
@@ -432,7 +436,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  * stops on its own.
  */
 export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals,
-  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
+  followArrivals, sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
   styles("screens/search.css");
   const ask = scope?.ask || question;
   const counts = COUNTS(of.one);
@@ -943,6 +947,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       let words = run.news;
       try {
         const { count: n, state } = await get(`${of.path}/arrivals`, { ...ask(filters), marker: run.reply.marker }, mine.signal);
+        if (mine.signal.aborted) return;
+        if (n && followArrivals?.()) {
+          restoring = place();
+          reload();
+          return;
+        }
         if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
       } catch (error) {
         if (mine.signal.aborted || abandon(error)) return;

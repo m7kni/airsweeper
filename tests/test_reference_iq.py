@@ -517,7 +517,7 @@ class GoldenIq(unittest.TestCase):
         result, output = self.run_check()
         self.assertEqual(result, 0, output)
 
-    def test_checked_clear_broadcast_stays_measured(self):
+    def test_checked_clear_broadcast_promotes_to_decoded(self):
         from tests.test_clear_payload_readers import clear_broadcast_iq
 
         signal_iq, rate, hz, width, _ = clear_broadcast_iq("ble-adv")
@@ -529,14 +529,11 @@ class GoldenIq(unittest.TestCase):
             f'sha256 = "{digest}"\nreader = "packet-ble-adv"\nengine = "harvest"\n'
             f'width_hz = {width}\nexpected_types = ["ble-adv"]\n'
         )
-        self.manifest.write_text(row + "min_checked = 1\nmin_measured = 1\n")
-        result, output = self.run_check()
-        self.assertEqual(result, 1)
-        self.assertIn("Sample 1: packet-ble-adv failed checked=0 measured=1", output)
-        self.manifest.write_text(row + 'certainty = "measured"\nmin_measured = 1\n')
+        # #1643 AC1: CRC-checked BLE advertisements promote to decoded once the noise bound passes.
+        self.manifest.write_text(row + 'min_checked = 1\nmin_measured = 1\ncertainty = "decoded"\n')
         result, output = self.run_check()
         self.assertEqual(result, 0, output)
-        self.assertIn("Sample 1: packet-ble-adv ok checked=0 measured=1", output)
+        self.assertIn("Sample 1: packet-ble-adv ok checked=1 measured=1", output)
         self.assertNotIn("QA", output)
 
     def test_local_rows_share_samples_with_distinct_selectors(self):

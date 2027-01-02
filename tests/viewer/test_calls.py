@@ -409,6 +409,55 @@ def test_the_groups_and_radios_of_calls(world: World, client: TestClient) -> Non
     )
 
 
+def test_access_codes_on_cards_turns_filters_and_choices(world: World, client: TestClient) -> None:
+    """Cards and turns expose access codes, and each code filters conversations."""
+    made = Recording("access-codes", "EX-Receiver-9", calls._at(19), 452_000_000)
+    made.add(
+        "calls", "nxdn", 1, seconds=4, status="audio", file="ex-ran.mp3", ran=19,
+        slot=1, talkgroup="EX-TG-Ran", group=True, source="EX-401",
+    )  # fmt: skip
+    made.add(
+        "calls", "p25", 20, seconds=4, status="audio", file="ex-nac.mp3", nac=293,
+        talkgroup="EX-TG-Nac", group=True, source="EX-402",
+    )  # fmt: skip
+    made.add(
+        "calls", "tetra", 40, seconds=4, status="audio", file="ex-net.mp3", mcc=1, mnc=2,
+        talkgroup="EX-TG-Tetra", group=True, source="EX-403",
+    )  # fmt: skip
+    load(world, made)
+    group(world)
+    catch_up(world)
+    key = keys(world)
+    cards = listed(client)
+    by_file = {
+        name: next(card for card in cards if key[name] in members(card))
+        for name in ("ex-ran.mp3", "ex-nac.mp3", "ex-net.mp3")
+    }
+    assert (by_file["ex-ran.mp3"]["slot"], by_file["ex-ran.mp3"]["ran"]) == (1, 19)
+    assert by_file["ex-nac.mp3"]["nac"] == 293
+    assert by_file["ex-net.mp3"]["network"] == "1:2"
+    assert "ran" not in by_file["ex-nac.mp3"]
+    turn = ask(client, key["ex-ran.mp3"])["calls"][0]
+    assert (turn["slot"], turn["ran"]) == (1, 19)
+    assert ask(client, key["ex-net.mp3"])["calls"][0]["network"] == "1:2"
+    for query, name in (
+        ("field.ran=19", "ex-ran.mp3"),
+        ("field.nac=293", "ex-nac.mp3"),
+        ("field.network=1:2", "ex-net.mp3"),
+    ):
+        found = listed(client, 1, q=query)
+        assert [card["key"] for card in found] == [key[name]], query
+        count = client.get(f"{LIST}/count", params={"q": query}).json()
+        assert (count["count"], count["state"]) == (1, "exact")
+    change(client, "tag", True, key["ex-ran.mp3"], tag="Example access")
+    choices = client.get("/api/v1/calls/choices").json()
+    assert {"receiver": "EX-Receiver-9", "calls": 3} in choices["receivers"]
+    assert {"tag": "Example access", "calls": 1} in choices["tags"]
+    assert {"value": "19", "calls": 1} in choices["access"]["ran"]
+    assert {"value": "293", "calls": 1} in choices["access"]["nac"]
+    assert {"value": "1:2", "calls": 1} in choices["access"]["network"]
+
+
 LIST = "/api/v1/calls/conversations"
 
 

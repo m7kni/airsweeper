@@ -6,9 +6,10 @@ import { conversations } from "../core/conversations.js";
 import { h } from "../core/dom.js";
 import { saveSearch } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
-import { mhz } from "../core/format.js";
+import { count, mhz } from "../core/format.js";
 import { statusName, systemName } from "../core/names.js";
 import { button, check, choice, field, fieldErrors } from "../core/parts.js";
+import { keep as saveSettings, settings } from "../core/settings.js";
 import { playAllButton, playedMarker, readingList } from "../core/player-scan.js";
 import { firstPage, question, resultList } from "../core/results.js";
 import { completeQuery } from "../core/search-complete.js";
@@ -16,6 +17,7 @@ import { full } from "../core/time.js";
 import { QUALITY_NOTE } from "../panel/shared/transcript-quality.js";
 import { voiceSettings } from "../panel/shared/voices.js";
 import { band, ticks, times } from "./search.js";
+import { CALL_GROUPS, groupedCalls } from "./shared/call-groups.js";
 import { SPEECH_PATH, hasSpeech, speechAudio, speechConflict, speechControls, speechLabel, speechScope } from "./shared/speech.js";
 
 const callFilters = (filters) => hasSpeech(filters) ? {} : { kind: "call", call_visibility: filters.call_visibility || "visible" };
@@ -38,18 +40,89 @@ function allowsType(filter, type) {
     (!filter.all_of || filter.all_of.every((part) => allowsType(part, type)));
 }
 
+function channelOptions(channels, scope) {
+  return (channels || [])
+    .filter(({ types }) => types.some(({ kind, type }) => kind === "call" && allowsType(scope, type)))
+    .map((row) => {
+      const calls = row.types.filter(({ kind }) => kind === "call");
+      const modes = calls.map(({ type }) => type).filter(Boolean).join("/");
+      const events = calls.reduce((n, one) => n + Number(one.events || 0), 0);
+      const label = [row.channel_name, mhz(row.freq_hz), modes,
+        events ? `${count(events)} ${events === 1 ? "call" : "calls"}` : null].filter(Boolean).join(" · ");
+      return { hz: String(row.freq_hz), label };
+    });
+}
+
 function singleChannel(filters, scope, channels, open, retry) {
   const given = filters.freq?.length === 1 && /^(\d+)(?:~0)?$/.exec(filters.freq[0]);
   const value = given ? String(Number(given[1])) : "";
-  const options = (channels || []).filter(({ types }) => types.some(({ kind, type }) => kind === "call" && allowsType(scope, type)))
-    .map(({ freq_hz: hz }) => [String(hz), mhz(hz)]);
-  if (value && !options.some(([hz]) => hz === value)) options.unshift([value, mhz(Number(value))]);
-  return [field("Single channel", {
-    id: "c-channel", value, options: [["", filters.freq?.length && !value ? "Range or tolerance in use" : "Any channel"], ...options],
-    disabled: !options.length,
-    on: { change: ({ target }) => open((now) => ({ ...now, freq: target.value })) },
-    hint: "Choose a recorded frequency exactly. Use the range boxes for unlisted channels.",
-  }), retry && h("p", { class: "quiet small" }, "Recorded channels did not load. ", button("Load channels", retry, { cls: "link" }))];
+  const options = channelOptions(channels, scope);
+  if (value && !options.some(({ hz }) => hz === value)) options.unshift({ hz: value, label: mhz(Number(value)) });
+  const current = options.find(({ hz }) => hz === value);
+  const input = h("input", { id: "c-channel", name: "channel", type: "search", list: "c-channel-list",
+    value: current ? current.label : value, disabled: !options.length, autocomplete: "off",
+    "aria-label": "Single channel",
+    placeholder: filters.freq?.length && !value ? "Range or tolerance in use" : "Search a channel by name or frequency",
+    on: {
+      change: ({ target }) => commit(target),
+      keydown: (event) => { if (event.key === "Enter") { event.preventDefault(); commit(event.target); } },
+    } });
+  const list = h("datalist", { id: "c-channel-list" },
+    options.map(({ hz, label }) => h("option", { value: hz }, label)));
+  function commit(target) {
+    const text = target.value.trim();
+    if (!text) return open((now) => ({ ...now, freq: "" }));
+    const exact = options.find(({ hz }) => hz === text);
+    const named = exact || options.find(({ label }) => label.toLowerCase() === text.toLowerCase()) ||
+      options.find(({ label }) => label.toLowerCase().includes(text.toLowerCase()));
+    const hz = exact ? exact.hz : named ? named.hz : /^\d+(?:~\d+)?$/.test(text) ? text : "";
+    if (hz) open((now) => ({ ...now, freq: hz }));
+    else target.value = current ? current.label : value;
+  }
+  return [
+    h("label", { class: "fld" }, h("span", {}, "Single channel"), input, list,
+      h("small", {}, "Choose a recorded frequency exactly. Use the range boxes for unlisted channels.")),
+    retry && h("p", { class: "quiet small" }, "Recorded channels did not load. ", button("Load channels", retry, { cls: "link" })),
+  ];
+}
+
+function accessControls(filters, open, choices) {
+  const values = (name) => (choices?.access?.[name] || []).map(({ value }) => String(value));
+  const make = (name, label) => {
+    const id = `c-field.${name}`;
+    const node = field(label, { name: `field.${name}`, id, value: one(filters, `field.${name}`),
+      autocomplete: "off" });
+    const input = node.querySelector("input");
+    input.setAttribute("list", `${id}-list`);
+    const datalist = h("datalist", { id: `${id}-list` }, values(name).map((value) => h("option", { value })));
+    node.append(datalist);
+    return { node, input, datalist };
+  };
+  const ran = make("ran", "RAN");
+  const nac = make("nac", "NAC");
+  const network = make("network", "Network");
+  const set = form((data, say) => {
+    const changed = {};
+    const checks = [
+      ["ran", ran, (v) => /^\d{1,4}$/.test(v) && Number(v) <= 1023, "Enter a RAN from 0 to 1023."],
+      ["nac", nac, (v) => /^\d{1,4}$/.test(v) && Number(v) <= 4095, "Enter a NAC from 0 to 4095."],
+      ["network", network, (v) => v.length <= 60 && !v.includes("\0"), "Enter a network of up to 60 characters."],
+    ];
+    for (const [name, control, valid, message] of checks) {
+      const value = data.get(`field.${name}`).trim();
+      if (value === one(filters, `field.${name}`)) continue;
+      if (value && !valid(value)) return say(message, control.input);
+      changed[`field.${name}`] = value;
+    }
+    if (Object.keys(changed).length) open((now) => ({ ...now, ...changed }));
+  }, ran.node, nac.node, network.node,
+  h("button", { class: "btn small", id: "c-access-apply" }, "Apply access codes"));
+  return {
+    node: h("details", { class: "call-access-controls",
+      open: ["ran", "nac", "network"].some((name) => one(filters, `field.${name}`)) },
+      h("summary", { id: "c-access" }, "Access codes"), set),
+    datalists: { ran: ran.datalist, nac: nac.datalist, network: network.datalist },
+  };
 }
 
 /** Replay the search address, since the saved search reader and alert editor both use it. */
@@ -334,6 +407,7 @@ function render(view, ctx) {
   let done; // the reply that choices came after. What was stopped or failed is asked for again
   let answer;
   let types, channel, dmr, evidence;
+  let receiverBox, tagBox, access;
   let people = [];
   const scope = () => answer?.filter || { types: filters.type };
   function drawDmr() {
@@ -391,11 +465,26 @@ function render(view, ctx) {
     }
     redraw(() => types.replaceChildren(ticks("Type", "type", [...labels], filters, open)));
   };
+  function drawChoices() {
+    if (!receiverBox || !tagBox) return;
+    const receivers = [["", "Any"], ...(choices?.receivers || []).map(({ receiver }) => [receiver, receiver])];
+    const tags = [["", "Any"], ...(choices?.tags || []).map(({ tag }) => [tag, tag])];
+    redraw(() => {
+      receiverBox.replaceChildren(pick("Receiver", "receiver", receivers, filters, open));
+      tagBox.replaceChildren(pick("Tag", "tag", tags, filters, open));
+    });
+    if (access) {
+      for (const [name, datalist] of Object.entries(access.datalists)) {
+        datalist.replaceChildren(...(choices?.access?.[name] || []).map(({ value }) => h("option", { value: String(value) })));
+      }
+    }
+  }
   function offer() {
     if (choices) drawTypes(choices.types);
     else if (filters.type) drawTypes([]); // what is chosen shows before the choices are here
     people[0].suggest(choices?.talkgroups || []);
     people[1].suggest(choices?.radios || []);
+    drawChoices();
   }
   async function choose(reply, signal) {
     if (worklist) all.disabled = !reply.total;
@@ -426,12 +515,20 @@ function render(view, ctx) {
   }, ctx.signal, Boolean(worklist), { prefer: !worklist });
   const list = resultList(ctx, {
     pauseArrivals: readingList,
+    followArrivals: () => Boolean(settings.liveFollow),
     decorate: (row, items, reading) => row.querySelector(".row-sub").append(playedMarker(items, ctx.signal),
       ...(worklist ? [h("span", {}, speechLabel(reading.speech))] : [])),
     scope: worklist,
     fixed: CALLS, first: mine, open, refused: wrong, of, sort: of && sort,
     answered, // the choices come after the rows
   });
+  let groupBy = settings.callsGroup || "";
+  const grouped = groupedCalls(ctx.signal);
+  grouped.watch(list.node);
+  // Grouping only applies to conversation cards. Individual call rows have no card class,
+  // so rebuilding them as groups would remove every row.
+  const grouping = () => (each || worklist ? "" : groupBy);
+  grouped.set(grouping());
   const submit = (event) => {
     event.preventDefault();
     open((now) => now);
@@ -474,6 +571,16 @@ function render(view, ctx) {
   function controls() {
     types = h("div");
     channel = h("div");
+    receiverBox = h("div");
+    tagBox = h("div");
+    access = accessControls(filters, open, choices);
+    const favourite = check("Favourite only", {
+      id: "c-favourite", checked: (filters.has || []).includes("favourite"),
+      on: { change: ({ target }) => open((now) => {
+        const others = (now.has || []).filter((value) => value !== "favourite");
+        return { ...now, has: target.checked ? [...others, "favourite"] : others };
+      }) },
+    });
     dmr = h("div", {},
       pick("Slot", "field.slot", [["", "Any"], ["1", "1"], ["2", "2"]], filters, open),
       pick("Colour code", "field.colour", [["", "Any"], ...COLOURS], filters, open));
@@ -487,11 +594,15 @@ function render(view, ctx) {
       ...people.map((one_) => one_.node),
       channel,
       band(filters, open),
+      receiverBox,
+      tagBox,
+      favourite,
       pick("Status", "field.status", STATUS, filters, open),
       pick("Protection", "protection", PROTECTION, filters, open),
       soundControls(),
       lengths(filters, open),
       dmr,
+      access.node,
       types,
       voices,
       evidence.node);
@@ -500,6 +611,27 @@ function render(view, ctx) {
   }
   controls();
   drawActions();
+  const resultsSection = h("section", { class: "calls-results", "aria-label": "Results" }, list.node);
+  resultsSection.classList.toggle("compact", Boolean(settings.compact));
+  const density = check("Compact rows", {
+    id: "c-compact", checked: Boolean(settings.compact),
+    on: { change: ({ target }) => {
+      resultsSection.classList.toggle("compact", target.checked);
+      saveSettings({ compact: target.checked });
+    } },
+  });
+  const groupControl = field("Group by", {
+    id: "c-group", value: groupBy, options: CALL_GROUPS, disabled: each || Boolean(worklist),
+    on: { change: ({ target }) => {
+      groupBy = target.value;
+      saveSettings({ callsGroup: groupBy });
+      grouped.set(grouping());
+    } },
+  });
+  const liveFollow = check("Live follow", {
+    id: "c-live", checked: Boolean(settings.liveFollow),
+    on: { change: ({ target }) => saveSettings({ liveFollow: target.checked }) },
+  });
   view.append(...ctx.head("Calls close together on one channel are one conversation. Open a call to see all of it.",
     h("div", {}, h("div", { class: "acts" }, save, alert), actionNote)),
     h("form", { class: "sbox", role: "search", on: { submit } }, h("label", { class: "sr", for: "q" }, "Search the calls"), box, h("button", { class: "btn main" }, "Search")),
@@ -513,10 +645,11 @@ function render(view, ctx) {
         on: { change: ({ target }) => open((now) => ({ ...now, call_visibility: worklist ? (target.checked ? "" : "visible") : (target.checked ? "all" : "") })) },
       }),
       choice("What to list", [["", "Conversations"], ["calls", "Calls"]], each ? "calls" : "", (tab) => open((now) => now, tab)),
-      order, all, h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
+      order, groupControl, density, liveFollow, all,
+      h("span", { class: "quiet small" }, each ? "Every call on its own." : "One card for each conversation with a call that fits.")),
     h("div", { class: "split" },
       side,
-      h("section", { "aria-label": "Results" }, list.node)));
+      resultsSection));
   completeQuery(box, ctx.signal);
 
   views.set(view, {
@@ -539,6 +672,10 @@ function render(view, ctx) {
         redraw(controls);
         redraw(drawSpeech);
       }
+      resultsSection.classList.toggle("compact", Boolean(settings.compact));
+      density.querySelector("input").checked = Boolean(settings.compact);
+      liveFollow.querySelector("input").checked = Boolean(settings.liveFollow);
+      grouped.set(grouping());
       for (const one_ of people) one_.resume();
       list.resume();
       if (state === "asking") ask();
