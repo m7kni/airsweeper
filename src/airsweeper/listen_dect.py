@@ -17,9 +17,10 @@ from scipy import ndimage
 from airsweeper.channel import _to_rate
 from airsweeper.detectors.dect import FRAME, PACKET, RATE, SPS, SYNC, _sync
 from airsweeper.framing import crc_check
+from airsweeper.listen_noise import label
 
 NAME = "dect"
-VERSION = 3
+VERSION = 4
 MODES = ("dect",)
 _CADENCE_SLACK = 2 * SPS
 # The envelope filter adds about five bits to the measured burst length.
@@ -224,11 +225,19 @@ def _decode_burst(x, start: int, kind: str) -> dict | None:
     return _broadcast(head + np.packbits(tail).tobytes())
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, context=None):
     """Read checked fixed-part A-field identities, capabilities and system information."""
     if mode not in MODES or rate < 2_304_000:
         raise ValueError("expected classic DECT at 2.304 MS/s or more")
     x = _to_rate(np.asarray(iq, dtype=np.complex64), rate, RATE)
+    # Sync, the fixed A-field structure and its R-CRC are counted as 44
+    # effective check bits, with one trial per symbol phase and frame slot.
+    certainty = label(
+        context,
+        seconds=len(x) / RATE,
+        bits=44.0,
+        trials_per_second=4_608_000.0,
+    )
     step = 10 * FRAME
     pad = 2 * FRAME + 5 * PACKET
     last = -PACKET
@@ -246,4 +255,4 @@ def read(iq, rate, mode):
                 continue  # A fitted onset may wobble either side of an ownership boundary.
             if (row := _decode_burst(view, at, kind)) is not None:
                 last = start
-                yield start / RATE, "DECT A-field R-CRC", {"certainty": "measured", **row}
+                yield start / RATE, "DECT A-field R-CRC", {"certainty": certainty, **row}

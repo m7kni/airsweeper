@@ -39,6 +39,30 @@
 #panel .tree > :not(summary) { margin-left: 12px; }
 #panel .tree > summary { font-weight: 400; padding: 5px 0; }
 #panel .said { margin-bottom: 8px; }
+.conversation .conv-header { display: grid; gap: 6px; border: 1px solid var(--grid); border-radius: 9px;
+  padding: 8px 10px; margin: 6px 0 10px; background: var(--surface); }
+.conv-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.conv-talkgroup { font-size: 1.05rem; }
+.conv-chips, .conv-speakers, .conv-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.conv-jumps { gap: 4px 10px; }
+.conversation .turn-timeline { position: relative; height: 22px; margin: 8px 0; border-radius: 6px;
+  background: var(--wash); border: 1px solid var(--grid); overflow: hidden; }
+.conversation .turn-timeline[hidden] { display: none; }
+.conversation .timeline-seg { position: absolute; top: 0; bottom: 0; min-width: 3px; padding: 0;
+  border: 0; border-radius: 0; background: var(--s1); }
+.conversation .timeline-seg.voice-2 { background: var(--s2); }
+.conversation .timeline-seg.voice-3 { background: var(--good); }
+.conversation .timeline-seg.voice-4 { background: var(--axis); }
+.conversation .timeline-seg.voice-5 { background: light-dark(#7b4fd6, #a98bf0); }
+.conversation .timeline-seg.voice-6 { background: light-dark(#b02a8a, #e57ac8); }
+.conversation .timeline-seg.voice-7 { background: light-dark(#0e7c7c, #3fb8b8); }
+.conversation .timeline-seg.voice-8 { background: light-dark(#8a5a00, #d9a441); }
+.conversation .timeline-seg[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: -2px; }
+.conversation .timeline-gap { position: absolute; top: 0; bottom: 0; opacity: .55;
+  background: repeating-linear-gradient(135deg, var(--axis) 0 2px, transparent 2px 5px); }
+.talk .line > .turn-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.turn-time, .turn-duration { font-variant-numeric: tabular-nums; }
+.turn-access { font-size: 12px; padding: 0 6px; border-radius: 9px; }
 #panel .corrected { margin-bottom: 10px; }
 #panel .corrected :is(th, td) { padding: 6px 8px 6px 0; }
 #panel .clip { margin: 6px 0; }

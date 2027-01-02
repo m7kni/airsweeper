@@ -145,6 +145,7 @@ class Service(TypedDict, total=False):
     tmc_alerts: list[dict[str, object]]
     tmc_system: dict[str, object]
     rds2: list[dict[str, object]]
+    frame_hex: str
 
 
 def _letters(raw: bytes) -> str:
@@ -422,6 +423,9 @@ def metadata(
         result["radiotext"] = _letters(letters)
     if public is not None:
         public.finish(result)
+    if result:
+        # Checked RDS data words in wire order, for replay beside the parsed fields.
+        result["frame_hex"] = b"".join(value.to_bytes(2, "big") for _, value in sorted(found)).hex()
     return result
 
 
@@ -580,7 +584,7 @@ class RdsChecks:
 
 class BroadcastFm:
     name = "broadcast-fm"
-    version = 4
+    version = 5
     scope: Literal["channel"] = "channel"
     types = ("wfm", "rds")
     needs: tuple[str, ...] = ()

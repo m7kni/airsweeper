@@ -28,7 +28,6 @@ from airsweeper.listen_dmr_data import DMR_WEAK_ALGORITHMS
 # The speech worker uses these helpers here; reader tests instrument the execution boundary.
 launcher = decoder_process.launcher
 stop_group = decoder_process.stop_group
-OutputRejected = decoder_process.OutputRejected
 _execute = decoder_process.execute
 
 FLAGS = {

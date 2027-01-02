@@ -99,20 +99,11 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         local_id status_b status randomizing_interval descriptor header_size service service_name
         priority repetition sequence message_sequence_number packet_number packet_sequence_number
         packet_numbers
-        continuation presentation address_hex shape area text_encoding
+        continuation presentation address_hex shape area text_encoding binary
         incomplete payload_state payload_reason
         latitude longitude uplink_mhz tdm_slots mes_id mes_id_hex downlink_mhz direction
         logical_channel message_reference_number sub_address number_of_packets last_count les
         station_start station_count stations services_start satellite_name les_name"""
-    ),
-    "inmarsat-aero-1200": _names(
-        """variant packet_type packet_name direction mode registration label block_id ack more
-        application latitude longitude altitude_m position_format revision_number
-        initial_seq_no_of_a2_31_partial initial_seq_no_of_a2_32_33_partial
-        initial_seq_no_of_a2_34_partial initial_seq_no_of_a2_31_complete
-        initial_seq_no_of_a2_32_33_complete initial_seq_no_of_a2_34_complete
-        has_eirp_table_complete has_eirp_table_partial has_spot_beam_series aes_id ges_id
-        q_no ref_no seq_no no_of_bytes_in_last_su protected"""
     ),
     "dumphfdl": _names(
         """variant direction mode registration label block_id ack more application

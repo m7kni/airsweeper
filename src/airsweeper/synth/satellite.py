@@ -203,6 +203,112 @@ def beacon_short(rng: np.random.Generator, seconds: float) -> IQ:
 
 BEACONS = (406_022_000, 406_078_000)
 
+
+def _aero_crc(data: bytes) -> bytes:
+    value = 0xFFFF
+    for octet in data:
+        value ^= octet
+        for _ in range(8):
+            value = (value >> 1) ^ (0x8408 if value & 1 else 0)
+    return data + (value ^ 0xFFFF).to_bytes(2, "little")
+
+
+def _aero_units(rng: np.random.Generator, count: int) -> bytes:
+    out = bytearray()
+    for _ in range(count):
+        body = bytes([0x01]) + bytes(int(x) for x in rng.integers(0, 256, 9))
+        out.extend(_aero_crc(body))
+    return bytes(out)
+
+
+def _aero_scramble_encode(data: bytes, cols: int, blocks: int) -> np.ndarray:
+    """Encode bytes as Aero randomization, rate-1/2 convolution and row interleave."""
+    bits = np.unpackbits(np.frombuffer(data, dtype=np.uint8), bitorder="little")
+    lfsr, state = 0x4D4B, 0
+    coded: list[int] = []
+    for bit in bits.tolist():
+        feedback = (lfsr ^ (lfsr >> 14)) & 1
+        lfsr = ((lfsr << 1) | feedback) & 0x7FFF
+        state = ((state << 1) | (int(bit) ^ feedback)) & 0x7F
+        coded.extend((state & polynomial).bit_count() & 1 for polynomial in (109, 79))
+    interleaved = np.empty((blocks, cols, 64), dtype=np.uint8)
+    interleaved[:, :, np.arange(64) * 27 % 64] = np.array(coded, np.uint8).reshape(blocks, cols, 64)
+    return interleaved.transpose(0, 2, 1).ravel()
+
+
+def _aero_sdpsk_frame(rng: np.random.Generator, bit_rate: int) -> np.ndarray:
+    cols = 6 if bit_rate == 600 else 9
+    blocks = 3 if bit_rate == 600 else 2
+    units = 6
+    payload = _aero_scramble_encode(_aero_units(rng, units), cols, blocks)
+    sync = np.array([int(bit) for bit in "11100001010110101110100010010011"], dtype=np.uint8)
+    return np.concatenate([sync, np.zeros(16, np.uint8), payload])
+
+
+def _aero_oqpsk_frame(rng: np.random.Generator, bit_rate: int) -> np.ndarray:
+    if bit_rate == 10_500:
+        sync = [
+            int(bit) for bit in "1111110000000011001100111100110011111100110000001100001100001111"
+        ]
+        header = np.zeros(16 + 178, np.uint8)
+        payload = _aero_scramble_encode(_aero_units(rng, 26), 78, 1)
+    else:
+        sync = np.unpackbits(np.frombuffer(bytes.fromhex("88da1b2f79835ac19ef4d85b11"), "u1"))
+        header = np.zeros(0, np.uint8)
+        # The detector only needs the C-channel sync and cadence; random information bits fill it.
+        payload = rng.integers(0, 2, 4096, dtype=np.uint8)
+    return np.concatenate([np.array(sync, np.uint8), header, payload])
+
+
+def _aero_sdpsk(rng: np.random.Generator, seconds: float, bit_rate: int) -> IQ:
+    rate = 12_000
+    sps = rate // bit_rate
+    frame = _aero_sdpsk_frame(rng, bit_rate)
+    needed = int(seconds * bit_rate) + frame.size
+    frames = needed // frame.size + 1
+    bits = np.tile(frame, frames)[:needed]
+    levels = bits.astype(np.float64) * 2.0 - 1.0
+    symbols = np.exp(0.5j * np.pi * np.cumsum(levels))
+    taps = rrc_taps(sps, 0.4, 12)
+    iq = shape(symbols, sps, taps)
+    return unit(iq[: round(seconds * rate)].astype(np.complex64))
+
+
+def aero_600(rng: np.random.Generator, seconds: float) -> IQ:
+    return _aero_sdpsk(rng, seconds, 600)
+
+
+def aero_1200(rng: np.random.Generator, seconds: float) -> IQ:
+    return _aero_sdpsk(rng, seconds, 1_200)
+
+
+def _aero_oqpsk(rng: np.random.Generator, seconds: float, bit_rate: int) -> IQ:
+    symbol_rate = bit_rate // 2
+    rate = symbol_rate * 8
+    sps = 8
+    frame = _aero_oqpsk_frame(rng, bit_rate)
+    needed = int(seconds * symbol_rate) * 2 + frame.size
+    frames = needed // frame.size + 1
+    bits = np.tile(frame, frames)[:needed]
+    i_bits = bits[0::2].astype(np.float64) * 2.0 - 1.0
+    q_bits = bits[1::2].astype(np.float64) * 2.0 - 1.0
+    taps = rrc_taps(sps, 1.0, 12)
+    i_wave = shape(i_bits, sps, taps)
+    q_wave = shape(q_bits, sps, taps)
+    half = sps // 2
+    q_wave = np.concatenate([np.zeros(half), q_wave[:-half]])
+    iq = i_wave + 1j * q_wave
+    return unit(iq[: round(seconds * rate)].astype(np.complex64))
+
+
+def aero_10500(rng: np.random.Generator, seconds: float) -> IQ:
+    return _aero_oqpsk(rng, seconds, 10_500)
+
+
+def aero_8400(rng: np.random.Generator, seconds: float) -> IQ:
+    return _aero_oqpsk(rng, seconds, 8_400)
+
+
 GENERATORS = (
     Generator("lrpt", 288_000.0, 90_000.0, (137_095_000, 137_905_000), lrpt),
     Generator("inmarsat-c", 12_000.0, 1_600.0, (1_537_000_000, 1_541_500_000), inmarsat_c, 4.0),
@@ -214,6 +320,38 @@ GENERATORS = (
         BEACONS,
         beacon,
         markers=(str(BEACON_COUNTRY), str(BEACON_NUMBER), f"{BEACON_NUMBER:X}", BEACON_ID),
+    ),
+    Generator(
+        "inmarsat-aero-600",
+        12_000.0,
+        3_000.0,
+        (1_530_000_000, 1_555_000_000),
+        aero_600,
+        min_seconds=4.5,
+    ),
+    Generator(
+        "inmarsat-aero-1200",
+        12_000.0,
+        4_000.0,
+        (1_530_000_000, 1_555_000_000),
+        aero_1200,
+        min_seconds=2.5,
+    ),
+    Generator(
+        "inmarsat-aero-10500",
+        42_000.0,
+        15_000.0,
+        (1_530_000_000, 1_555_000_000),
+        aero_10500,
+        min_seconds=1.5,
+    ),
+    Generator(
+        "inmarsat-aero-8400",
+        33_600.0,
+        13_000.0,
+        (1_530_000_000, 1_555_000_000),
+        aero_8400,
+        min_seconds=1.5,
     ),
 )
 

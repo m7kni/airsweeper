@@ -263,7 +263,8 @@ def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
         round((utc(direct["utc"]) - _cut(tmp_path).start).total_seconds() * 48_000)
         == direct["sample_offset"]
     )
-    assert [row["decoded"]["type"] for row in rows] == [
+    checked = [row for row in rows if "partial_decode" not in row]
+    assert [row["decoded"]["type"] for row in checked] == [
         "SITE_INFO",
         "VCALL_ASSGN",
         "VCALL_ASSGN",
@@ -271,6 +272,9 @@ def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
         "SITE_INFO",
         "VCALL_ASSGN",
     ]
+    # #1643 AC3: the failed CRC frame is kept as an isolated partial, not checked.
+    partial = [row for row in rows if "partial_decode" in row]
+    assert partial and all(row["passed"] is False and row.get("check") is None for row in partial)
     assert rows[-1]["decoded"]["channel"] == 0x201
     assert "outbound_frequency_number" not in rows[-1]["decoded"]
     assert not read(np.random.default_rng(42).permutation(iq))

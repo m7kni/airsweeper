@@ -43,10 +43,6 @@ class FrameIndex:
     rate_hz: int
     samples: int
 
-    def read_second(self, source: BinaryIO, second: int) -> bytes:
-        """Read just one indexed frame as ci16_le, including a possible short last second."""
-        return b"".join(self.blocks(source, second))
-
     def blocks(self, source: BinaryIO, second: int) -> Iterator[bytes]:
         """Restore one frame at a time, yielding whole bit planes and the short tail."""
         if not 0 <= second < len(self.offsets) - 1:

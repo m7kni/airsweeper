@@ -4,7 +4,8 @@ Demodulates 32-chip DSSS symbols, verifies the IEEE 802.15.4 CRC-16 FCS and
 parses MAC headers, beacons, Wi-SUN IEs and clear Zigbee NWK/APS fields via
 ``listen_sun.header``. Security levels without encryption (MIC-only, bit 2
 clear) keep ``frame_hex``; encrypted payloads stay unread and withheld.
-Checked frames stay measured without a recording-level noise bound.
+A recording-level noise bound promotes a verified frame to decoded only when
+the whole recording's false-pass probability stays below one in a million.
 """
 
 import numpy as np
@@ -13,9 +14,10 @@ from airsweeper import listen_sun
 from airsweeper.channel import _to_rate
 from airsweeper.detectors.ieee802154 import HEADER, RATE, SYMBOL, _headers, _turns
 from airsweeper.framing import reflected_crc
+from airsweeper.listen_noise import label
 
 NAME = "ieee802154"
-VERSION = 2
+VERSION = 3
 MODES = ("ieee802154",)
 _PREAMBLE = [0] * 8 + [7, 10]
 # Table 24: symbol 0's chip sequence, cyclically shifted by four chips per
@@ -75,11 +77,19 @@ def _frame(iq, at):
     return row
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, context=None):
     """Read checked 2.4 GHz IEEE 802.15.4 frames on one centred channel."""
     if mode not in MODES or rate < 2_000_000:
         raise ValueError("expected IEEE 802.15.4 O-QPSK at 2 MS/s or more")
     x = _to_rate(np.asarray(iq, dtype=np.complex64), rate, RATE)
+    # Synchronisation, PHR and the 16-bit FCS are counted conservatively as
+    # 48 effective check bits; charge every sample phase over the recording.
+    certainty = label(
+        context,
+        seconds=len(x) / RATE,
+        bits=48.0,
+        trials_per_second=8_000_000.0,
+    )
     last = -SYMBOL
     for at in sorted(_headers(x)):
         if at <= last + 2:
@@ -87,4 +97,7 @@ def read(iq, rate, mode):
         row = _frame(x, at)
         if row is not None:
             last = at
+            secured = (row.get("mac", {}).get("security_level") or 0) & 4
+            if not (row.get("encrypted") or row.get("protected") or secured):
+                row["certainty"] = certainty
             yield at / RATE, "IEEE 802.15.4 FCS", row

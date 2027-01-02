@@ -21,12 +21,13 @@ from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 
 NAME = "listen_sondes"
-VERSION = 2
+VERSION = 3
 PROGRAMS = {
-    "rs41": ("rs41mod", "--ptu2", "--jsnsubfrm1"),
+    # --raw prints the checked frame bytes before the JSON line in 1.9.x.
+    "rs41": ("rs41mod", "--ptu2", "--jsnsubfrm1", "--raw"),
     "dfm": ("dfm09mod", "-vv", "--ecc", "--dist", "--auto"),
-    "m10": ("m10mod", "--ptu", "-vvv", "-d", "-3"),
-    "m20": ("m20mod", "--ptu", "-vvv"),
+    "m10": ("m10mod", "--ptu", "-vvv", "-d", "-3", "--raw"),
+    "m20": ("m20mod", "--ptu", "-vvv", "--raw"),
 }
 MODES = tuple(PROGRAMS)
 # IQ half-width and FM audio cutoff in Hz. The analogue paths in auto_rx's decode.py
@@ -47,11 +48,27 @@ UNITS = {
 }
 
 
+def _raw_line(line: bytes) -> str | None:
+    """Extract the checked frame hex printed by --raw before the JSON line."""
+    token = line.strip().split(b" ", 1)[0]
+    if not token or len(token) % 2:
+        return None
+    if not all(chr(ch) in "0123456789abcdefABCDEF" for ch in token):
+        return None
+    return token.decode("ascii").lower()
+
+
 def records(lines, mode):
     """Keep every original JSON field, including optional calibration and auxiliary data."""
+    pending_raw = None
     for line in lines.splitlines():
         if not line.startswith(b"{"):
+            raw_line = _raw_line(line)
+            if raw_line is not None:
+                pending_raw = raw_line
             continue
+        raw_hex = pending_raw
+        pending_raw = None
         try:
             raw = json.loads(line)
             json.dumps(raw, allow_nan=False)
@@ -72,6 +89,14 @@ def records(lines, mode):
                 if type(raw.get(k)) in (int, float)
             ],
         }
+        raw_hex = raw.get("rawfrm") or raw.get("frame_hex") or raw_hex
+        if (
+            isinstance(raw_hex, str)
+            and raw_hex
+            and len(raw_hex) % 2 == 0
+            and all(ch in "0123456789abcdefABCDEF" for ch in raw_hex)
+        ):
+            fields["frame_hex"] = raw_hex.lower()
         lat, lon = raw.get("lat"), raw.get("lon")
         if (
             type(lat) in (int, float)

@@ -586,7 +586,10 @@ def test_wize_private_listen_retains_clear_recoverable_frame(tmp_path, mode):
     assert opaque["protected"] is True and opaque["encrypted"] is True
     assert not {"frame_hex", "body_hex", "l7_hex", field, "measurements"} & opaque.keys()
     assert row["frame_hex"] == clear.hex() and row[field] == expected
-    assert row["certainty"] == "measured" and "measurements" not in row
+    assert (
+        row["certainty"] == ("decoded" if mode == "wize-ld1200" else "measured")
+        and "measurements" not in row
+    )
     assert row["parties"][0]["role"] == "device"
     saved = rows[0][3]
     parsed = replay(saved, **kwargs)

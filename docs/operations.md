@@ -645,8 +645,11 @@ opening, not once per timing or attempted correction.
 The RS41, DFM, M10 and M20 adapters receive reports from `rs41mod`,
 `dfm09mod`, `m10mod` and `m20mod` respectively. Those reports do not
 distinguish silence from rejected input, so check totals are unavailable.
-The same applies to reports from `rtl_433`. A missing program or a
-reader error still fails the job. Analogue homing has no packet check.
+The same applies to reports from `rtl_433`. Checked reports keep clear
+`frame_hex` when the upstream JSON or raw output supplies the frame bytes;
+rtl_433 frames use its `codes` hex, and the paging, DGPS, sensor and
+Inmarsat-C readers keep their verified bytes for replay. A missing program
+or a reader error still fails the job. Analogue homing has no packet check.
 
 Read `frames` for recovered messages and filter `from_cache` to zero for
 the original capture or one for replay. A reader can supply an address or frame time. Otherwise pages share the
@@ -769,8 +772,8 @@ one. The source must have at least the indexed cut's sample rate and any higher
 minimum required by the selected reader. `packet-dme` and `gen2-query` require
 2 MS/s; `dvbt-tps` and `dvbt2-l1` use the original recording's rate. For satellite
 readers, the minimum is 64000 samples/s for `packet-sat-telemetry`, 96000 for
-`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium` and
-240000 for `packet-lrpt`. An insufficient cache is skipped in automatic mode.
+`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium`, 240000 for
+`packet-lrpt` and 50000 for each `packet-inmarsat-aero-*` reader. An insufficient cache is skipped in automatic mode.
 If the required source is unavailable or too slow, the interval remains
 unavailable and can be retried with a suitable source.
 

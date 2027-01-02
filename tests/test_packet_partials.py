@@ -85,8 +85,6 @@ def test_packet_partials_need_retention(mode, tmp_path, monkeypatch):
     assert row["certainty"] == "measured"
     assert row["partial_decode"]["reason"] == ("repeat_only" if repeat else "check_failed")
     blocked = {
-        "text",
-        "frame_hex",
         "parties",
         "position_format",
         "latitude",
@@ -98,10 +96,16 @@ def test_packet_partials_need_retention(mode, tmp_path, monkeypatch):
         assert row["decoded"]["text"] == "PH   0 TAIL"
         assert [item["decoded"]["type"] for _, item in events if item["passed"]] == ["NUM", "TON"]
     elif mode == "pocsag":
-        assert row["decoded"]["text"] is None and "address" in row["decoded"]
+        assert "address" in row["decoded"]
+        assert row["decoded"].get("words")
+    elif mode == "ax25":
+        assert row["decoded"]["callsigns"] and row["decoded"]["text"]
+        assert row["decoded"]["frame_hex"] and row["decoded"]["info_hex"]
+    elif mode == "sensor-rtl433":
+        assert row["decoded"]["readings"]
+        assert not set(row["decoded"]) & {"parties", "position_format", "latitude", "longitude"}
     else:
         assert not blocked & row["decoded"].keys()
-        assert not set(row["decoded"]) & {"registration", "source", "destination", "id"}
     tmp_path.chmod(0o700)
     cut = Cut(tmp_path / "sample", START, rate, CENTRE, rate, "cf32_le", 1, 0, iq.size, ())
     saved = decode_channel(cut, CENTRE, iq, mode, work=tmp_path, channel_rate=rate)

@@ -8,6 +8,38 @@ false_limit = 0.01
 tested = "synthetic"
 crosscheck = ""
 
+[inmarsat-aero-600]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[inmarsat-aero-1200]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[inmarsat-aero-10500]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
+[inmarsat-aero-8400]
+experimental = false
+weak = false
+floor = 0.9
+false_limit = 0.01
+tested = "synthetic"
+crosscheck = ""
+
 [inmarsat-c]
 experimental = false
 weak = false

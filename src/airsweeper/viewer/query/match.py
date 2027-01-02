@@ -232,6 +232,19 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
             )
         else:
             target.extend(tests)
+    if part.name == "network":
+        # Network means a TETRA MCC/MNC pair or a system name on older decoder fields too.
+        for value in values:
+            for outer in ((), ("decoded",)):
+                system = nest(value, (*outer, "system"))
+                own.append(f"e.fields @> {match.value(system)}::jsonb")
+            mcc, sep, mnc = str(part.value).partition(":")
+            if sep and mcc.isdigit() and mnc.isdigit():
+                for outer in ((), ("decoded",)):
+                    pair = {"mcc": int(mcc), "mnc": int(mnc)}
+                    if outer:
+                        pair = {outer[0]: pair}
+                    own.append(f"e.fields @> {match.value(json.dumps(pair))}::jsonb")
     # The panel links to the call column, not a decoder's status of the same name.
     if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
         status = match.value(str(part.value))

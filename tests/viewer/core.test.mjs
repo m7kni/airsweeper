@@ -38,7 +38,10 @@ test("live PCM renders separated stereo and preserves mono after a retune", () =
   assert.deepEqual(render(), [[0.125], [0], [0]]);
 });
 
+const mutationObservers = new Set();
+
 class Element extends EventTarget {
+  nodeType = 1;
   children = [];
   attributes = new Map();
   dataset = {};
@@ -62,10 +65,16 @@ class Element extends EventTarget {
     this.tag = tag;
   }
   append(...nodes) {
-    for (const node of nodes) if (node instanceof Element) node.parent = this;
+    const added = nodes.filter((node) => node instanceof Element);
+    for (const node of added) node.parent = this;
     this.children.push(...nodes);
+    for (const observer of mutationObservers) observer.added(this, added);
   }
   replaceChildren(...nodes) {
+    // A browser blurs a control when its ancestor is detached, even if it is reattached at once.
+    if (focused && this.children.some((child) => child instanceof Element && child.contains(focused))) {
+      focused = null;
+    }
     for (const child of this.children) if (child instanceof Element) child.parent = null;
     this.children = [];
     this.append(...nodes);
@@ -118,6 +127,9 @@ class Element extends EventTarget {
     const at = this.parent.children.indexOf(this);
     return at < 0 ? null : this.parent.children[at + 1] ?? null;
   }
+  hasAttribute(name) {
+    return this.attributes.has(name);
+  }
   getBoundingClientRect() {
     return { top: 0, bottom: 10, left: 0, right: 10 };
   }
@@ -151,8 +163,12 @@ class Element extends EventTarget {
       if (selector === ":focus-within") return this.contains(document.activeElement);
       const steps = selector.replace(/:not\(.*?\)/g, "").split(/\s+/);
       const own = (el, step) => {
-        const [, tag, id, attribute, value] = /^([a-z0-9]*)(?:#(\w+))?(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
+        const match = /^([a-z0-9]*)(?:#(\w+))?((?:\.[\w-]+)*)(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
+        if (!match) return false;
+        const [, tag, id, classes, attribute, value] = match;
         if ((tag && el.tag !== tag) || (id && el.id !== id)) return false;
+        const tokens = (el.getAttribute("class") || "").split(/\s+/);
+        if (classes && !classes.slice(1).split(".").every((name) => tokens.includes(name))) return false;
         return !attribute || (value ? el.getAttribute(attribute) === value : el.attributes.has(attribute));
       };
       if (!own(this, steps.pop())) return false;
@@ -1013,6 +1029,364 @@ test("short pauses and empty buffers leave no gaps to skip", async () => {
   assert.deepEqual(measure(new Float32Array(0), 8000).gaps, []);
 });
 
+test("transcript quality becomes compact pills with full detail", async () => {
+  const { transcriptPill, segmentPill } = await load("panel/shared/transcript-quality.js");
+  assert.deepEqual(transcriptPill({ state: "done", model: "model-a", version: "1", score: 0 }, "Opening call"), {
+    label: "Confidence 0",
+    detail: "Opening call: Transcript score 0 (model-a, version 1)",
+  });
+  assert.equal(transcriptPill({ state: "failed", score: 0 }), null);
+  assert.deepEqual(segmentPill({ confidence: 0.625 }), {
+    label: "Confidence 0.625",
+    detail: "Segment confidence 0.625",
+  });
+  assert.deepEqual(segmentPill({ confidence: null }), {
+    label: "Confidence n/a",
+    detail: "Segment confidence not reported",
+  });
+});
+
+test("calls group by identity and keep row focus across grouped rebuilds", async () => {
+  const { conversations } = await load("core/conversations.js");
+  const { groupedCalls } = await load("screens/shared/call-groups.js");
+  const previous = {
+    location: globalThis.location, history: globalThis.history, window: globalThis.window,
+    add: globalThis.addEventListener, scrollY: globalThis.scrollY, scrollTo: globalThis.scrollTo,
+    observer: globalThis.MutationObserver,
+  };
+  const view = h("div", { id: "view" });
+  document.body.append(view);
+  globalThis.location = { hash: "#/calls" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) { this.state = state; if (hash) location.hash = hash; },
+  };
+  globalThis.window = {};
+  globalThis.addEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.records = [];
+      this.queued = false;
+    }
+    observe(target) {
+      if (!this.targets.includes(target)) this.targets.push(target);
+      mutationObservers.add(this);
+    }
+    disconnect() {
+      this.targets = [];
+      this.records = [];
+      mutationObservers.delete(this);
+    }
+    added(target, nodes) {
+      if (!nodes.length || !this.targets.includes(target)) return;
+      this.records.push({ addedNodes: nodes });
+      if (this.queued) return;
+      this.queued = true;
+      queueMicrotask(() => {
+        this.queued = false;
+        if (!this.targets.length || !this.records.length) return;
+        const records = this.records;
+        this.records = [];
+        this.callback(records, this);
+      });
+    }
+  };
+  const stop = new AbortController();
+  const list = h("ul", { class: "rows" });
+  try {
+    const { startRouter } = await load("core/router.js");
+    startRouter({ screens: [], changed() {}, head: () => [] });
+    const of = conversations(false);
+    const row = (key, to, freq, channel) => of.row({
+      key: key.repeat(64), recording: "1".repeat(32), start: "2025-01-01T00:00:00Z",
+      seconds: 4, calls: 1, matching: 1, speakers: [], tags: [], members: [], matched: [],
+      to, freq_hz: freq, type: "dmr", title: "DMR", channel_name: channel,
+      encrypted: false, some_encrypted: false, sound: false,
+    });
+    const shared = { value: "100", name: "Shared name" };
+    const first = row("a", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    const second = row("b", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    const third = row("c", { ...shared, id: "p25-group::100", scheme: "p25-group" }, 453_225_000, "Shared channel");
+    list.append(first, second, third);
+    document.body.append(list);
+    const grouped = groupedCalls(stop.signal);
+    grouped.watch(list);
+    grouped.set("talkgroup");
+    const headers = () => list.querySelectorAll("h3").map((one) => one.textContent);
+    assert.deepEqual(headers(), ["Shared name · 2 loaded", "Shared name · 1 loaded"],
+      "distinct talkgroups with the same display label are separate groups");
+    grouped.set("channel");
+    assert.deepEqual(headers(), ["Shared channel · 2 loaded", "Shared channel · 1 loaded"],
+      "distinct channels with the same display label are separate groups");
+    const open = (row) => row.querySelector("[data-open]");
+    grouped.set("talkgroup");
+    const fourth = row("d", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    list.append(fourth);
+    open(fourth).focus();
+    await settle();
+    assert.equal(document.activeElement, open(fourth),
+      "the observer rebuild keeps focus on the row just loaded by Show more");
+    const fifth = row("e", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    open(first).focus();
+    list.append(fifth);
+    await settle();
+    assert.equal(document.activeElement, open(first),
+      "the observer rebuild keeps focus on the already focused row");
+    const outside = h("button", {}, "Outside");
+    view.append(outside);
+    outside.focus();
+    const sixth = row("f", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    list.append(sixth);
+    await settle();
+    assert.equal(document.activeElement, outside,
+      "the observer rebuild does not steal focus from elsewhere");
+    open(first).focus();
+    grouped.set("channel");
+    assert.equal(document.activeElement, open(first), "changing grouping keeps the same row control focused");
+    grouped.set("");
+    assert.equal(document.activeElement, open(first), "ungrouping keeps the same row control focused");
+  } finally {
+    if (list.parent) list.remove();
+    if (view.parent) view.remove();
+    stop.abort();
+    for (const [name, value] of Object.entries(previous)) {
+      const key = { add: "addEventListener", observer: "MutationObserver" }[name] || name;
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
+test("grouped calls prune detached rows across live-follow refreshes", async () => {
+  const { conversations } = await load("core/conversations.js");
+  const { groupedCalls } = await load("screens/shared/call-groups.js");
+  const previous = {
+    location: globalThis.location, history: globalThis.history, window: globalThis.window,
+    add: globalThis.addEventListener, scrollY: globalThis.scrollY, scrollTo: globalThis.scrollTo,
+    observer: globalThis.MutationObserver,
+  };
+  globalThis.location = { hash: "#/calls" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) { this.state = state; if (hash) location.hash = hash; },
+  };
+  globalThis.window = {};
+  globalThis.addEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.pending = [];
+      this.queued = false;
+    }
+    observe(target) {
+      if (!this.targets.includes(target)) this.targets.push(target);
+      mutationObservers.add(this);
+    }
+    disconnect() {
+      this.targets = [];
+      this.pending = [];
+      mutationObservers.delete(this);
+    }
+    added(target, nodes) {
+      if (!nodes.length || !this.targets.includes(target)) return;
+      this.pending.push(...nodes);
+      if (this.queued) return;
+      this.queued = true;
+      queueMicrotask(() => {
+        this.queued = false;
+        if (!this.targets.length || !this.pending.length) return;
+        const added = this.pending;
+        this.pending = [];
+        this.callback([{ addedNodes: added }], this);
+      });
+    }
+  };
+  const stop = new AbortController();
+  const view = h("div", { id: "view" });
+  const list = h("ul", { class: "rows" });
+  document.body.append(view, list);
+  try {
+    const { startRouter } = await load("core/router.js");
+    startRouter({ screens: [], changed() {}, head: () => [] });
+    const of = conversations(false);
+    const shared = { value: "100", name: "Shared name" };
+    const make = (round) => Array.from({ length: 10 }, (_, i) => of.row({
+      key: `${round}-${i}`.repeat(64), recording: "1".repeat(32), start: "2025-01-01T00:00:00Z",
+      seconds: 4, calls: 1, matching: 1, speakers: [], tags: [], members: [], matched: [],
+      to: { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, freq_hz: 453_125_000,
+      type: "dmr", title: "DMR", channel_name: "Shared channel",
+      encrypted: false, some_encrypted: false, sound: false,
+    }));
+    list.append(...make(0));
+    const grouped = groupedCalls(stop.signal);
+    grouped.watch(list);
+    const bounded = (label) => {
+      const visible = list.querySelectorAll("li.row.conv").length;
+      assert.equal(grouped.order.length, visible, `${label}: order holds only visible rows`);
+      assert.ok(grouped.order.every((one) => list.contains(one)), `${label}: no detached rows retained`);
+    };
+    for (let round = 1; round <= 25; round++) {
+      list.replaceChildren(...make(round));
+      await settle();
+      bounded("group none");
+    }
+    grouped.set("talkgroup");
+    bounded("grouped before refresh");
+    for (let round = 26; round <= 50; round++) {
+      list.replaceChildren(...make(round));
+      await settle();
+      bounded("talkgroup");
+    }
+    grouped.set("");
+    bounded("ungrouped after refresh");
+  } finally {
+    if (list.parent) list.remove();
+    if (view.parent) view.remove();
+    stop.abort();
+    for (const [name, value] of Object.entries(previous)) {
+      const key = { add: "addEventListener", observer: "MutationObserver" }[name] || name;
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
+test("seeking a timed word after the queue finishes reopens the displayed call at the word", async (t) => {
+  const first = { key: "a".repeat(64), rec: "1".repeat(32) };
+  const second = { key: "b".repeat(64), rec: "2".repeat(32) };
+  const made = new Map([
+    [first.key, { key: first.key, recording: first.rec, audio: "stored", t: "2025-01-01T00:00:00Z",
+      seconds: 4, speaker: { value: "EX-1" },
+      transcript: { state: "done", text: "first words", segments: [{ start: 0, end: 2, text: "first words" }] } }],
+    [second.key, { key: second.key, recording: second.rec, audio: "stored", t: "2025-01-01T00:00:05Z",
+      seconds: 4, speaker: { value: "EX-2" },
+      transcript: { state: "done", text: "first part second part", segments: [
+        { start: 0, end: 1, text: "first part" }, { start: 1, end: 3, text: "second part" }] } }],
+  ]);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    asked.push(url);
+    const path = new URL(url, "http://viewer.test").pathname;
+    const match = /^\/api\/v1\/items\/([^/]+)\/(.*)$/.exec(path);
+    assert.ok(match, `unexpected request: ${url}`);
+    const [, key, rest] = match;
+    if (rest === "conversation") return Response.json({ ...made.get(key), calls: [made.get(key)] });
+    if (rest === "audio/state") {
+      return Response.json({ original: { state: "available", bytes: 64 },
+        cleaned: { state: "not_made", message: "Cleaned sound is not available." } });
+    }
+    if (rest === "audio") return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } });
+    throw new Error(`unexpected request: ${url}`);
+  });
+
+  const box = h("div", { id: "player" });
+  const zone = h("div", { id: "zone" });
+  document.body.append(zone, box);
+  const make = document.createElement;
+  let audio;
+  t.mock.method(document, "createElement", (tag) => {
+    const node = make(tag);
+    if (tag === "canvas") {
+      node.width = 0;
+      node.height = 0;
+      node.clientWidth = 0;
+      node.clientHeight = 0;
+      node.getContext = () => ({ clearRect() {}, fillRect() {} });
+    }
+    if (tag === "audio") {
+      Object.assign(node, { paused: true, ended: false, currentTime: 0, duration: 4, error: null, readyState: 4,
+        volume: 1, muted: false, playbackRate: 1, defaultPlaybackRate: 1 });
+      node.pause = () => { node.paused = true; };
+      node.load = () => { node.paused = true; node.ended = false; node.currentTime = 0; };
+      node.play = () => { node.paused = false; return Promise.resolve(); };
+      audio = node;
+    }
+    return node;
+  });
+
+  const previousWindow = globalThis.window;
+  const previousAdd = globalThis.addEventListener;
+  const previousFrame = globalThis.requestAnimationFrame;
+  const previousCancel = globalThis.cancelAnimationFrame;
+  const previousObserver = globalThis.MutationObserver;
+  globalThis.window = { AudioContext: undefined };
+  globalThis.addEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  const previousStorage = globalThis.sessionStorage;
+  if (previousStorage === undefined) {
+    const items = new Map();
+    globalThis.sessionStorage = {
+      getItem: (key) => (items.has(key) ? items.get(key) : null),
+      setItem: (key, value) => { items.set(key, String(value)); },
+      removeItem: (key) => { items.delete(key); },
+    };
+  }
+  const listKey = "airsweeper-viewer-queue";
+  const placeKey = "airsweeper-viewer-place";
+  const oldList = sessionStorage.getItem(listKey);
+  const oldPlace = sessionStorage.getItem(placeKey);
+  sessionStorage.removeItem(listKey);
+  sessionStorage.removeItem(placeKey);
+  const until = async (check, message) => {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await settle();
+    }
+    assert.fail(message);
+  };
+  try {
+    const { default: player } = await load("core/player.js");
+    player.start(box);
+    document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls: [
+      { key: first.key, rec: first.rec, t: "2025-01-01T00:00:00Z", seconds: 4, who: "EX-1" },
+      { key: second.key, rec: second.rec, t: "2025-01-01T00:00:05Z", seconds: 4, who: "EX-2" },
+    ] } }));
+    await until(() => audio.dataset.source?.includes(first.key), "the first call did not load");
+    audio.ended = true;
+    audio.dispatchEvent(new Event("ended"));
+    await until(() => audio.dataset.source?.includes(second.key), "the second call did not load");
+    audio.ended = true;
+    audio.dispatchEvent(new Event("ended"));
+    await until(() => box.querySelectorAll("button").some((node) => node.textContent === "second part"),
+      "the second call's words did not appear");
+    const word = box.querySelectorAll("button").find((node) => node.textContent === "second part");
+    asked.length = 0;
+    word.dispatchEvent(new Event("click"));
+    await until(() => asked.some((url) => url.includes("/audio?")), "the seek did not load sound");
+    await settle();
+    assert.ok(audio.dataset.source.includes(second.key), `it played ${audio.dataset.source}, not the displayed call`);
+    assert.equal(audio.currentTime, 1, "it did not start at the requested word");
+  } finally {
+    sessionStorage.removeItem(listKey);
+    sessionStorage.removeItem(placeKey);
+    if (oldList !== null) sessionStorage.setItem(listKey, oldList);
+    if (oldPlace !== null) sessionStorage.setItem(placeKey, oldPlace);
+    if (previousStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = previousStorage;
+    box.remove();
+    zone.remove();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousAdd === undefined) delete globalThis.addEventListener;
+    else globalThis.addEventListener = previousAdd;
+    if (previousFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = previousFrame;
+    if (previousCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = previousCancel;
+    if (previousObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = previousObserver;
+  }
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));
@@ -1397,7 +1771,7 @@ test("collapsed burst rows keep search grouping headings and item counts", async
   const { startRouter } = await load("core/router.js");
   const observers = [];
   const PreviousObserver = globalThis.MutationObserver;
-  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener"]
+  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener", "scrollY", "scrollTo"]
     .map((name) => [name, globalThis[name]]));
   globalThis.MutationObserver = class {
     constructor(callback) { this.callback = callback; observers.push(this); }
@@ -1415,6 +1789,8 @@ test("collapsed burst rows keep search grouping headings and item counts", async
   };
   globalThis.addEventListener = () => {};
   globalThis.removeEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
   document.body.replaceChildren(h("div", { id: "view" }));
   startRouter({ screens: [], head: () => [], changed: () => {} });
   let current = [];

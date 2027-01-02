@@ -187,14 +187,15 @@ def _cli_database(tmp_path, iq, mode):
 @pytest.mark.parametrize(
     "mode,version,prior",
     [
-        pytest.param("tetra-bsch", "12", None, id="tetra-bsch-12-from-unversioned"),
-        pytest.param("tetra-bsch", "12", 10, id="tetra-bsch-12-from-v10"),
+        pytest.param("tetra-bsch", "13", None, id="tetra-bsch-13-from-unversioned"),
+        pytest.param("tetra-bsch", "13", 12, id="tetra-bsch-13-from-v12"),
         pytest.param("fusion-data", "4", None, id="fusion-data-4-from-unversioned"),
-        pytest.param("aprs", "7", None, id="aprs-7-from-unversioned"),
-        pytest.param("aprs", "7", 4, id="aprs-7-from-v4"),
-        pytest.param("aprs", "7", 5, id="aprs-7-from-v5"),
-        pytest.param("aprs", "7", 6, id="aprs-7-from-v6"),
-        pytest.param("dmr-data", "16", None, id="dmr-data-16"),
+        pytest.param("aprs", "8", None, id="aprs-8-from-unversioned"),
+        pytest.param("aprs", "8", 4, id="aprs-8-from-v4"),
+        pytest.param("aprs", "8", 5, id="aprs-8-from-v5"),
+        pytest.param("aprs", "8", 6, id="aprs-8-from-v6"),
+        pytest.param("aprs", "8", 7, id="aprs-8-from-v7"),
+        pytest.param("dmr-data", "17", None, id="dmr-data-17"),
         pytest.param("il2p", "5", None, id="il2p-5"),
         pytest.param("fx25", "5", None, id="fx25-5"),
         pytest.param("dstar-data", "5", None, id="dstar-data-5"),
@@ -262,8 +263,8 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     "mode,version",
     [
         ("mpt", "8"),
-        ("p25-data", "7"),
-        ("nxdn-data", "8"),
+        ("p25-data", "8"),
+        ("nxdn-data", "9"),
         ("dpmr-data", "4"),
         ("edacs", "3"),
         ("smartnet", "2"),
@@ -321,18 +322,18 @@ def test_changed_reader_checkpoint_revisions():
     from airsweeper.listen import dpmr, edacs, fusion, m17, nxdn, p25, smartnet
     from airsweeper.listen import dstar as dstar_reader
 
-    assert listen._reader_revision("p25-data") == p25.VERSION == 7
+    assert listen._reader_revision("p25-data") == p25.VERSION == 8
     assert listen._reader_revision("p25-1") == 1
-    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 8
+    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 9
     assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 4
     assert listen._reader_revision("edacs") == edacs.VERSION == 3
     assert listen._reader_revision("smartnet") == smartnet.VERSION == 2
     assert listen._reader_revision("m17-data") == m17.VERSION == 4
     assert listen._reader_revision("mpt") == listen_mpt.VERSION == 8
-    assert listen._reader_revision("dmr-data") == listen_dmr.VERSION == 16
+    assert listen._reader_revision("dmr-data") == listen_dmr.VERSION == 17
     assert listen._reader_revision("fusion-data") == fusion.VERSION == 4
     assert listen._reader_revision("dstar-data") == dstar_reader.VERSION == 5
-    assert listen._reader_revision("aprs") == listen_packet.VERSION == 7
+    assert listen._reader_revision("aprs") == listen_packet.VERSION == 8
     assert listen._reader_revision("il2p") == listen_packet_fec.VERSION == 5
     assert listen._reader_revision("fx25") == listen_packet_fec.VERSION == 5
 

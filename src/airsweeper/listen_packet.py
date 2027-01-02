@@ -11,7 +11,7 @@ from airsweeper.listen_aprs import report
 from airsweeper.listen_metadata import partial_packet
 
 NAME = "ax25"
-VERSION = 7
+VERSION = 8
 MODES = ("ax25",)
 COUNTED_MODES = frozenset(MODES)
 
@@ -191,13 +191,34 @@ def _candidates(iq, rate):
     yield from _hf(iq, rate)
 
 
+def _partial_ax25(raw: bytes, speed: int) -> dict:
+    packet = hdlc.parse_ax25(raw)
+    fields: dict = {"type": "UI", "speed": speed}
+    if packet is not None:
+        source, destination, *path = packet.path.split(">")
+        fields.update(
+            callsigns=[source, destination, *path],
+            source=source,
+            destination=destination,
+            path=path,
+            control=packet.control,
+            pid=packet.pid,
+            frame_hex=raw.hex(),
+            bytes=list(raw),
+            info_hex=packet.info.hex(),
+        )
+        if packet.pid == 0xF0 and packet.info.isascii():
+            fields["text"] = packet.info.decode("ascii")
+    return fields
+
+
 def _near_misses(hits, misses, rate):
     checked = defaultdict(list)
     for sample, speed, _ in sorted(hits):
         checked[speed].append(sample)
     last = {}
     margin = rate * 0.004
-    for sample, speed in sorted(misses):
+    for sample, speed, raw in sorted(misses):
         accepted = checked[speed]
         i = bisect_left(accepted, sample - margin)
         if (i < len(accepted) and accepted[i] <= sample + margin) or sample - last.get(
@@ -205,7 +226,11 @@ def _near_misses(hits, misses, rate):
         ) < margin:
             continue
         last[speed] = sample
-        yield sample / rate, None, partial_packet({"type": "UI", "speed": speed}, "check_failed")
+        yield (
+            sample / rate,
+            None,
+            partial_packet(_partial_ax25(raw, speed), "check_failed"),
+        )
 
 
 def read_counted(iq, rate, mode="ax25", *, partials=False):
@@ -230,7 +255,7 @@ def read_counted(iq, rate, mode="ax25", *, partials=False):
             and packet.info
             and all(32 <= byte < 127 or byte in b"\r\n\t" for byte in packet.info)
         ):
-            misses.append((sample, speed))
+            misses.append((sample, speed, data[:-2]))
     rows = [(delay, "AX.25 FCS and addresses", item) for delay, item in distinct(hits, rate)]
     rows.extend(_near_misses(hits, misses, rate))
     rows.sort(key=lambda row: row[0])

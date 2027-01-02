@@ -14,8 +14,10 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
+from airsweeper.listen_noise import label
+
 NAME = "listen_dgps"
-VERSION = 2
+VERSION = 3
 MODES = ("dgps",)
 
 _RATE = 1600  # An integral number of samples at each GPS rate.
@@ -47,7 +49,7 @@ class _Frame:
         words = (self.header, self.second, *self.data)
         return b"".join(word.to_bytes(3, "big") for word in words).hex()
 
-    def fields(self, baud: int) -> dict:
+    def fields(self, baud: int, certainty: str = "measured") -> dict:
         fields = {
             "type": "dgps",
             "symbol_rate": baud,
@@ -59,6 +61,7 @@ class _Frame:
             "station_id": self.station,
             "parties": [{"scheme": "dgps", "role": "sender", "value": str(self.station)}],
             "frame_hex": self.frame_hex(),
+            "certainty": certainty,
         }
         payload = b"".join(word.to_bytes(3, "big") for word in self.data)
         reader = _Reader(payload)
@@ -246,7 +249,9 @@ def _frames(turns) -> Iterator[_Frame]:
                     yield member
 
 
-def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[float, str, dict]]:
+def read(
+    iq: NDArray[np.complex64], rate: int, mode: str, context=None
+) -> Iterator[tuple[float, str, dict]]:
     """Yield parity-checked headers only in runs of three adjacent messages.
 
     Supply isolated, tuned IQ with normal spectral polarity, at least two
@@ -258,6 +263,14 @@ def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[floa
         return
     common = math.gcd(rate, _RATE)
     x = iq if rate == _RATE else resample_poly(iq, _RATE // common, rate // common)
+    # Linked 30-bit words each carry six parity bits; count 40 effective bits
+    # including the fixed header and message-type checks.
+    certainty = label(
+        context,
+        seconds=len(x) / _RATE,
+        bits=40.0,
+        trials_per_second=6400.0,
+    )
     # Sum phase increments over each symbol. A nominal MSK turn is ±pi/2.
     turns = np.angle(x[1:] * x[:-1].conj())
     phase = np.r_[0, np.cumsum(turns, dtype=np.float64)] / (np.pi / 2)
@@ -283,11 +296,11 @@ def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[floa
     for hit in sorted(hits, key=lambda h: h[0]):
         if groups and hit[0] - edge >= _RATE / max(hit[2], groups[0][2]):
             first, _, baud, frame = min(groups, key=lambda h: h[1])
-            yield first / _RATE, "RTCM word parity", frame.fields(baud)
+            yield first / _RATE, "RTCM word parity", frame.fields(baud, certainty)
             groups.clear()
         if not groups:
             edge = hit[0]
         groups.append(hit)
     if groups:
         first, _, baud, frame = min(groups, key=lambda h: h[1])
-        yield first / _RATE, "RTCM word parity", frame.fields(baud)
+        yield first / _RATE, "RTCM word parity", frame.fields(baud, certainty)

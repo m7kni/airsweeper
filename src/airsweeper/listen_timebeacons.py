@@ -17,8 +17,10 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import resample_poly
 
+from airsweeper.listen_noise import label
+
 NAME = "listen_timebeacons"
-VERSION = 2
+VERSION = 3
 MODES = ("msf60", "dcf77", "tdf162")
 
 # Tolerances for the receiver, not properties of either transmitted code.
@@ -287,7 +289,9 @@ def _tdf_minutes(iq: NDArray[np.complex64], rate: int) -> list[tuple[float, _Clo
     return sorted(((delay, value) for delay, _, value in found.values()), key=lambda row: row[0])
 
 
-def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[float, str, dict]]:
+def read(
+    iq: NDArray[np.complex64], rate: int, mode: str, context=None
+) -> Iterator[tuple[float, str, dict]]:
     """Yield the onset and time fields of every complete, parity-checked minute.
 
     Use one complete minute plus its closing marker. Values are the following
@@ -295,9 +299,21 @@ def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[floa
     """
     if mode not in MODES or rate < 1000 or iq.ndim != 1:
         raise ValueError("expected msf60, dcf77 or tdf162 IQ at 1 kHz or more")
+    # Fixed markers, BCD range constraints, parity bits and the TDF weight
+    # check are counted conservatively as 40 effective bits per recording.
+    certainty = label(
+        context,
+        seconds=len(iq) / rate,
+        bits=40.0,
+        trials_per_second=4000.0 if mode == "tdf162" else 1000.0,
+    )
     if mode == "tdf162":
         for first, value in _tdf_minutes(iq, rate):
-            yield first, "even parity and Hamming weight", value.fields(mode)
+            yield (
+                first,
+                "even parity and Hamming weight",
+                {**value.fields(mode), "certainty": certainty},
+            )
         return
     if len(iq) < 60 * rate:
         return
@@ -315,4 +331,4 @@ def read(iq: NDArray[np.complex64], rate: int, mode: str) -> Iterator[tuple[floa
     check = "odd parity" if mode == "msf60" else "even parity"
     for first, value in minutes:
         if value is not None:
-            yield first, check, value.fields(mode)
+            yield first, check, {**value.fields(mode), "certainty": certainty}

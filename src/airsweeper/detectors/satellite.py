@@ -14,13 +14,13 @@ repair. Second generation uses the private reader's metadata-only path. Neither 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import cache
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import fft, ndimage, stats
+from scipy import fft, ndimage, signal, stats
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.base import Context, SliceSubject
@@ -425,6 +425,467 @@ class InmarsatC:
         return (symbols * np.exp(-1j * smooth)).real
 
 
+AERO_SYNC_32 = (
+    np.array([int(bit) for bit in "11100001010110101110100010010011"], dtype=np.int8) * 2 - 1
+)
+AERO_SYNC_105 = (
+    np.array(
+        [int(bit) for bit in "1111110000000011001100111100110011111100110000001100001100001111"],
+        dtype=np.int8,
+    )
+    * 2
+    - 1
+)
+AERO_SYNC_84 = (
+    np.unpackbits(np.frombuffer(bytes.fromhex("88da1b2f79835ac19ef4d85b11"), "u1")).astype(np.int8)
+    * 2
+    - 1
+)
+_AERO_RATES = {
+    "inmarsat-aero-600": (600, "data"),
+    "inmarsat-aero-1200": (1_200, "data"),
+    "inmarsat-aero-10500": (10_500, "data"),
+    "inmarsat-aero-8400": (8_400, "mixed"),
+}
+
+
+def _aero_rrc(sps: int, alpha: float) -> NDArray[np.float64]:
+    taps = _pulse(sps, alpha, 8)
+    return taps / np.sqrt(np.sum(taps**2))
+
+
+def _aero_carrier_fourth(
+    iq: NDArray, rate: float, reach_hz: float = 2_500
+) -> tuple[float, float] | None:
+    fourth = iq.astype(np.complex128) ** 4
+    transformed = fft.fft(fourth)
+    spectrum = np.abs(transformed) ** 2
+    freqs = fft.fftfreq(fourth.size, 1 / rate)
+    near = np.abs(freqs) <= 4 * reach_hz
+    if not np.any(near):
+        return None
+    indices = np.flatnonzero(near)
+    peak = indices[int(np.argmax(spectrum[indices]))]
+    if spectrum[peak] <= 20 * float(np.median(spectrum[indices])) + 1e-30:
+        return None
+    offset = float(freqs[peak]) / 4
+    if offset:
+        n = np.arange(iq.size, dtype=np.float64)
+        shifted = iq * np.exp(-2j * np.pi * offset * n / rate)
+    else:
+        shifted = iq
+    dc = np.sum(shifted.astype(np.complex128) ** 4)
+    theta = ((float(np.angle(dc)) - np.pi) / 4 + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    return offset, theta
+
+
+def _aero_corr(soft: NDArray[np.float64], pattern: NDArray[np.int8], threshold: float):
+    n = pattern.size
+    if soft.size < n:
+        return []
+    dots = np.correlate(soft, pattern.astype(np.float64), "valid")
+    energy = np.concatenate([[0.0], np.cumsum(soft**2, dtype=np.float64)])
+    denom = np.sqrt(np.maximum(energy[n:] - energy[:-n], 1e-20) * n)
+    scores = np.abs(dots) / denom
+    peaks, _ = signal.find_peaks(np.r_[0.0, scores, 0.0], height=threshold, distance=max(1, n // 2))
+    peaks -= 1
+    return [(float(scores[at]), int(at)) for at in peaks]
+
+
+def _aero_sdpsk(iq: NDArray, rate: float, bit_rate: int) -> list[tuple[float, int]]:
+    from math import gcd
+
+    target = bit_rate * 8
+    common = gcd(round(rate), target)
+    base = (
+        iq
+        if round(rate) == target
+        else signal.resample_poly(iq, target // common, round(rate) // common)
+    )
+    if base.size < 32:
+        return []
+    diff = base[1:] * np.conj(base[:-1])
+    # The squared differential removes the +-90 degree data and leaves twice
+    # the carrier offset. A sample-rate ambiguity is a whole turn per symbol.
+    turn = 0.5 * float(np.angle(np.mean(diff**2)))
+    if turn:
+        diff = diff * np.exp(-1j * turn)
+    soft = np.angle(diff).astype(np.float64)
+    soft -= np.mean(soft)
+    filtered = np.convolve(soft, _aero_rrc(8, 0.4), mode="same")
+    found: list[tuple[float, int]] = []
+    for phase in range(8):
+        symbols = filtered[phase::8]
+        for score, at in _aero_corr(symbols, AERO_SYNC_32, 0.82):
+            found.append((score, at))
+    # Both SDPSK rates use 1200-bit frames (32 sync, 16 header, 1152 coded).
+    best = 0.0
+    pairs = 0
+    for score, at in found:
+        if any(0 < abs(other_at - at) <= 1200 + 4 for _, other_at in found if other_at != at):
+            pairs += 1
+            best = max(best, score)
+    if pairs:
+        return [(best, pairs)]
+    if found:
+        # Short recordings may hold only one frame. Demand an exact sync match.
+        best = max(score for score, _ in found)
+        if best >= 0.97:
+            return [(best, 1)]
+    return []
+
+
+def _aero_oqpsk(
+    iq: NDArray, rate: float, bit_rate: int, pattern: NDArray[np.int8], threshold: float
+) -> list[tuple[float, int]]:
+    from math import gcd
+
+    symbol_rate = bit_rate // 2
+    target = symbol_rate * 8
+    common = gcd(round(rate), target)
+    base = (
+        iq
+        if round(rate) == target
+        else signal.resample_poly(iq, target // common, round(rate) // common)
+    )
+    if base.size < 64:
+        return []
+    carrier = _aero_carrier_fourth(base, target)
+    if carrier is None:
+        return []
+    offset, theta = carrier
+    n = np.arange(base.size, dtype=np.float64)
+    shifted = base * np.exp(-2j * np.pi * offset * n / target - 1j * theta)
+    taps = _aero_rrc(8, 1.0)
+    found: list[tuple[float, int]] = []
+    filtered = signal.oaconvolve(shifted, taps.astype(np.complex64), mode="same")
+    for phase in range(8):
+        i_stream = filtered[phase::8]
+        q_stream = filtered[(phase + 4) % 8 :: 8]
+        count = min(i_stream.size, q_stream.size)
+        if count < 32:
+            continue
+        i_stream, q_stream = i_stream[:count], q_stream[:count]
+        for order in (0, 1):
+            for flip in (1.0, -1.0):
+                soft = np.empty(2 * count, dtype=np.float64)
+                if order == 0:
+                    soft[0::2], soft[1::2] = i_stream.real, q_stream.imag * flip
+                else:
+                    soft[0::2], soft[1::2] = q_stream.imag * flip, i_stream.real
+                for score, at in _aero_corr(soft, pattern, threshold):
+                    found.append((score, at // 2))
+    if not found:
+        return []
+    best = max(score for score, _ in found)
+    return [(best, len(found))]
+
+
+class Aero:
+    """Inmarsat Aero channels at 600, 1200, 10,500 and 8400 bit/s.
+
+    The 600 and 1200 bit/s channels use symmetric differential BPSK with a 32-bit
+    frame sync. The 10,500 and 8400 bit/s channels use OQPSK with 64-bit and
+    104-bit frame syncs. A sync match is a measured name by rate, not a decoded
+    message; the channel reader checks each signal unit CRC-16.
+    """
+
+    name = "aero"
+    version = 1
+    scope: Literal["slice"] = "slice"
+    types = tuple(_AERO_RATES)
+    needs: tuple[str, ...] = ()
+    facts: Mapping[str, Fact] = {"rate": Fact("bit/s", 500, 11_000)}
+    BAND_HZ = (1_525_000_000, 1_559_000_000)
+    SAMPLE_RATE = 50_000
+    CHANNEL_WIDTH_HZ = 22_000
+    MAX_SECONDS = 6.0
+    MAX_PEAKS = 12
+    CHUNK_SAMPLES = 131_072
+    BANK_CHUNK_SAMPLES = 1 << 20
+    BANK_BATCH_CUTS = 16
+
+    def wants(self, candidate: Candidate) -> bool:
+        low, high = self.BAND_HZ
+        return low <= candidate.centre_hz <= high and candidate.width_hz <= 25_000
+
+    @staticmethod
+    def _detect(iq: NDArray, rate: float, bit_rate: int) -> tuple[float, int]:
+        if bit_rate in (600, 1200):
+            results = _aero_sdpsk(iq, rate, bit_rate)
+            return results[0] if results else (0.0, 0)
+        if bit_rate == 10_500:
+            results = _aero_oqpsk(iq, rate, bit_rate, AERO_SYNC_105, 0.78)
+        else:
+            results = _aero_oqpsk(iq, rate, bit_rate, AERO_SYNC_84, 0.70)
+        return results[0] if results else (0.0, 0)
+
+    @classmethod
+    def _tune_chunks(
+        cls,
+        read: Callable[[int, int], NDArray],
+        total: int,
+        rate: float,
+        centre: float,
+        hz: float,
+        width: float,
+        target: int,
+        checkpoint: Callable[[], bool] | None = None,
+    ) -> NDArray[np.complex64] | None:
+        from math import gcd
+
+        if total <= 0:
+            return np.empty(0, np.complex64)
+        rate_int = round(rate)
+        shift = (hz - centre) / rate
+        filter_taps = (
+            signal.firwin(255, width / 2, fs=rate).astype(np.float32)
+            if width < 0.95 * rate
+            else None
+        )
+        if target != rate_int:
+            divisor = gcd(target, rate_int)
+            up = target // divisor
+            down = rate_int // divisor
+        else:
+            up = down = 1
+
+        # Align chunk boundaries to exact integer output samples (multiples of down)
+        # with an overlap guard wider than the combined FIR and polyphase support so
+        # chunked output matches single-shot with exact phase continuity.
+        fir_half = 127 if filter_taps is not None else 0
+        poly_half = math.ceil(10 * max(up, down) / up) if up != down else 0
+        guard_blocks = math.ceil((fir_half + poly_half + 16) / down)
+        pad_in = guard_blocks * down
+        hop_blocks = max(1, cls.CHUNK_SAMPLES // down)
+        hop_in = hop_blocks * down
+
+        out_total = math.ceil(total * up / down)
+        out = np.empty(out_total, np.complex64)
+        written = 0
+        for start in range(0, total, hop_in):
+            if checkpoint is not None and not checkpoint():
+                return None
+            stop = min(total, start + hop_in)
+            win_start = max(0, start - pad_in)
+            win_stop = min(total, stop + pad_in)
+            part = np.asarray(read(win_start, win_stop), dtype=np.complex64)
+            actual_in = part.size
+            if win_start + actual_in <= start:
+                break
+            if shift:
+                mixed = np.empty_like(part)
+                for offset in range(0, actual_in, cls.CHUNK_SAMPLES):
+                    end = min(actual_in, offset + cls.CHUNK_SAMPLES)
+                    turns = shift * np.arange(win_start + offset, win_start + end, dtype=np.float64)
+                    turns -= np.floor(turns)
+                    mixed[offset:end] = part[offset:end] * np.exp(-2j * np.pi * turns).astype(
+                        np.complex64
+                    )
+                part = mixed
+            if filter_taps is not None:
+                part = signal.oaconvolve(part, filter_taps, mode="same").astype(
+                    np.complex64, copy=False
+                )
+            if up != down:
+                part = signal.resample_poly(part, up, down).astype(np.complex64, copy=False)
+            trim_left = (start - win_start) * up // down
+            actual_stop = min(stop, win_start + actual_in)
+            if actual_stop == stop and stop < total:
+                take = (stop - start) * up // down
+            else:
+                take = min(part.size - trim_left, math.ceil((actual_stop - start) * up / down))
+            take = min(take, out_total - written)
+            if take > 0:
+                out[written : written + take] = part[trim_left : trim_left + take]
+                written += take
+            if actual_stop < stop:
+                break
+        return out[:written]
+
+    @classmethod
+    def _tune(
+        cls, iq: NDArray, rate: float, centre: float, hz: float, width: float, target: int
+    ) -> NDArray[np.complex64]:
+        tuned = cls._tune_chunks(lambda a, b: iq[a:b], iq.size, rate, centre, hz, width, target)
+        return np.empty(0, np.complex64) if tuned is None else tuned
+
+    def _channelise(
+        self,
+        subject: SliceSubject,
+        start: float,
+        window: float,
+        pending: Sequence[tuple[float, Candidate | None]],
+    ) -> Iterator[tuple[float, Candidate | None, NDArray[np.complex64]]]:
+        survey = subject.survey
+        rate = survey.rate_hz
+        start_sample = round(start * rate)
+        count = round(window * rate)
+        if count <= 0:
+            return
+        bank_items: list[tuple[float, Candidate | None]] = []
+        fallback_items: list[tuple[float, Candidate | None]] = []
+        if self.SAMPLE_RATE < rate <= 50_000_000 and rate % 1000 == 0:
+            for item in pending:
+                offset = round(item[0] - survey.centre_hz)
+                if rate - 2 * abs(offset) >= 2_000:
+                    bank_items.append(item)
+                else:
+                    fallback_items.append(item)
+        else:
+            fallback_items = list(pending)
+
+        for first in range(0, len(bank_items), self.BANK_BATCH_CUTS):
+            if not subject.checkpoint():
+                return
+            batch_items = bank_items[first : first + self.BANK_BATCH_CUTS]
+            cuts = [
+                Cut(
+                    round(hz - survey.centre_hz),
+                    min(self.CHANNEL_WIDTH_HZ, rate - 2 * abs(round(hz - survey.centre_hz))),
+                    self.SAMPLE_RATE,
+                )
+                for hz, _ in batch_items
+            ]
+            bank = Bank(rate, cuts)
+            out_len = math.ceil(count * self.SAMPLE_RATE / rate) + 1
+            iq = np.empty((len(cuts), out_len), np.complex64)
+            stop = 0
+
+            def chunks() -> Iterator[NDArray[np.complex64]]:
+                for at in range(0, count, self.BANK_CHUNK_SAMPLES):
+                    if not subject.checkpoint():
+                        return
+                    take = min(count - at, self.BANK_CHUNK_SAMPLES)
+                    piece = subject.read((start_sample + at) / rate, take / rate)
+                    if piece.size == 0:
+                        return
+                    yield piece
+                    if piece.size < take:
+                        return
+
+            for batch in bank.stream(chunks()):
+                end = min(batch.first + batch.iq.shape[1], out_len)
+                if end > batch.first:
+                    iq[list(batch.rows), batch.first : end] = batch.iq[:, : end - batch.first]
+                    stop = max(stop, end)
+            if not subject.checkpoint():
+                return
+            if stop > 0:
+                for row, (hz, target) in zip(iq, batch_items, strict=True):
+                    yield hz, target, row[:stop]
+            del iq
+
+        for hz, target in fallback_items:
+            tuned = self._tune_chunks(
+                lambda a, b: subject.read((start_sample + a) / rate, (b - a) / rate),
+                count,
+                rate,
+                survey.centre_hz,
+                hz,
+                self.CHANNEL_WIDTH_HZ,
+                self.SAMPLE_RATE,
+                checkpoint=subject.checkpoint,
+            )
+            if tuned is None:
+                return
+            if tuned.size > 0:
+                yield hz, target, tuned
+
+    def _peaks(self, survey) -> list[float]:
+        usable = survey.usable
+        mean = survey.mean_db[usable].astype(np.float64)
+        floor = survey.floor_db[usable].astype(np.float64)
+        prominence = mean - floor
+        distance = max(1, int(1_000 / survey.bin_hz))
+        peaks, _ = signal.find_peaks(prominence, height=2.5, distance=distance)
+        if peaks.size == 0:
+            return []
+        order = np.argsort(prominence[peaks])[::-1][: self.MAX_PEAKS]
+        freqs = survey.freqs[usable][peaks[order]]
+        return [float(hz) for hz in freqs]
+
+    def examine(self, subject: SliceSubject, context: Context) -> Iterable[Evidence]:
+        survey = subject.survey
+        low, high = self.BAND_HZ
+        edge_low = survey.centre_hz - survey.usable_hz / 2
+        edge_high = survey.centre_hz + survey.usable_hz / 2
+        if edge_high < low or edge_low > high:
+            return
+        candidates = list(subject.candidates)
+        targets: list[tuple[float, Candidate | None]] = [
+            (float(c.centre_hz), c) for c in candidates
+        ]
+        known = [hz for hz, _ in targets]
+        for hz in self._peaks(survey):
+            if any(abs(hz - other) <= 6_000 for other in known):
+                continue
+            targets.append((hz, None))
+            known.append(hz)
+            if len(targets) >= self.MAX_PEAKS:
+                break
+        if not targets:
+            return
+        window = min(float(survey.seconds), self.MAX_SECONDS)
+        if window < 1.0:
+            return
+        if survey.seconds <= window:
+            starts = (0.0,)
+        elif survey.seconds < 2 * window:
+            starts = (0.0, survey.seconds - window)
+        else:
+            starts = (0.0, survey.seconds - window, (survey.seconds - window) / 2)
+        detected: list[tuple[float, float]] = []
+        for start in starts:
+            if not subject.checkpoint():
+                return
+            pending = [
+                (hz, target)
+                for hz, target in targets
+                if low <= hz <= high
+                and not any(seen_low <= hz <= seen_high for seen_low, seen_high in detected)
+            ]
+            if not pending:
+                break
+            for hz, target, tuned in self._channelise(subject, start, window, pending):
+                if any(seen_low <= hz <= seen_high for seen_low, seen_high in detected):
+                    continue
+                if not subject.checkpoint():
+                    return
+                for type_id, (bit_rate, carries) in _AERO_RATES.items():
+                    score, count = self._detect(tuned, self.SAMPLE_RATE, bit_rate)
+                    if not score or not count:
+                        continue
+                    width = 15_000 if bit_rate >= 8_400 else 2_500
+                    detected.append((hz - width / 2, hz + width / 2))
+                    if target is not None:
+                        candidate = target
+                    else:
+                        power = float(np.mean(np.abs(tuned) ** 2))
+                        density = survey.noise_density(round(hz - width / 2), round(hz + width / 2))
+                        noise = max(1e-20, density * width)
+                        snr = 10 * math.log10(max(1e-3, power / noise - 1))
+                        candidate = Candidate(
+                            -1,
+                            round(hz - width / 2),
+                            round(hz + width / 2),
+                            round(hz),
+                            snr,
+                            10 * math.log10(max(1e-20, power)),
+                            min(1.0, window / survey.seconds),
+                            (Span(start, start + window),),
+                            origin="detector",
+                        )
+                    yield Evidence(
+                        type_id,
+                        Certainty.MEASURED,
+                        score_count(count, 2 if bit_rate in (600, 1200) else 1) * min(1.0, score),
+                        {"rate": bit_rate, "carries": carries},
+                        candidate=candidate,
+                    )
+                    break
+
+
 IRIDIUM_WORDS = {
     "down": (0, 2, 2, 2, 2, 0, 0, 0, 2, 0, 0, 2),
     "up": (2, 2, 0, 0, 0, 2, 0, 0, 2, 0, 2, 2),
@@ -744,4 +1205,4 @@ class SecondGeneration:
                     return
 
 
-DETECTORS = (Lrpt(), InmarsatC(), Iridium(), Beacon406(), SecondGeneration())
+DETECTORS = (Lrpt(), InmarsatC(), Aero(), Iridium(), Beacon406(), SecondGeneration())
