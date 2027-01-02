@@ -21,10 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+      - uses: rknightion/.github/.github/actions/setup-just@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version-file: .python-version}
-      - uses: rknightion/.github/.github/actions/setup-uv@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+      - uses: rknightion/.github/.github/actions/setup-uv@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
       - name: Prepare the browser and audio for invented calls
         run: |
           uv run --locked --with playwright==1.66.1 playwright install --with-deps "$BROWSER"
