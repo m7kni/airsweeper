@@ -480,7 +480,11 @@ def test_upgrade_backfills_scoped_talkgroup_parties(
     prior = shutil.copytree(
         migrate._FOLDER,
         tmp_path / "prior",
-        ignore=shutil.ignore_patterns("0107_party-network-scopes.sql", "0111_identity-network.sql"),
+        ignore=shutil.ignore_patterns(
+            "0107_party-network-scopes.sql",
+            "0111_identity-network.sql",
+            "0112_scoped-party-names.sql",
+        ),
     )
     start = datetime(2025, 1, 1, tzinfo=UTC)
     with monkeypatch.context() as old:
@@ -499,6 +503,12 @@ def test_upgrade_backfills_scoped_talkgroup_parties(
         assert (
             pg.execute(
                 "SELECT 1 FROM radio.migration WHERE name='0107_party-network-scopes'"
+            ).fetchone()
+            is None
+        )
+        assert (
+            pg.execute(
+                "SELECT 1 FROM viewer.migration WHERE name='0112_scoped-party-names'"
             ).fetchone()
             is None
         )
@@ -578,6 +588,212 @@ def test_upgrade_backfills_scoped_talkgroup_parties(
     page = client.get("/api/v1/identities/one", params={"id": scoped}).json()
     assert (page["identity"]["name"], page["identity"]["stored"]) == ("Scoped name", "Scoped name")
     assert page["events"] == 2
+
+
+def test_upgrade_preserves_saved_scoped_party_names(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Remapping party networks preserves saved scoped names and entities safely."""
+    prior = shutil.copytree(
+        migrate._FOLDER,
+        tmp_path / "prior",
+        ignore=shutil.ignore_patterns(
+            "0107_party-network-scopes.sql",
+            "0111_identity-network.sql",
+            "0112_scoped-party-names.sql",
+        ),
+    )
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    with monkeypatch.context() as old:
+        old.setattr(migrate, "_FOLDER", prior)
+        world: World = request.getfixturevalue("world")
+        pg = world.pg
+        _legacy_scoped_copy(pg, start)
+        pg.execute(
+            "INSERT INTO radio.protocol(name,family) VALUES('p25','p25') ON CONFLICT DO NOTHING"
+        )
+        dmr = pg.execute("SELECT id FROM radio.protocol WHERE name='dmr'").fetchone()[0]
+        p25 = pg.execute("SELECT id FROM radio.protocol WHERE name='p25'").fetchone()[0]
+        decoder = pg.execute("SELECT id FROM radio.decoder WHERE name='example-dmr'").fetchone()[0]
+        recording = pg.execute(
+            "SELECT id FROM radio.recording WHERE path='/invented/upgrade-scoped.iq'"
+        ).fetchone()[0]
+
+        def add_legacy(
+            second: int,
+            proto: int,
+            freq: int,
+            fields: dict,
+            parties: list[tuple[str, str, str, str]],
+        ) -> None:
+            when = start + timedelta(seconds=second)
+            key = hashlib.sha256(f"scoped-name-event-{second}".encode()).hexdigest()
+            event_id = pg.execute(
+                """INSERT INTO radio.hot_event(id,t,freq_hz,uid,recording_id,protocol_id,decoder_id,
+                    kind,checked,encrypted,fields,event_key_bytes)
+                VALUES(nextval('radio.event_id_seq'),%s,%s,%s,%s,%s,%s,'message','none',false,
+                    %s::jsonb,decode(%s,'hex')) RETURNING id""",
+                (
+                    when,
+                    freq,
+                    hashlib.sha256(f"scoped-name-uid-{second}".encode()).hexdigest()[:32],
+                    recording,
+                    proto,
+                    decoder,
+                    json.dumps(fields),
+                    key,
+                ),
+            ).fetchone()[0]
+            for scheme, network, value, role in parties:
+                party_id = pg.execute(
+                    """INSERT INTO radio.party(scheme,network,value,first_t,last_t)
+                    VALUES(%s,%s,%s,%s,%s)
+                    ON CONFLICT (scheme,network,value) DO UPDATE SET last_t=GREATEST(radio.party.last_t,EXCLUDED.last_t)
+                    RETURNING id""",
+                    (scheme, network, value, when, when),
+                ).fetchone()[0]
+                pg.execute(
+                    "INSERT INTO radio.event_party(event_id,party_id,role,t) VALUES(%s,%s,%s,%s)",
+                    (event_id, party_id, role, when),
+                )
+
+        # Competing second system for EX-1 so EX-1 merges from 72 and 73 into ''.
+        add_legacy(
+            4,
+            dmr,
+            450_037_500,
+            {
+                "decoded": {"type": "control", "system": 73, "colour": 4},
+                "parties": [{"scheme": "dmr-radio", "value": "EX-1", "role": "sender"}],
+            },
+            [("dmr-radio", "73", "EX-1", "sender")],
+        )
+        # System 74 talkgroup where the new scoped target already has a saved name.
+        add_legacy(
+            5,
+            dmr,
+            450_050_000,
+            {
+                "decoded": {"type": "control", "system": 74, "colour": 4},
+                "parties": [{"scheme": "dmr-group", "value": "EX-TG4", "role": "group"}],
+            },
+            [("dmr-group", "74", "EX-TG4", "group")],
+        )
+        # P25 talkgroup splitting from legacy network '72' into two WACN scopes.
+        add_legacy(
+            6,
+            p25,
+            451_000_000,
+            {
+                "decoded": {"type": "control", "wacn": "1", "system": 72},
+                "parties": [{"scheme": "p25-group", "value": "EX-TG9", "role": "group"}],
+            },
+            [("p25-group", "72", "EX-TG9", "group")],
+        )
+        add_legacy(
+            7,
+            p25,
+            451_012_500,
+            {
+                "decoded": {"type": "control", "wacn": "2", "system": 72},
+                "parties": [{"scheme": "p25-group", "value": "EX-TG9", "role": "group"}],
+            },
+            [("p25-group", "72", "EX-TG9", "group")],
+        )
+
+        old_client = world.browser()
+        saved_tg1 = change(
+            old_client, "name", "Legacy scoped dispatch", subject="dmr-group:72:EX-TG1"
+        )
+        change(old_client, "entity", "Site 72", subject="dmr-group:72:EX-TG1")
+        change(old_client, "name", "Unscoped fallback", subject="dmr-group::EX-TG2")
+        change(old_client, "name", "Already scoped", subject="dmr-group:sys%3A74:EX-TG4")
+        change(old_client, "name", "Older name", subject="dmr-group:74:EX-TG4")
+        change(old_client, "name", "North unit", subject="dmr-radio:72:EX-1")
+        change(old_client, "name", "South unit", subject="dmr-radio:73:EX-1")
+        change(old_client, "name", "County ops", subject="p25-group:72:EX-TG9")
+
+    owner = world.folder / "upgrade.dsn"
+    owner.write_text(servers.reader(pg, (world.folder / "local").read_text()))
+    owner.chmod(0o600)
+    pg.execute("GRANT CREATE ON SCHEMA radio TO viewer_read")
+    pg.execute("GRANT ALL ON ALL TABLES IN SCHEMA radio TO viewer_read")
+    pg.execute("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA radio TO viewer_read")
+    world.config.write_text(
+        world.config.read_text() + "upgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    )
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    client = world.browser()
+    assert _settled(client) == "ready"
+    catch_up(world)
+
+    scoped = "dmr-group:sys%3A72:EX-TG1"
+    page = client.get("/api/v1/identities/one", params={"id": scoped}).json()
+    assert (
+        page["identity"]["name"],
+        page["identity"]["stored"],
+        page["entity"],
+        page["events"],
+    ) == (
+        "Legacy scoped dispatch",
+        "Legacy scoped dispatch",
+        "Site 72",
+        1,
+    )
+    named_ids = {
+        row["id"]: (row["name"], row["events"])
+        for row in client.get("/api/v1/identities").json()["identities"]
+    }
+    assert scoped in named_ids and named_ids[scoped] == ("Legacy scoped dispatch", 1)
+    assert "dmr-group:72:EX-TG1" not in named_ids
+
+    # Search by migrated scoped name finds the remapped item.
+    found = client.get(
+        "/api/v1/search",
+        params={"q": 'name:"Legacy scoped dispatch"', "filter": json.dumps({"routine": True})},
+    )
+    assert found.status_code == 200, found.text
+    assert len(found.json()["items"]) == 1
+
+    # Unscoped fallback stays unscoped.
+    cc_page = client.get(
+        "/api/v1/identities/one", params={"id": "dmr-group:cc%3A5%40450012500:EX-TG2"}
+    ).json()
+    assert (cc_page["identity"]["name"], cc_page["identity"]["stored"]) == (
+        "Unscoped fallback",
+        None,
+    )
+
+    # Existing target name was not overwritten and old conflicting edit was kept.
+    tg4 = client.get("/api/v1/identities/one", params={"id": "dmr-group:sys%3A74:EX-TG4"}).json()
+    assert (tg4["identity"]["name"], tg4["identity"]["stored"]) == (
+        "Already scoped",
+        "Already scoped",
+    )
+    assert "dmr-group:74:EX-TG4" in named_ids
+
+    # Competing sources merging into dmr-radio::EX-1 did not overwrite or drop either edit.
+    radio_page = client.get("/api/v1/identities/one", params={"id": "dmr-radio::EX-1"}).json()
+    assert (radio_page["identity"]["name"], radio_page["identity"]["stored"]) == (None, None)
+    assert named_ids["dmr-radio:72:EX-1"][0] == "North unit"
+    assert named_ids["dmr-radio:73:EX-1"][0] == "South unit"
+
+    # 1-to-many split preserved the name on both new scopes and removed the dead legacy subject.
+    for wacn in ("1", "2"):
+        split_id = f"p25-group:wacn%3A{wacn}-sys%3A72:EX-TG9"
+        split = client.get("/api/v1/identities/one", params={"id": split_id}).json()
+        assert (split["identity"]["name"], split["identity"]["stored"], split["events"]) == (
+            "County ops",
+            "County ops",
+            1,
+        )
+    assert "p25-group:72:EX-TG9" not in named_ids
+
+    # Clean 1-to-1 move keeps undo working on the original pre-upgrade change.
+    undo = client.post(f"/api/v1/changes/{saved_tg1['id']}/undo")
+    assert undo.status_code == 200, undo.text
+    after_undo = client.get("/api/v1/identities/one", params={"id": scoped}).json()
+    assert (after_undo["identity"]["name"], after_undo["identity"]["stored"]) == (None, None)
 
 
 def _settled(client) -> str:
