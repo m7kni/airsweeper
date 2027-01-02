@@ -15,7 +15,7 @@ not know. It then says why in "undecoded" and leaves the raw blocks to be read a
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 LRRP_TYPES = {
     4: "immediate location request",
@@ -43,7 +43,7 @@ _LRRP_QUERY = {
     **dict.fromkeys((0x33, 0x34, 0x3A, 0x40, 0x50, 0x51, 0x52, 0x53), 0),
     **dict.fromkeys((0x54, 0x57, 0x62, 0x64), 0),
     **dict.fromkeys((0x66, 0x69, 0x74, 0x76), 0),
-    **dict.fromkeys((0x61, 0x6B, 0x73), 1),
+    **dict.fromkeys((0x61, 0x65, 0x6B, 0x73), 1),
     **dict.fromkeys((0x31, 0x3F, 0x42, 0x44, 0x4A, 0x55, 0x5F, 0x67, 0x71, 0x78), "u"),
     **dict.fromkeys((0x56, 0x60, 0x68, 0x72), "f"),
 }
@@ -124,7 +124,7 @@ def lrrp(data: bytes) -> dict:
                 result["request_id"] = fields.take(1).hex()
             elif tag == 0x01:
                 # MBXML's global UINTVAR token, not an LRRP-specific element.
-                fields.varint()
+                result["global_uintvar"] = fields.varint()
             elif data[0] in _LRRP_REQUESTS:
                 size = _LRRP_QUERY.get(tag)
                 if size is None:
@@ -133,8 +133,14 @@ def lrrp(data: bytes) -> dict:
                     value = fields.fraction()
                 else:
                     value = fields.varint() if size == "u" else fields.number(int(size))
-                if tag == 0x31:
-                    result["interval_s"] = value
+                name = {
+                    0x31: "interval_s",
+                    0x65: "level_confidence",
+                    0x6B: "unknown_uint8",
+                    0x73: "require_level_confidence",
+                }.get(tag)
+                if name:
+                    result[name] = value
             elif tag in (0x34, 0x35):
                 if tag == 0x35 and fields.varint() != 5:
                     raise ValueError("unknown location time")
@@ -167,7 +173,14 @@ def lrrp(data: bytes) -> dict:
             elif tag == 0x70:
                 fix["vertical_speed_ms"] = fields.fraction(signed=True)
             elif tag in (0x65, 0x6B, 0x73):
-                fields.take(1)
+                value = fields.number(1)
+                result[
+                    {
+                        0x65: "level_confidence",
+                        0x6B: "unknown_uint8",
+                        0x73: "require_level_confidence",
+                    }[tag]
+                ] = value
             else:
                 raise ValueError(f"unknown location report field {tag:#04x}")
     except ValueError as error:
@@ -442,8 +455,38 @@ _BATTERY_QUERIES = {
 }
 
 
+def _decrypt_int(value: int, bits: int, key: int) -> int:
+    """Rotate a little-endian IMPRES integer by the serial key and remove 0xD8."""
+    mask = (1 << bits) - 1
+    rotate = 1 << (bits - 1)
+    for _ in range(key & 15):
+        if value & 1:
+            value = (value >> 1) | rotate
+        else:
+            value >>= 1
+    return (value - 0xD8) & mask
+
+
+def _decrypt_date(value: int, key1: int, key2: int) -> str | None:
+    """IMPRES packed manufacture date, rotated by the serial-derived key."""
+    key = (key2 >> 4) ^ (key1 & 0xF)
+    for _ in range(max(1, key)):
+        if value & 1:
+            value = (value >> 1) | 0x8000
+        else:
+            value >>= 1
+    value += 10048
+    year = (value >> 9) + 1980
+    month = value >> 5 & 0xF
+    day = value & 0x1F
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
 def _battery(data: bytes) -> dict:
-    """Only clear IMPRES query data. Other opcodes and undocumented fields stay opaque."""
+    """Clear IMPRES query data and full reply fields. Unknown opcodes stay opaque."""
     result: dict = {"application": "Motorola battery"}
     if data == b"\x01\0":
         return {**result, "action": "discovery"}
@@ -463,11 +506,23 @@ def _battery(data: bytes) -> dict:
     if status:
         return result if length == 4 else {**result, "undecoded": "battery reply length"}
     # A successful response has a six-byte serial followed by static, dynamic, or both blocks.
-    if length not in (31, 91, 92, 112, 113):
+    if not (length == 31 or 91 <= length <= 111 or length >= 112):
         return {**result, "undecoded": "battery reply length"}
+    key1, key2 = data[4], data[9]
+    result["battery_serial"] = data[4:10][::-1].hex().upper()
     measurements = []
     if length == 31 or length >= 112:
-        measurements.append({"name": "rated_capacity", "value": data[23] * 25, "unit": "mAh"})
+        chemistry = {1: "NiCd", 2: "NiMH", 3: "Li-ion"}.get(data[10], f"code {data[10]}")
+        result["chemistry"] = chemistry
+        kit = data[11:23].split(b"\0", 1)[0].decode("ascii", "replace").strip()
+        if kit:
+            result["kit_number"] = kit
+        rated = data[23] * 25
+        measurements.append({"name": "rated_capacity", "value": rated, "unit": "mAh"})
+        result["software_version"] = round((data[24] >> 4) + 0.1 * (data[24] & 15), 1)
+        if manufactured := _decrypt_date(int.from_bytes(data[25:27], "little"), key1, key2):
+            result["manufacture_date"] = manufactured
+        result["day_of_initial_use"] = _decrypt_int(int.from_bytes(data[27:29], "little"), 16, key1)
     if length > 31:
         dynamic = data[31 if length >= 112 else 10 :]
         voltage = int.from_bytes(dynamic[28:30], "little") / 100 + 0.135
@@ -478,8 +533,30 @@ def _battery(data: bytes) -> dict:
                 {"name": "battery_temperature", "value": temperature, "unit": "C"},
             )
         )
-        if dynamic[-1] <= 100:
-            measurements.append({"name": "battery_charge", "value": dynamic[-1], "unit": "%"})
+        sense = int.from_bytes(dynamic[0:2], "little") / 100000
+        if sense:
+            capacity = int(1000 * dynamic[2] / (2048 * sense))
+            potential = int(1000 * _decrypt_int(dynamic[3], 8, key1) / (2048 * sense))
+            measurements.extend(
+                (
+                    {"name": "battery_remaining_capacity", "value": capacity, "unit": "mAh"},
+                    {"name": "battery_potential_capacity", "value": potential, "unit": "mAh"},
+                )
+            )
+        cycles = [
+            int.from_bytes(dynamic[32 + 2 * index : 34 + 2 * index], "little")
+            for index in range(10)
+        ]
+        total_cycles = sum(cycles)
+        others = total_cycles - cycles[0]
+        if cycles[0] >= others:
+            total_cycles = cycles[0]
+        measurements.append(
+            {"name": "battery_cycle_count", "value": total_cycles, "unit": "cycles"}
+        )
+        charge = dynamic[80] if len(dynamic) == 81 else dynamic[-1]
+        if charge <= 100:
+            measurements.append({"name": "battery_charge", "value": charge, "unit": "%"})
     return {**result, "measurements": measurements}
 
 

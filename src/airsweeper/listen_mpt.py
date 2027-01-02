@@ -9,7 +9,7 @@ from scipy import signal
 from airsweeper.detectors.trunking import _mpt_passes
 
 NAME = "mpt"
-VERSION = 7
+VERSION = 8
 MODES = ("mpt",)
 ALLI = 8191
 IPFIXI = 8189
@@ -292,7 +292,8 @@ def mpt_word(word: int, traffic: bool) -> dict | None:
         "variant": "traffic" if traffic else "control",
     }
     if d >> 47 == 0:
-        row.update(type="data", data=d & ((1 << 47) - 1))
+        data = d & ((1 << 47) - 1)
+        row.update(type="data", data=data, data_hex=data.to_bytes(6, "big").hex())
         # Section 5.1. The completion sequence makes the check bits double as sync.
         if word & 0xFFFFFFFF == (0xAAAA3B28 if traffic else 0xAAAAC4D7):
             row.update(message="DCSC" if traffic else "CCSC", system=word >> 48)
@@ -364,21 +365,38 @@ def _appended(samples: np.ndarray, count: int, traffic: bool) -> list[int]:
     return payload
 
 
-def _short_text(words: list[int]) -> str | None:
-    """Single-part MPT 1343 ASCII, with the bit order checked against sdrtrunk."""
-    # First word: STF (1), GFI (3: ASCII), initial (1), then one unused bit.
+def _short_text(words: list[int]) -> tuple[str, str] | None:
+    """MPT 1343 short data in one to four words: ASCII (GFI 3) or BCD (GFI 1)."""
+    # First word: STF (1), GFI (3), initial (1), one unused bit, then 41 data bits.
     # Subsequent words exclude the leading slot-access or segment-control bits.
-    first = words[0]
-    if len(words) > 2 or first >> 41 != 0b101110:
+    if not 1 <= len(words) <= 4:
         return None
+    first = words[0]
+    if first >> 46 & 1 != 1 or first >> 42 & 1 != 1 or first >> 41 & 1:
+        return None
+    gfi = first >> 43 & 7
     value = first & ((1 << 41) - 1)
     size = 41
-    if len(words) == 2:
-        value = value << 46 | (words[1] & ((1 << 46) - 1))
+    for word in words[1:]:
+        value = value << 46 | (word & ((1 << 46) - 1))
         size += 46
-    text = bytes(value >> shift & 127 for shift in range(size - 7, -1, -7)).rstrip(b"\0")
-    if text and all(32 <= char < 127 for char in text):
-        return text.decode("ascii")
+    if gfi == 3:
+        count = size // 7
+        text = bytes(value >> (size - 7 * (i + 1)) & 127 for i in range(count)).rstrip(b"\0")
+        if text and all(char in (9, 10, 13) or 32 <= char < 127 for char in text):
+            return text.decode("ascii"), "mpt1343-ascii"
+        return None
+    if gfi == 1:
+        count = size // 4
+        table = "0123456789 *#"
+        digits = []
+        for i in range(count):
+            nibble = value >> (size - 4 * (i + 1)) & 15
+            digits.append(table[nibble] if nibble < len(table) else "?")
+        text = "".join(digits).rstrip(" ")
+        if text:
+            return text, "mpt1343-bcd"
+        return None
     return None
 
 
@@ -403,7 +421,7 @@ def _status_ahoy(row: dict, samples: np.ndarray) -> None:
 
 def _sith_end(row: dict, samples: np.ndarray, traffic: bool) -> None:
     # MPT 1327 section 17. In the no-HADT form the tail is a marker bit
-    # followed by zeros. Report checked framing, not a reassembled transaction.
+    # followed by zeros. Retain the checked fragment bytes and text.
     count, last = row["fragment_words"], row["last_bit"]
     if count == 0:
         if 12 <= last <= 20 and row["parameters"] & ((1 << (21 - last)) - 1) == 1 << (20 - last):
@@ -417,6 +435,13 @@ def _sith_end(row: dict, samples: np.ndarray, traffic: bool) -> None:
     inline = 2 <= last <= 47 and tail & ((1 << (48 - last)) - 1) == 1 << (47 - last)
     if spilled or inline:
         row["assembled_words"] = count
+        row["data_hex"] = "".join(word.to_bytes(6, "big").hex() for word in words)
+        if spilled:
+            cleaned = [*words[:-1], 0]
+        else:
+            cleaned = [*words[:-1], words[-1] & ~((1 << (48 - last)) - 1)]
+        if decoded := _short_text(cleaned):
+            row["text"], row["encoding"] = decoded
 
 
 def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
@@ -424,9 +449,9 @@ def _assemble(row: dict, samples: np.ndarray, traffic: bool) -> None:
     if message == "HEAD" and not traffic:
         if words := _appended(samples[: row["data_words"] * 64], row["data_words"], traffic):
             row["assembled_words"] = len(words)
-            if text := _short_text(words):
-                row["text"] = text
-                row["encoding"] = "mpt1343-ascii"
+            row["data_hex"] = "".join(word.to_bytes(6, "big").hex() for word in words)
+            if decoded := _short_text(words):
+                row["text"], row["encoding"] = decoded
     elif message == "SITH":
         _sith_end(row, samples, traffic)
     elif message == "AHYQ" and not traffic:

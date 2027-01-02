@@ -3,6 +3,7 @@
 from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     ANY,
+    BINARY,
     KEY,
     PICKED,
     REC,
@@ -116,7 +117,7 @@ _LIST = obj(
     after=nullable(S),
     items=arr(obj(key=KEY, recording=REC, kind=S, t=T, freq_hz=I, shared=B)),
 )
-_FORMAT = enum("json", "csv")
+_FORMAT = enum("json", "csv", "jsonl", "pcapng")
 _WHO = {"id": S, "scheme": S, "value": S, "name": nullable(S)}
 _ROW = obj(
     key=KEY,
@@ -312,6 +313,10 @@ SCHEMAS = {
         made=T,
         until=nullable(T),
         bytes=nullable(I),
+        skipped=I
+        | {
+            "description": "Frames skipped for a PCAPNG export because they had no usable clear raw bytes."
+        },
         name=S,
         file=nullable(S),
     ),
@@ -330,6 +335,8 @@ _DOWNLOAD = op(
     },
 )
 _DOWNLOAD["responses"]["200"]["content"]["text/csv"] = {"schema": S}
+_DOWNLOAD["responses"]["200"]["content"]["application/x-ndjson"] = {"schema": S}
+_DOWNLOAD["responses"]["200"]["content"]["application/x-pcapng"] = {"schema": BINARY}
 
 OPERATIONS = {
     "GET /changes": op(
@@ -535,6 +542,31 @@ OPERATIONS = {
         ref("Export"),
         status=202,
         body=either(obj(format=_FORMAT, selection=UUID), obj(format=_FORMAT, items=PICKED)),
+        description="Start a CSV, JSON, JSONL or PCAPNG export of a frozen selection or named items. "
+        "PCAPNG keeps only clear raw frames and records skipped frames in skipped.",
+    ),
+    "POST /exports/packets": op(
+        obj(selection=UUID, items=I),
+        body=obj(
+            optional={
+                "sort": enum("newest", "oldest", "frequency", "strongest"),
+                "type": S,
+                "check": enum("passed", "failed", "none"),
+                "tag": S,
+                "symbol_rate": S,
+                "tolerance": S,
+                "variant": S,
+                "address": S,
+                "path": S,
+                "receiver": S,
+                "payload_checked": enum("true", "false", "absent", "unknown"),
+                "freq": S,
+                "encrypted": enum("true", "false"),
+                "from": S,
+                "to": S,
+            }
+        ),
+        description="Freeze every packet that matches the packet filters into a selection for an export.",
     ),
     "GET /exports/{id}": op(ref("Export")),
     "GET /exports/{id}/check": op(ref("Export")),

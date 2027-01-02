@@ -936,7 +936,7 @@ def _p25_cipher(symbols: Symbols, units: list[tuple[Hit, int]]) -> bool | None:
         )]  # fmt: skip
         if all(apart <= 1 for _, apart in pair):
             seen[pair[0][0] << 2 | pair[1][0] >> 4] += 1
-    if not seen or seen.most_common(1)[0][1] < 2:
+    if not seen:
         return None
     return seen.most_common(1)[0][0] != 0x80
 

@@ -10,12 +10,13 @@ import io
 import json
 import os
 import re
+import struct
 import tempfile
 import time
 import tracemalloc
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from jsonschema import Draft202012Validator
 from psycopg.rows import class_row
 from starlette.testclient import TestClient
 
-from airsweeper import listen_conversations, listen_search
+from airsweeper import listen_conversations, listen_search, listen_store
 from airsweeper.config import load
 from airsweeper.viewer import export, jobs
 from airsweeper.viewer.db import Database
@@ -92,6 +93,18 @@ class Exports:
         made = self.ask(format=format_, items=items)
         assert self.claim() == UUID(made["id"])
         return self.finish(made)
+
+    def binary(self, format_: str, items: list[dict[str, str]]) -> tuple[bytes, dict[str, Any]]:
+        made = self.ask(format=format_, items=items)
+        assert self.claim() == UUID(made["id"])
+        while self.step(made):
+            pass
+        found = self.show(made)
+        assert found["state"] == "done", found
+        reply = self.client.get(found["file"])
+        assert reply.status_code == 200, reply.text
+        assert len(reply.content) == found["bytes"]
+        return reply.content, found
 
     def rows(self, where: str = "true") -> list[dict[str, Any]]:
         return json.loads(self.write("json", self.items(where)))["items"]
@@ -371,13 +384,15 @@ def test_an_encrypted_item_gives_none_of_its_content(exports: Exports) -> None:
     items = exports.items("e.encrypted")
     for subject in ("text", "decoded.payload", "field.text"):
         change(exports.client, "correction", "SECRET", items[0]["key"], subject=subject)
-    for format_ in export.FORMATS:
+    for format_ in ("csv", "json", "jsonl"):
         text = exports.write(format_, items)
         assert "SECRET" not in text
         assert "5ec2e7" not in text
         assert "kept.mp3" not in text
         assert "/audio" not in text
         assert "/clips" not in text
+    binary, _ = exports.binary("pcapng", items)
+    assert b"SECRET" not in binary and b"5ec2e7" not in binary
     assert len(items) == 6
     # Only the status says it here, as for a call whose encryption was found later.
     pg.execute("UPDATE radio.event SET encrypted=false WHERE encrypted")
@@ -966,12 +981,14 @@ def test_no_stored_place_and_no_row_number(exports: Exports) -> None:
     pg.execute("ALTER TABLE radio.hot_event DISABLE TRIGGER ALL")
     pg.execute("ALTER TABLE radio.frame DISABLE TRIGGER ALL")
     items = exports.items()
-    texts = [exports.write(format_, items) for format_ in export.FORMATS]
+    texts = [exports.write(format_, items) for format_ in ("csv", "json", "jsonl")]
     numbers = {str(n) for (n,) in pg.execute("SELECT id FROM radio.event")}
     for text in texts:
         assert "/invented" not in text
         assert not re.search(r"\.(iq|mp3)\b", text)
         assert "[stored file] now" in text
+    binary, _ = exports.binary("pcapng", items)
+    assert b"/invented" not in binary and not re.search(rb"\.(iq|mp3)\b", binary)
     names: set[str] = set()
 
     def walk(value: Any, name: str = "") -> None:
@@ -1581,3 +1598,501 @@ def test_memory_stays_steady(exports: Exports, start: Callable, format_: str) ->
             assert len(lines) == many + 3
             last = json.loads(lines[-2])
             assert last["encrypted"] and "n" not in last["fields"]
+
+
+def _load_extra(exports: Exports, name: str, rows: list[tuple[str, dict[str, Any]]]) -> str:
+    """Write one synthetic recording into the world and return its public recording id."""
+    made = data.Recording(name, "EX-Receiver-9", datetime(2026, 4, 1, tzinfo=UTC), 433_000_000)
+    for protocol, row in rows:
+        second = row.pop("second")
+        made.heard(protocol, second, **row)
+    path = exports.world.folder / f"{name}.db"
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+    listen_search.sync(
+        exports.world.pg,
+        path,
+        owner=digest(f"owner {name}"),
+        part="events",
+        digest=digest(name),
+    )
+    return made.source["uid"][:32]
+
+
+def test_jsonl_is_one_object_per_line_and_redacts(exports: Exports) -> None:
+    items = exports.items("p.name='pocsag'")[:8]
+    assert len(items) == 8
+    content, found = exports.binary("jsonl", items)
+    assert found["format"] == "jsonl" and found["name"].endswith(".jsonl")
+    assert content.endswith(b"\n")
+    lines = content.decode().splitlines()
+    assert len(lines) == len(items)
+    rows = [json.loads(line) for line in lines]
+    assert rows == json.loads(exports.write("json", items))["items"]
+    reply = exports.client.get(found["file"])
+    assert reply.headers["content-type"] == export.FORMATS["jsonl"]
+
+    key = items[3]["key"]
+    exports.world.pg.execute(
+        "UPDATE radio.event SET raw=decode('5ec2e7','hex') WHERE event_key=%s", (key,)
+    )
+    content, found = exports.binary("jsonl", items)
+    before = [json.loads(line) for line in content.decode().splitlines()]
+    changed = next(row for row in before if row["key"] == key)
+    assert changed["raw_hex"] == "5ec2e7" and changed["texts"].get("message")
+    secret = changed["texts"]["message"]
+    exports.world.pg.execute("UPDATE radio.event SET encrypted=true WHERE event_key=%s", (key,))
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 200 and len(reply.content) == found["bytes"]
+    after = [json.loads(line) for line in reply.content.decode().splitlines()]
+    assert len(after) == len(items)
+    redacted = next(row for row in after if row["key"] == key)
+    assert redacted["encrypted"] is True and redacted["raw_hex"] is None
+    assert redacted["texts"] == {}
+    assert secret not in reply.text and "5ec2e7" not in reply.text
+    assert all(row == before[i] for i, row in enumerate(after) if row["key"] != key)
+
+
+def _blocks(data: bytes) -> list[tuple[int, bytes]]:
+    blocks = []
+    pos = 0
+    while pos < len(data):
+        kind, total = struct.unpack_from("<II", data, pos)
+        assert total >= 12 and total % 4 == 0
+        assert struct.unpack_from("<I", data, pos + total - 4)[0] == total
+        blocks.append((kind, data[pos + 8 : pos + total - 4]))
+        pos += total
+    assert pos == len(data)
+    return blocks
+
+
+def test_pcapng_blocks_link_types_and_skips_withheld(exports: Exports) -> None:
+    cases = [
+        ("ble-adv", 251, b"BLE-FRAME"),
+        ("ieee802154", 195, b"IEEE-FRAME"),
+        ("zigbee-subghz", 230, b"ZIGBEE-FRAME"),
+        ("zwave", 261, b"ZWAVE-FRAME"),
+        ("lora", 270, b"LORA-FRAME"),
+        ("lorawan", 270, b"LORAWAN-FRAME"),
+        ("meshtastic", 270, b"MESH-FRAME"),
+        ("meshcore", 270, b"MESHCORE-FRAME"),
+        ("aprs", 3, b"APRS-FRAME"),
+        ("ax25", 3, b"AX25-FRAME"),
+        ("packet-300", 3, b"PACKET-FRAME"),
+        ("gsm", 101, b"GSM-FRAME"),
+        ("tetra", 101, b"TETRA-FRAME"),
+        ("dmr", 101, b"DMR-FRAME"),
+        ("dect", 101, b"DECT-FRAME"),
+    ]
+    rows = []
+    for i, (protocol, _, raw) in enumerate(cases):
+        rows.append((protocol, {"second": 10 + i, "passed": True, "check": "example",
+            "decoded": {"type": protocol, "frame_hex": raw.hex()}}))  # fmt: skip
+    rows.append(("ble-adv", {"second": 50, "passed": True, "check": "example",
+        "decoded": {"type": "adv"}}))  # fmt: skip
+    secret = b"WITHHELD-SECRET"
+    rows.append(("lora", {"second": 51, "passed": True, "check": "example",
+        "decoded": {"type": "frame", "frame_hex": secret.hex()}}))  # fmt: skip
+    recording = _load_extra(exports, "pcapng-frames", rows)
+    exports.world.pg.execute(
+        "UPDATE radio.event SET encrypted=true WHERE raw=decode(%s,'hex')", (secret.hex(),)
+    )
+    items = exports.items(f"r.uid='{recording}'")
+    content, found = exports.binary("pcapng", items)
+    assert found["format"] == "pcapng" and found["skipped"] == 2
+    assert secret not in content
+    blocks = _blocks(content)
+    assert blocks[0][0] == 0x0A0D0D0A
+    assert struct.unpack_from("<I", blocks[0][1], 0)[0] == 0x1A2B3C4D
+    interfaces = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    assert set(interfaces) == {251, 195, 230, 261, 270, 3, 101}
+    packets: list[tuple[int, bytes, int]] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, high, low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert caplen == origlen and caplen <= len(body) - 20
+        data = body[20 : 20 + caplen]
+        assert body[20 + caplen :] == b"\0" * (-caplen % 4)
+        packets.append((interfaces[interface], data, (high << 32) | low))
+    assert len(packets) == len(cases)
+    assert all(stamp > 0 for _, _, stamp in packets)
+    for protocol, linktype, raw in cases:
+        matches = [data for kind, data, _ in packets if kind == linktype and raw in data]
+        assert matches, (protocol, linktype)
+        data = matches[0]
+        if linktype == 101:
+            assert data[0] >> 4 == 4 and data[9] == 17
+            assert struct.unpack_from("!H", data, 22)[0] == 4729
+            assert data[28] == 2 and data[29] == 4
+            assert data[40] == (5 if protocol == "tetra" else 0)
+            assert data.endswith(raw)
+        elif linktype == 251:
+            assert data == bytes.fromhex("d6be898e") + raw
+        elif linktype == 270:
+            assert data[:4] == b"\x00\x00\x00\x0f"
+            assert data[15:] == raw
+        else:
+            assert data == raw
+
+
+def test_pcapng_ble_access_address_and_payload(exports: Exports) -> None:
+    pdu = bytes([0x00, 0x06]) + b"EX-ADV" + b"\x11\x22\x33"
+    full = bytes.fromhex("d6be898e") + pdu
+    other = b"IEEE-UNCHANGED"
+    recording = _load_extra(
+        exports,
+        "pcapng-ble",
+        [
+            (
+                "ble-adv",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "ADV_IND", "frame_hex": pdu.hex()},
+                },
+            ),
+            (
+                "ble-adv",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {"type": "ADV_IND", "frame_hex": full.hex()},
+                },
+            ),
+            (
+                "ieee802154",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "data", "frame_hex": other.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    packets: list[tuple[int, bytes]] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert caplen == origlen
+        packets.append((links[interface], body[20 : 20 + caplen]))
+    ble = [data for linktype, data in packets if linktype == 251]
+    assert len(ble) == 2
+    assert all(data == bytes.fromhex("d6be898e") + pdu for data in ble)
+    assert all(data[:4] == bytes.fromhex("d6be898e") and data[4:] == pdu for data in ble)
+    assert [data for linktype, data in packets if linktype == 195] == [other]
+
+
+def test_pcapng_zwave_and_802154_link_types(exports: Exports) -> None:
+    zwave = b"\x01\x02\x03\x04\x05"
+    with_fcs = b"\x41\x88\x01\x02\x03\x04\x05\x06\x07\x08\x12\x34"
+    without_fcs = b"\x41\x88\x01\x02\x03\x04\x05\x06\x07\x08"
+    recording = _load_extra(
+        exports,
+        "pcapng-link-types",
+        [
+            (
+                "zwave",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "home", "frame_hex": zwave.hex()},
+                },
+            ),
+            (
+                "ieee802154",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {"type": "data", "frame_hex": with_fcs.hex()},
+                },
+            ),
+            (
+                "zigbee-subghz",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "SUN-FSK PHY header", "frame_hex": without_fcs.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    assert {195, 230, 261} <= set(links)
+    packets: list[tuple[int, bytes]] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert caplen == origlen
+        packets.append((links[interface], body[20 : 20 + caplen]))
+    assert (261, zwave) in packets
+    assert (195, with_fcs) in packets
+    assert (230, without_fcs) in packets
+
+
+def test_pcapng_tetra_gsmtap_subtypes(exports: Exports) -> None:
+    bsch = b"TETRA-BSCH-FRAME"
+    aach = b"TETRA-AACH-FRAME"
+    sch_hd = b"TETRA-SCH-HD-FRAME"
+    sch_f = b"TETRA-SCH-F-FRAME"
+    gsm = b"GSM-FRAME"
+    recording = _load_extra(
+        exports,
+        "pcapng-tetra-subtypes",
+        [
+            (
+                "tetra",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "decoded": {"type": "sync", "variant": "bsch", "frame_hex": bsch.hex()},
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "decoded": {
+                        "type": "access-assign",
+                        "variant": "aach",
+                        "frame_hex": aach.hex(),
+                    },
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {"type": "sysinfo", "variant": "sch-hd", "frame_hex": sch_hd.hex()},
+                },
+            ),
+            (
+                "tetra",
+                {
+                    "second": 40,
+                    "passed": True,
+                    "decoded": {"type": "d-info", "variant": "sch-f", "frame_hex": sch_f.hex()},
+                },
+            ),
+            (
+                "gsm",
+                {
+                    "second": 50,
+                    "passed": True,
+                    "decoded": {"type": "gsm", "frame_hex": gsm.hex()},
+                },
+            ),
+        ],
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 0
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    packets: list[bytes] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert links[interface] == 101 and caplen == origlen
+        packets.append(body[20 : 20 + caplen])
+    for payload, gsmtap_type, subtype in [
+        (bsch, 5, 0x01),
+        (aach, 5, 0x02),
+        (sch_hd, 5, 0x04),
+        (sch_f, 5, 0x05),
+        (gsm, 1, 0x00),
+    ]:
+        packet = next(data for data in packets if data.endswith(payload))
+        assert packet[28] == 2 and packet[29] == 4
+        assert packet[30] == gsmtap_type and packet[40] == subtype
+        assert packet[44:] == payload
+
+
+def test_pcapng_loratap_header_and_payload(exports: Exports) -> None:
+    mesh = b"\x14MESH-PAYLOAD"
+    lora = b"\x08LORA-PAYLOAD"
+    missing = b"NO-FREQUENCY-PAYLOAD"
+    recording = _load_extra(
+        exports,
+        "pcapng-loratap",
+        [
+            (
+                "meshtastic",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "snr_db": 8.5,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": mesh.hex(),
+                        "bandwidth_hz": 125_000,
+                        "factor": 9,
+                        "coding_rate": "4/5",
+                        "sync": "0x2b",
+                        "symbol_rate": 244.140625,
+                    },
+                },
+            ),
+            (
+                "lora",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "snr_db": -5.25,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": lora.hex(),
+                        "bandwidth_hz": 250_000,
+                        "factor": 8,
+                        "sync": "0x12",
+                    },
+                },
+            ),
+            (
+                "lora",
+                {
+                    "second": 30,
+                    "passed": True,
+                    "decoded": {
+                        "type": "PHY frame",
+                        "frame_hex": missing.hex(),
+                        "bandwidth_hz": 500_000,
+                        "factor": 7,
+                    },
+                },
+            ),
+        ],
+    )
+    exports.world.pg.execute(
+        "UPDATE radio.event SET freq_hz=0 WHERE raw=decode(%s,'hex')", (missing.hex(),)
+    )
+    content, found = exports.binary("pcapng", exports.items(f"r.uid='{recording}'"))
+    assert found["skipped"] == 1 and missing not in content
+    blocks = _blocks(content)
+    links = [struct.unpack_from("<H", body, 0)[0] for kind, body in blocks if kind == 1]
+    assert 270 in links
+    packets: list[bytes] = []
+    for kind, body in blocks:
+        if kind != 6:
+            continue
+        interface, _high, _low, caplen, origlen = struct.unpack_from("<IIIII", body, 0)
+        assert links[interface] == 270 and caplen == origlen
+        packets.append(body[20 : 20 + caplen])
+    assert len(packets) == 2
+    for payload, bandwidth, spreading, snr, sync in [
+        (mesh, 1, 9, 34, 0x2B),
+        (lora, 2, 8, 235, 0x12),
+    ]:
+        packet = next(data for data in packets if data.endswith(payload))
+        assert len(packet) == 15 + len(payload)
+        version, padding, length, frequency, bw, sf, prssi, mrssi, crssi, snr_byte, sync_byte = (
+            struct.unpack(">BBHIBBBBBBB", packet[:15])
+        )
+        assert (version, padding, length) == (0, 0, 15)
+        assert (frequency, bw, sf) == (433_000_000, bandwidth, spreading)
+        assert (prssi, mrssi, crssi) == (255, 255, 255)
+        assert (snr_byte, sync_byte) == (snr, sync)
+        assert packet[15:] == payload
+
+
+def test_pcapng_refuses_a_row_that_turns_encrypted(exports: Exports) -> None:
+    raw = b"PCAPNG-CLEAR-FRAME"
+    recording = _load_extra(
+        exports,
+        "pcapng-redact",
+        [
+            (
+                "aprs",
+                {
+                    "second": 1,
+                    "passed": True,
+                    "check": "example",
+                    "decoded": {"type": "aprs", "frame_hex": raw.hex()},
+                },
+            )
+        ],
+    )
+    items = exports.items(f"r.uid='{recording}'")
+    content, found = exports.binary("pcapng", items)
+    assert raw in content
+    exports.world.pg.execute("UPDATE radio.event SET encrypted=true")
+    reply = exports.client.get(found["file"])
+    assert reply.status_code == 410
+    assert reply.json()["error"]["code"] == "no_file"
+    assert raw not in reply.content
+
+
+def test_packet_filters_freeze_and_export_full_rows(exports: Exports) -> None:
+    recording = _load_extra(
+        exports,
+        "packet-export",
+        [
+            (
+                "ax25",
+                {
+                    "second": 10,
+                    "passed": True,
+                    "check": "example",
+                    "decoded": {
+                        "type": "UI",
+                        "source": "EX01",
+                        "destination": "EX02",
+                        "path": ["EX03"],
+                        "frame_hex": "aabbccdd",
+                        "protection": "obfuscated",
+                        "parties": [
+                            {"scheme": "callsign", "role": "sender", "value": "EX01"},
+                            {"scheme": "callsign", "role": "receiver", "value": "EX02"},
+                        ],
+                        "measurements": [{"name": "level", "unit": "dB", "value": 3}],
+                    },
+                },
+            ),
+            (
+                "ax25",
+                {
+                    "second": 20,
+                    "passed": True,
+                    "check": "example",
+                    "decoded": {
+                        "type": "UI",
+                        "source": "EX04",
+                        "destination": "EX05",
+                        "frame_hex": "eeff0011",
+                        "parties": [{"scheme": "callsign", "role": "sender", "value": "EX04"}],
+                    },
+                },
+            ),
+        ],
+    )
+    reply = exports.client.post("/api/v1/exports/packets", json={"type": "ax25"})
+    assert reply.status_code == 200, reply.text
+    frozen = reply.json()
+    assert frozen["items"] == 2 and frozen["selection"]
+    made = exports.ask(format="json", selection=frozen["selection"])
+    exports.claim()
+    rows = json.loads(exports.finish(made))["items"]
+    assert len(rows) == 2
+    assert {row["recording"]["uid"] for row in rows} == {recording}
+    for row in rows:
+        assert row["raw_hex"] in {"aabbccdd", "eeff0011"}
+        assert row["fields"]["decoded"]["type"] == "UI"
+        assert row["encrypted"] is False
+        assert row["identities"]
+        assert "key" in row and row["kind"] in {"message", "frame"}
+    first = next(row for row in rows if row["raw_hex"] == "aabbccdd")
+    assert first["fields"]["decoded"]["protection"] == "obfuscated"
+    assert first["measurements"]["level"]["value"] == 3
+    assert {one["value"] for one in first["identities"]} == {"EX01", "EX02"}
+    assert exports.client.post("/api/v1/exports/packets", json={"nope": "x"}).status_code == 400

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.signal import fftconvolve
 
-from airsweeper import cli, listen_space
+from airsweeper import cli, listen_aero, listen_space
 from airsweeper.channel import Channel
 from airsweeper.harvest import events, readers
 from airsweeper.listen_aero import count_signal_units
@@ -25,6 +25,67 @@ FIRST = b"0123456789\x16\x3c"
 SECOND = b"abcdefghij\x55\xd0"
 MODE = "inmarsat-aero-1200"
 HZ = 1_500_000_000  # invented tune, not a channel list or station
+
+
+def _wire(data: bytes) -> bytes:
+    """Append CRC-16/X-25 check bytes computed in the test."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x8408 if crc & 1 else 0)
+    return data + (crc ^ 0xFFFF).to_bytes(2, "little")
+
+
+def _odd(text: str) -> bytes:
+    return bytes(ord(char) | (0x80 if ord(char).bit_count() % 2 == 0 else 0) for char in text)
+
+
+def _acars_payload(
+    text: str, *, label="B6", registration="TEST1A", block="1", more=False, ack="\x15"
+) -> bytes:
+    header = (
+        b"\xff\xff\x01"
+        + _odd("2")
+        + _odd(registration.ljust(7))
+        + _odd(ack)
+        + _odd(label)
+        + _odd(block)
+        + b"\x02"
+    )
+    tail = bytes([0x97 if more else 0x83, 0, 0, 0x7F])
+    return header + _odd(text) + tail
+
+
+def _user_data_units(payload: bytes, *, aes_id=0x123456, ges_id=4, q_no=1, ref_no=2) -> list[bytes]:
+    count = max(1, (len(payload) - 2 + 7) // 8)
+    last_len = len(payload) - 2 - 8 * (count - 1)
+    isu = (
+        bytes(
+            [
+                0x71,
+                (aes_id >> 16) & 0xFF,
+                (aes_id >> 8) & 0xFF,
+                aes_id & 0xFF,
+                ges_id,
+                (q_no << 4) | ref_no,
+                count & 0x3F,
+                last_len << 4,
+            ]
+        )
+        + payload[:2]
+    )
+    units = [_wire(isu)]
+    chunks = [payload[2 + index * 8 : 2 + (index + 1) * 8] for index in range(count - 1)]
+    chunks.append(payload[2 + (count - 1) * 8 :].ljust(8, b"\0"))
+    for index, chunk in enumerate(chunks):
+        seq_no = count - 1 - index
+        units.append(_wire(bytes([0xC0 | seq_no, (q_no << 4) | ref_no]) + chunk))
+    return units
+
+
+def _system_table_index() -> bytes:
+    return _wire(bytes([0x0A, 3, (1 << 2) | 2, (2 << 2) | 2, 3 << 2, 4 << 2, 5 << 2, 6 << 2, 0, 1]))
 
 
 def _wave():
@@ -78,6 +139,31 @@ print('invented decoder log that must not escape')
     )
 
 
+def _install_adapter(tmp_path, monkeypatch, units: bytes):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    _tool(
+        tmp_path,
+        "satframe",
+        f"""from pathlib import Path
+assert Path('in.f32').is_file()
+Path('frame.frm').write_bytes({units!r})
+""",
+    )
+
+
+def _install_helper(tmp_path, label, text, result):
+    _tool(
+        tmp_path,
+        "decode_acars_apps",
+        f"""import json, sys
+assert sys.argv[1:] == []
+assert sys.stdin.read() == {f"u {label} {text}\n"!r}
+print({text!r})
+print({json.dumps(result)!r})
+""",
+    )
+
+
 def _listen_cli(tmp_path, monkeypatch, iq):
     monkeypatch.delenv("AIRSWEEPER_DMR_KEYRING", raising=False)
     write_scene(tmp_path / "recordings", "invented", iq, HZ, 50_000)
@@ -101,25 +187,34 @@ def _listen_cli(tmp_path, monkeypatch, iq):
         == 0
     )
     with closing(sqlite3.connect(db)) as conn:
-        [(protocol, passed, check, fields)] = conn.execute(
-            "SELECT protocol,passed,check_kind,fields FROM messages"
+        rows = conn.execute(
+            "SELECT protocol,passed,check_kind,fields,raw FROM messages ORDER BY id"
         ).fetchall()
-        assert not conn.execute("SELECT 1 FROM positions").fetchall()
-    assert (protocol, passed, check) == (MODE, 1, "Aero signal unit CRC-16")
-    decoded = json.loads(fields)["decoded"]
-    assert set(decoded) == {"signal_units", "timing", "time_window_s"}
-    assert decoded["timing"] == "window"
-    return decoded["signal_units"]
+        positions = conn.execute("SELECT format,latitude,longitude FROM positions").fetchall()
+    assert all(
+        (protocol, passed, check) == (MODE, 1, "Aero signal unit CRC-16")
+        for protocol, passed, check, _, _ in rows
+    )
+    return (
+        [json.loads(fields)["decoded"] for _, _, _, fields, _ in rows],
+        positions,
+        [raw for *_, raw in rows],
+    )
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Aero uses the Linux offline sandbox")
-def test_aero_cli_uses_file_adapter_and_saves_only_checked_units(
+def test_aero_cli_uses_file_adapter_and_saves_checked_units(
     satframe, tmp_path, monkeypatch, capsys
 ):
     assert cli.main(["listen", "modes"]) == 0
     supported = capsys.readouterr().out.split()
     assert MODE in supported and "inmarsat-aero-600" not in supported
-    assert _listen_cli(tmp_path, monkeypatch, _wave()) == 2
+    decoded, positions, raw = _listen_cli(tmp_path, monkeypatch, _wave())
+    assert len(decoded) == 2 and not positions
+    assert {row["frame_hex"] for row in decoded} == {FIRST.hex(), SECOND.hex()}
+    assert {row["packet_type"] for row in decoded} == {0x30, 0x61}
+    assert all(row["timing"] == "window" for row in decoded)
+    assert raw == [FIRST, SECOND]
     captured = capsys.readouterr()
     assert "invented decoder log" not in captured.out + captured.err
 
@@ -133,9 +228,11 @@ def test_aero_harvest_reader_resamples_a_tuned_cut(satframe, tmp_path):
     span = Span(0.0, 7.0)
     candidate = Candidate(0, HZ - 1_000, HZ + 1_000, HZ, 20, 0, 1, (span,))
     rows, _ = events.packets(meta, Channel(candidate, 25_000, iq, (span,), 1e-4), name, True)
-    [(group, item)] = rows
-    assert group == "messages" and item["passed"] and item["timing"] == "window"
-    assert item["decoded"] == {"signal_units": 2, "timing": "window", "time_window_s": 7.0}
+    assert [group for group, _ in rows] == ["messages", "messages"]
+    decoded = [item["decoded"] for _, item in rows]
+    assert all(item["passed"] and item["timing"] == "window" for _, item in rows)
+    assert {row["frame_hex"] for row in decoded} == {FIRST.hex(), SECOND.hex()}
+    assert all(row["time_window_s"] == 7.0 for row in decoded)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Aero uses the Linux offline sandbox")
@@ -151,7 +248,215 @@ def test_aero_reports_missing_adapter_even_if_stock_satdump_is_present(tmp_path,
     reason="explicit check for the coordinator with the file-only SatDump adapter installed",
 )
 def test_real_adapter_on_invented_aero(tmp_path, monkeypatch):
-    assert _listen_cli(tmp_path, monkeypatch, _wave()) > 0
+    decoded, _, _ = _listen_cli(tmp_path, monkeypatch, _wave())
+    assert decoded
+
+
+def test_parser_retains_verified_units_and_decodes_system_table(tmp_path):
+    damaged = b"!" + FIRST[1:]
+    (tmp_path / "units.frm").write_bytes(_system_table_index() + damaged + SECOND)
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert [row["frame_hex"] for row in rows] == [_system_table_index().hex(), SECOND.hex()]
+    table = rows[0]
+    assert table["variant"] == "system-table-index"
+    assert table["packet_name"] == "AES System Table Broadcast (Index)"
+    assert table["revision_number"] == 3
+    assert (
+        table["initial_seq_no_of_a2_31_partial"],
+        table["initial_seq_no_of_a2_32_33_partial"],
+        table["initial_seq_no_of_a2_34_partial"],
+        table["initial_seq_no_of_a2_31_complete"],
+        table["initial_seq_no_of_a2_32_33_complete"],
+        table["initial_seq_no_of_a2_34_complete"],
+    ) == (1, 2, 3, 4, 5, 6)
+    assert table["has_eirp_table_complete"] is True
+    assert table["has_eirp_table_partial"] is True
+    assert table["has_spot_beam_series"] is True
+    assert rows[1]["packet_type"] == 0x61 and rows[1]["frame_hex"] == SECOND.hex()
+
+
+def test_aero_acars_and_adsc_persist_through_listen_cli(tmp_path, monkeypatch):
+    text = "TEST.ADS.TEST01"
+    payload = _acars_payload(text)
+    units = _system_table_index() + b"".join(_user_data_units(payload))
+    _install_adapter(tmp_path, monkeypatch, units)
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    decoded, positions, raw = _listen_cli(tmp_path, monkeypatch, _wave())
+    assert len(decoded) == len(units) // 12
+    assert set(raw) == {units[index : index + 12] for index in range(0, len(units), 12)}
+    by_frame = {row["frame_hex"]: row for row in decoded}
+    last = by_frame[units[-12:].hex()]
+    assert last["payload_hex"] == payload.hex()
+    assert last["direction"] == "uplink"
+    assert last["registration"] == "TEST1A"
+    assert last["label"] == "B6"
+    assert last["block_id"] == "1"
+    assert last["text"] == text
+    assert last["application"] == "adsc"
+    assert last["arinc622"] == envelope
+    assert last["latitude"] == -0.5 and last["longitude"] == 0.25
+    assert last["altitude_m"] == pytest.approx(121.92)
+    assert last["parties"] == [{"role": "receiver", "scheme": "registration", "value": "TEST1A"}]
+    assert positions == [("aero", -0.5, 0.25)]
+
+
+def test_aero_ack_control_character_is_decoded(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    payload = _acars_payload(text, ack="\x06")
+    assert payload[11] == 0x86
+    units = _user_data_units(payload)
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    last = rows[-1]
+    assert last["ack"] == "^"
+    assert last["registration"] == "TEST1A"
+    assert last["label"] == "B6" and last["block_id"] == "1"
+    assert last["text"] == text
+    assert last["application"] == "adsc"
+    assert last["arinc622"] == envelope
+
+
+def test_aero_cpdlc_application_is_retained(tmp_path, monkeypatch):
+    text = "TEST.AT1.TEST01"
+    payload = _acars_payload(text, label="BA")
+    units = b"".join(_user_data_units(payload))
+    _install_adapter(tmp_path, monkeypatch, units)
+    cpdlc = {"err": False, "header": {"msg_id": 2}, "msg_elements": [{"dM0": None}]}
+    envelope = {
+        "msg_type": "fans1a_cpdlc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "cpdlc": cpdlc,
+    }
+    _install_helper(tmp_path, "BA", text, {"arinc622": envelope})
+    rows = list(listen_space.read(_wave(), 50_000, MODE))
+    last = rows[-1][2]
+    assert last["application"] == "cpdlc"
+    assert last["arinc622"] == envelope
+    assert last["text"] == text
+    assert last["frame_hex"] == units[-12:].hex()
+
+
+def test_aero_interleaved_messages_keep_their_contexts(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text_a = "TEST.ADS.TEST01"
+    text_b = "TEST.ADS.TEST02"
+    envelope_a = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]},
+    }
+    envelope_b = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST2B",
+        "adsc": {"err": False, "tags": [{"basic_report": {"lat": -0.25, "lon": 0.5, "alt": 300}}]},
+    }
+    units_a = _user_data_units(_acars_payload(text_a, registration="TEST1A"), q_no=1, ref_no=2)
+    units_b = _user_data_units(_acars_payload(text_b, registration="TEST2B"), q_no=2, ref_no=3)
+    units = []
+    for index in range(max(len(units_a), len(units_b))):
+        if index < len(units_a):
+            units.append(units_a[index])
+        if index < len(units_b):
+            units.append(units_b[index])
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    helper = f"""import json, sys
+text = sys.stdin.read().split(" ", 2)[2].strip()
+print(text)
+if text == {text_a!r}:
+    print(json.dumps({{"arinc622": {envelope_a!r}}}))
+elif text == {text_b!r}:
+    print(json.dumps({{"arinc622": {envelope_b!r}}}))
+else:
+    raise AssertionError(text)
+"""
+    _tool(tmp_path, "decode_acars_apps", helper)
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    finals = {row["registration"]: row for row in rows if "registration" in row}
+    assert set(finals) == {"TEST1A", "TEST2B"}
+    assert finals["TEST1A"]["text"] == text_a
+    assert finals["TEST2B"]["text"] == text_b
+    assert finals["TEST1A"]["application"] == "adsc"
+    assert finals["TEST2B"]["application"] == "adsc"
+    assert finals["TEST1A"]["arinc622"] == envelope_a
+    assert finals["TEST2B"]["arinc622"] == envelope_b
+
+
+def test_aero_acars_blocks_reassemble_before_application_decode(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    first_text, second_text = "TEST.", "ADS.TEST01"
+    units = _user_data_units(_acars_payload(first_text, block="A", more=True)) + _user_data_units(
+        _acars_payload(second_text, block="B", more=False), q_no=1, ref_no=3
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert [row["frame_hex"] for row in rows] == [unit.hex() for unit in units]
+    finals = [row for row in rows if "registration" in row]
+    assert len(finals) == 2
+    assert finals[0]["block_id"] == "A" and finals[0]["more"] is True
+    assert finals[0]["text"] == first_text
+    assert finals[1]["block_id"] == "B" and finals[1]["more"] is False
+    assert finals[1]["text"] == text
+    assert finals[1]["application"] == "adsc"
+    assert finals[1]["arinc622"] == envelope
+    assert finals[1]["latitude"] == -0.5 and finals[1]["longitude"] == 0.25
+    assert finals[1]["altitude_m"] == pytest.approx(121.92)
+    assert finals[1]["position_format"] == "aero"
+
+
+def test_aero_unmatched_ssu_does_not_invalidate_weather_message(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "INVENTED WEATHER REPORT WITH MANY WORDS"
+    units = _user_data_units(_acars_payload(text))
+    stray = _user_data_units(_acars_payload("OTHER"), q_no=2, ref_no=3)[1]
+    units.insert(1, stray)
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    good = [row for row in rows if row.get("text") == text]
+    assert len(good) == 1
+    assert good[0]["registration"] == "TEST1A"
+    assert "incomplete" not in good[0]
+    stray_rows = [row for row in rows if row.get("q_no") == 2 and row.get("ref_no") == 3]
+    assert len(stray_rows) == 1
+    assert stray_rows[0]["variant"] == "user-data-ssu"
+    assert stray_rows[0]["incomplete"] is True
+    assert "text" not in stray_rows[0]
 
 
 def test_counts_only_complete_checked_units_from_a_file(tmp_path):
@@ -175,3 +480,65 @@ def test_invented_noise_is_not_checked_signalling():
 def test_other_rates_are_not_supported():
     with pytest.raises(ValueError, match="only 1200 bit/s"):
         count_signal_units(BytesIO(FIRST), bit_rate=600)
+
+
+def test_aero_opaque_payload_withholds_every_fragment(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    clear_text = "TEST.ADS.TEST01"
+    clear_units = _user_data_units(_acars_payload(clear_text))
+    opaque_units = _user_data_units(_acars_payload("OHMAVEVTVA==", label="H1"))
+    trailing_units = _user_data_units(_acars_payload(clear_text, registration="TEST2B"))
+    _install_helper(
+        tmp_path,
+        "H1",
+        "OHMAVEVTVA==",
+        {"ohma": {"err": 0, "sym_key": [0], "text": "DISCARD"}},
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(clear_units + opaque_units + trailing_units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(clear_units + opaque_units + trailing_units)
+    clear_count = len(clear_units)
+    opaque_end = clear_count + len(opaque_units)
+    for row in rows[clear_count:opaque_end]:
+        assert row["protected"] is True
+        assert "frame_hex" not in row and "payload_hex" not in row and "text" not in row
+        assert row["header_hex"] and row["packet_type"] and row["packet_name"]
+        assert row["variant"] in ("user-data-isu", "user-data-ssu")
+        assert "aes_id" in row or {"seq_no", "q_no", "ref_no"} <= row.keys()
+        assert "incomplete" not in row
+    final_opaque = rows[opaque_end - 1]
+    assert final_opaque["registration"] == "TEST1A" and final_opaque["label"] == "H1"
+    for row in rows[:clear_count]:
+        assert "frame_hex" in row and "protected" not in row and "incomplete" not in row
+        assert "header_hex" not in row
+    assert rows[clear_count - 1]["text"] == clear_text
+    assert rows[clear_count - 1]["payload_hex"]
+    for row in rows[opaque_end:]:
+        assert "frame_hex" in row and "protected" not in row and "incomplete" not in row
+    assert rows[-1]["text"] == clear_text and rows[-1]["registration"] == "TEST2B"
+
+
+@pytest.mark.parametrize("damage", ["missing-middle", "missing-final", "mismatch-ref"])
+def test_aero_incomplete_fragments_do_not_decode_text(tmp_path, damage):
+    text = "INVENTED WEATHER REPORT WITH MANY WORDS"
+    units = _user_data_units(_acars_payload(text))
+    if damage == "missing-middle":
+        del units[2]
+    elif damage == "missing-final":
+        units = units[:-1]
+    else:
+        raw = units[2][:10]
+        altered = raw[:1] + bytes([((raw[1] >> 4) ^ 1) << 4 | (raw[1] & 0x0F)]) + raw[2:]
+        units[2] = _wire(altered)
+    valid_units = _user_data_units(_acars_payload("CLEAR MESSAGE AFTER"))
+    (tmp_path / "units.frm").write_bytes(b"".join(units + valid_units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    invalid, valid = rows[: len(units)], rows[len(units) :]
+    assert len(invalid) == len(units) and len(valid) == len(valid_units)
+    for row in invalid:
+        assert row["incomplete"] is True
+        assert "text" not in row and "payload_hex" not in row and "registration" not in row
+        assert "frame_hex" in row and row["packet_type"]
+    assert all("text" not in row for row in invalid)
+    assert all("incomplete" not in row for row in valid)
+    assert valid[-1]["text"] == "CLEAR MESSAGE AFTER"

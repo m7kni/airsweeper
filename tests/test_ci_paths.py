@@ -28,10 +28,10 @@ def for_event(event: str, paths: tuple[str, ...], expected: set[str]) -> set[str
     if not keep_image:
         adjusted.discard("image")
     browser_tools = {
-        "tools/viewer/check_calls.py",
         "tools/viewer/smoke.py",
         "tools/viewer/run.py",
         "tools/viewer/share.py",
+        "tools/viewer/audit.py",
         "tests/viewer/test_pointer.py",
         ".github/workflows/ci.yml",
         "tools/ci_scope.py",
@@ -152,8 +152,9 @@ def classify(
         timeout=10,
     )
     flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert flags.keys() == FULL | {"release", "version", "bench_families"}
+    assert flags.keys() == FULL | {"release", "version", "bench_families", "browser_checks"}
     flags.pop("bench_families")
+    flags.pop("browser_checks")
     mode = flags.pop("browser")
     assert mode in {"full", "smoke", "none"}
     if mode != "none":
@@ -347,10 +348,11 @@ def test_scope_of_changes(
     [
         ((SCREEN,), {"smoke"}),
         ((SCREEN, "Dockerfile"), {"ordinary", "smoke", "image"}),
-        ((SCREEN, "tools/viewer/check_calls.py"), {"browser"}),
+        ((SCREEN, "tools/viewer/check_calls.py"), {"smoke"}),
         (("tools/viewer/run.py",), {"database", "browser"}),
         (("tools/viewer/share.py",), {"database", "browser"}),
         (("tools/viewer/smoke.py",), {"browser"}),
+        (("tools/viewer/audit.py",), {"database", "browser"}),
         (("tests/viewer/test_pointer.py",), {"database", "browser"}),
         (("tools/ci_scope.py",), FULL - {"bench"}),
         (("justfile",), FULL - {"bench"}),
@@ -360,6 +362,63 @@ def test_pr_browser_tool_selection(
     tmp_path: Path, paths: tuple[str, ...], expected: set[str]
 ) -> None:
     assert classify(tmp_path, paths, "pull_request", modify=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("event", "paths", "expected_browser", "expected_checks"),
+    [
+        ("pull_request", (SCREEN, "tools/viewer/check_calls.py"), "smoke", "calls"),
+        (
+            "pull_request",
+            ("tools/viewer/check_calls.py", "tools/viewer/check_trunked.py"),
+            "smoke",
+            "calls,trunked",
+        ),
+        (
+            "pull_request",
+            tuple(f"tools/viewer/check_s{i}.py" for i in range(7)),
+            "full",
+            "",
+        ),
+        ("merge_group", (SCREEN, "tools/viewer/check_calls.py"), "full", ""),
+        ("pull_request", ("tools/viewer/run.py", "tools/viewer/check_calls.py"), "full", ""),
+    ],
+)
+def test_pr_changed_browser_checks_output(
+    tmp_path: Path,
+    event: str,
+    paths: tuple[str, ...],
+    expected_browser: str,
+    expected_checks: str,
+) -> None:
+    """PR edits to individual check_*.py files run beside viewer-smoke; >6 or merge_group runs full."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    for rel in paths:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("old\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    base = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    for rel in paths:
+        (tmp_path / rel).write_text("new\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    out = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env={**env, "EVENT": event, "BASE": base},
+        text=True,
+        timeout=10,
+    )
+    flags = dict(line.split("=", 1) for line in out.splitlines())
+    assert flags["browser"] == expected_browser
+    assert flags["browser_checks"] == expected_checks
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from scipy.signal import resample_poly
 
 from airsweeper import listen_devices, listen_uat
 from airsweeper.synth.uat import RATE, aircraft, ground
-from tests.uat_frames import FIS_B_FRAME, ground_frame
+from tests.uat_frames import FIS_B_FRAME, ground_bytes, ground_frame
 
 
 def test_uat_counts_repeats_and_alternatives():
@@ -40,6 +40,10 @@ def test_uat_counts_quiet_or_incomplete(iq):
 
 def test_uat_counts_with_only_clear_replay_bytes():
     segmented = bytes.fromhex("0000000000002700 0380 06760000000000").ljust(432, b"\0")
+    trailing = FIS_B_FRAME[:-1] + b"\x01"
+    plain = ground_bytes()
+    invalid = ground_bytes(valid=False)
+    overrun = ground_bytes(overrun=True)
     iq = np.concatenate(
         [
             ground_frame(FIS_B_FRAME, errors=4),
@@ -49,14 +53,11 @@ def test_uat_counts_with_only_clear_replay_bytes():
             aircraft(kind=31, qualifier=7),
             aircraft(qualifier=7, fix=False),
             ground_frame(segmented),
-            ground_frame(FIS_B_FRAME[:-1] + b"\x01"),  # Non-zero data after the end marker.
+            ground_frame(trailing),
         ]
     )
     rows, counts = listen_uat.read_counted(iq, RATE, "uat")
     assert counts == (8, 0)
-    assert all("frame_hex" not in data for _, _, data in rows[1:]), (
-        "ambiguous UAT payload bytes must be withheld"
-    )
     fis_b = {
         "type": "uat",
         "variant": "fis-b",
@@ -66,12 +67,20 @@ def test_uat_counts_with_only_clear_replay_bytes():
     ground_header = {"type": "uat", "variant": "ground", "slot_id": 7}
     assert [(check, data) for _, check, data in rows] == [
         ("Reed-Solomon", {**fis_b, "frame_hex": FIS_B_FRAME.hex()}),
-        ("Reed-Solomon", fis_b),
-        ("Reed-Solomon", ground_header),
-        ("Reed-Solomon", ground_header),
+        ("Reed-Solomon", {**fis_b, "frame_hex": plain.hex()}),
+        ("Reed-Solomon", {**ground_header, "frame_hex": invalid.hex()}),
+        ("Reed-Solomon", {**fis_b, "frame_hex": overrun.hex()}),
         (
             "Reed-Solomon",
-            {"type": "uat", "variant": "ads-b", "payload_type": 31, "address_qualifier": 7},
+            {
+                "type": "uat",
+                "variant": "ads-b",
+                "payload_type": 31,
+                "address_qualifier": 7,
+                "frame_hex": (
+                    bytes([0xFF, 1, 2, 3, 0xE0, 0, 1, 0x80, 0, 1, 5, 0x19]) + bytes(22)
+                ).hex(),
+            },
         ),
         (
             "Reed-Solomon",
@@ -81,8 +90,19 @@ def test_uat_counts_with_only_clear_replay_bytes():
                 "payload_type": 0,
                 "address_qualifier": 7,
                 "nic": 0,
+                "frame_hex": (bytes([7, 1, 2, 3]) + bytes(14)).hex(),
             },
         ),
-        ("Reed-Solomon", {**fis_b, "products": [{"product_id": 413, "segmented": True}]}),
-        ("Reed-Solomon", fis_b),
+        (
+            "Reed-Solomon",
+            {
+                **fis_b,
+                "products": [{"product_id": 413, "segmented": True}],
+                "frame_hex": segmented.hex(),
+            },
+        ),
+        (
+            "Reed-Solomon",
+            {**fis_b, "frame_hex": trailing.hex()},
+        ),
     ]

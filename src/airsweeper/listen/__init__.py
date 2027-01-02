@@ -233,6 +233,36 @@ def _reader_revision(mode: str) -> int | str | None:
         return f"dmr.{listen_dmr.VERSION}+ax25.{reader('ax25').VERSION}+dstar.{dstar_version}"
     if mode in ("dmr", "dmr-data"):
         return listen_dmr.VERSION
+    if mode == "p25-data":
+        from airsweeper.listen import p25
+
+        return p25.VERSION
+    if mode == "p25-1":
+        return 1  # Single-LDU2 encryption detection changed.
+    if mode == "nxdn-data":
+        from airsweeper.listen import nxdn
+
+        return nxdn.VERSION
+    if mode == "dpmr-data":
+        from airsweeper.listen import dpmr
+
+        return dpmr.VERSION
+    if mode == "edacs":
+        from airsweeper.listen import edacs
+
+        return edacs.VERSION
+    if mode == "smartnet":
+        from airsweeper.listen import smartnet
+
+        return smartnet.VERSION
+    if mode == "m17-data":
+        from airsweeper.listen.m17 import VERSION as m17_version
+
+        return m17_version
+    if mode == "mpt":
+        from airsweeper import listen_mpt
+
+        return listen_mpt.VERSION
     if mode == "tetra-bsch":
         from airsweeper.listen.tetra import VERSION
 
@@ -723,10 +753,17 @@ def decode_channel(
                         "ads-b",
                         "mode-s",
                         "uat",
+                        "dumphfdl",
+                        "inmarsat-aero-1200",
                     )
                     and "latitude" in fields
                 ):
-                    positions.append(_packet_position(row, mode, fields))
+                    format_ = (
+                        fields.get("position_format") or mode
+                        if mode in ("dumphfdl", "inmarsat-aero-1200")
+                        else mode
+                    )
+                    positions.append(_packet_position(row, format_, fields))
                 elif (
                     mode in ("lora", "meshtastic", "meshcore")
                     and (position_format := fields.get("position_format"))
@@ -824,7 +861,7 @@ def decode_channel(
     if mode in DATA_MODES or (mode == "aprs" and database and aprs_reports):
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
-        if database and mode != "aprs":
+        if database:
             packets = partial(packets, partials=True)
         levels = {}
         packet_mode = "ax25" if mode == "aprs" else mode
@@ -1467,10 +1504,10 @@ def listen(
                     if store:
                         stamps = keys.copy()
                         # Without --save-data, keep an older completed read of this input.
-                        # APRS revision six also supersedes retained revision-four and -five windows.
+                        # APRS revision seven also supersedes retained older windows.
                         # Do not alias a new revision: a later --save-data must reread it.
                         previous_revisions = (
-                            (5, 4, None) if mode == "aprs" and reader_revision == 6 else (None,)
+                            (6, 5, 4, None) if mode == "aprs" and reader_revision == 7 else (None,)
                         )
                         legacy = (
                             {

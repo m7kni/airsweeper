@@ -53,9 +53,11 @@ _PROTECTED_FIELDS = frozenset(
     modulation symbol_rate deviation_hz occupied_hz line_hz sync layout frame_bits repeat_seconds
     group_id factor coding_rate profile_hint check passed checked certainty crc corrected_bits
     corrected_words phase_corrected_bits phase_corrected_words address_corrected complete
-    length control access ci header_hex extended_link manufacturer_code device device_manufacturer
+    length control access ci header_hex header_only extended_link manufacturer_code device device_manufacturer
     device_version device_medium wize_version network_id counter l6_app
     latitude longitude altitude_m speed_kmh course_deg position_format fix_time
+    packet_type packet_name aes_id ges_id q_no ref_no seq_no no_of_bytes_in_last_su
+    direction registration label block_id ack more incomplete
     """.split()  # noqa: SIM905 - easier to read
 )
 

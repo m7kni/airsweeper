@@ -120,3 +120,108 @@ def test_nmea_across_superframes(body, valid):
         if valid:
             assert report["latitude"] == pytest.approx(-1 - 2.5 / 60)
             assert report["longitude"] == pytest.approx(-2 - 3.25 / 60)
+
+
+def test_dstar_dprs_weather_measurements_persist(tmp_path):
+    from airsweeper import listen_store
+
+    body = b"TEST1>TEST2:!0102.50N/00203.25E_090/010t020\r"
+    checksum = int.from_bytes(fcs(body), "little")
+    iq = channel(sentence=f"$$CRC{checksum:04X},".encode() + body)
+    cut = Cut(
+        tmp_path / "invented.iq",
+        datetime(2025, 1, 1, tzinfo=UTC),
+        48000,
+        440000000,
+        48000,
+        "cf32_le",
+        1,
+        0,
+        None,
+        (),
+    )
+    batch = decode_channel(cut, cut.centre, iq, "dstar-data", work=tmp_path)
+    reports = [row for row in batch.messages if row["decoded"]["type"] == "dprs"]
+    assert len(reports) == 1
+    readings = {item["name"]: item["value"] for item in reports[0]["decoded"]["measurements"]}
+    assert readings["temperature"] == 20 and readings["wind_speed"] == 10
+    assert batch.positions and batch.positions[0]["latitude"] == pytest.approx(1 + 2.5 / 60)
+    with listen_store.run(tmp_path / "dstar.db", {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [("messages", row) for row in batch.messages],
+            {"path": "x"},
+        )
+        (saved,) = db.execute("select fields from messages where frame_type='dprs'").fetchall()
+    import json
+
+    decoded = json.loads(saved[0])["decoded"]
+    assert {item["name"]: item["value"] for item in decoded["measurements"]}["temperature"] == 20
+    assert decoded["frame_hex"]
+
+
+def test_dstar_dprs_non_position_message_retained_and_stored(tmp_path):
+    from airsweeper import listen_store
+
+    body = b"TEST1>TEST2::TEST3    :hello\r"
+    checksum = int.from_bytes(fcs(body), "little")
+    iq = channel(sentence=f"$$CRC{checksum:04X},".encode() + body)
+    cut = Cut(
+        tmp_path / "invented.iq",
+        datetime(2025, 1, 1, tzinfo=UTC),
+        48000,
+        440000000,
+        48000,
+        "cf32_le",
+        1,
+        0,
+        None,
+        (),
+    )
+    batch = decode_channel(cut, cut.centre, iq, "dstar-data", work=tmp_path)
+    assert not batch.positions
+    (report,) = [row for row in batch.messages if row["decoded"]["type"] == "dprs"]
+    decoded = report["decoded"]
+    assert report["passed"] and report["check"] == "D-PRS CRC16"
+    assert decoded["text"] == body[:-1].decode() and decoded["frame_hex"]
+    assert [(item["role"], item["value"]) for item in decoded["parties"]] == [
+        ("source", "TEST1"),
+        ("destination", "TEST2"),
+    ]
+    with listen_store.run(tmp_path / "dstar.db", {}) as (db, run):
+        listen_store.write(
+            db,
+            run,
+            tmp_path,
+            [("messages", row) for row in batch.messages],
+            {"path": "x"},
+        )
+        (saved,) = db.execute("select fields from messages where frame_type='dprs'").fetchall()
+    stored = json.loads(saved[0])["decoded"]
+    assert stored["text"] == body[:-1].decode() and stored["frame_hex"]
+    assert [(item["role"], item["value"]) for item in stored["parties"]] == [
+        ("source", "TEST1"),
+        ("destination", "TEST2"),
+    ]
+
+
+def test_dstar_slow_text_latin1_and_newline():
+    from airsweeper.synth import fourfsk as tx
+
+    bits = tx.dstar_bits(np.random.default_rng(7), 63)
+    chunks = (b"LINE\n", b"CAF\xe9 ", b"     ", b"     ")
+    blocks = [bytes([64 + index]) + chunk for index, chunk in enumerate(chunks)]
+    for superframe in (1, 2):
+        for j, block in enumerate(blocks):
+            pos = 79 + 660 + 96 * (superframe * 21 + 1 + j * 2) + 72
+            coded = tx.low_bit_first(
+                bytes(x ^ y for x, y in zip(block, b"\x70\x4f\x93" * 2, strict=True))
+            )
+            bits[pos : pos + 24] = coded[:24]
+            bits[pos + 96 : pos + 120] = coded[24:]
+    iq = tx.one_over(tx.gfsk(bits, 10, tx.RATE, 1200.0, 0.5), 1.7)
+    rows = [fields for _, fields in frames(iq) if fields["type"] == "slow-text"]
+    assert rows and rows[0]["text"] == "LINE\nCAF\u00e9"
+    assert rows[0]["encoding"] == "latin-1" and rows[0]["frame_hex"]

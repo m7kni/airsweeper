@@ -480,3 +480,16 @@ html:has(.live-mix + #player) { --open-live-mix: calc(var(--live-mix-height, 0px
   #main { padding-bottom: calc(var(--mobile-notice, 0px) + 32px); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* Message threads: the detail timeline and the Messages thread view. */
+.thread-view, .thread-list, .thread-cards { display: grid; gap: 10px; }
+.thread-item, .thread-card {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 9px;
+  padding: 9px 11px; display: grid; gap: 5px; min-width: 0;
+}
+.thread-item.current { border-color: var(--s1); background: var(--wash); }
+.thread-meta, .thread-card-head { display: flex; flex-wrap: wrap; gap: 5px 10px; align-items: center; }
+.thread-card-head .btn { margin-left: auto; }
+.thread-message-count { color: var(--ink-2); font-size: 13px; }
+.thread-people, .thread-card-people { display: flex; flex-wrap: wrap; gap: 4px; }
+.thread-text, .thread-preview { white-space: pre-wrap; overflow-wrap: anywhere; }

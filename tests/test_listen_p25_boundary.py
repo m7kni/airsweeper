@@ -37,7 +37,7 @@ def test_only_unknown_call_reaches_reader(tmp_path, seconds, protected_first):
     reader = ReaderSpy()
     spans = list(sync.transmissions(iq, "p25-1"))
     calls = [call for tx in spans for call in decoder.decode(reader, tmp_path, tx, iq)[0]]
-    assert [tx.encrypted for tx in spans] == ([True, None] if protected_first else [None, True])
+    assert [tx.encrypted for tx in spans] == ([True, False] if protected_first else [False, True])
     assert spans[0].first == 0 and spans[0].stop == spans[1].first and spans[1].stop == len(iq)
     split = len(protected) if protected_first else len(partial)
     # The new clock starts at the first checked sync, within one 180 ms LDU.

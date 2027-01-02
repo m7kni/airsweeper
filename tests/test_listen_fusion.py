@@ -140,7 +140,7 @@ def test_data_fr_blocks():
 
 def test_fusion_gps_motion(tmp_path):
     # RadioFoundry ysf-app.md section 3 and APRS 1.01 chapter 10: 35 knots,
-    # course 245. An APRS-like altitude suffix has no documented YSF meaning.
+    # course 245 and the APRS Mic-E base-91 altitude suffix (250 ft).
     header = bytes.fromhex("01 22 62 5f 27 30 31 30 52 55 30 78 5b 35")
 
     def report(body):
@@ -177,13 +177,14 @@ def test_fusion_gps_motion(tmp_path):
     batch = run(moving)
     (pos,) = batch.positions
     assert pos["speed_kmh"] == pytest.approx(35 * 1.852)
-    assert pos["course_deg"] == 245 and "altitude_m" not in pos
+    assert pos["course_deg"] == 245 and pos["altitude_m"] == pytest.approx(250.0)
     (message,) = [row["decoded"] for row in batch.messages if "gps_hex" in row["decoded"]]
-    assert (message["speed_kmh"], message["course_deg"], message["certainty"]) == (
+    assert (message["speed_kmh"], message["course_deg"], message["altitude_m"]) == (
         pos["speed_kmh"],
         245,
-        "measured",
+        pytest.approx(250.0),
     )
+    assert message["certainty"] == "decoded"
 
     (stationary,) = run(still).positions
     assert stationary["speed_kmh"] == 0.0
@@ -201,3 +202,20 @@ def test_fusion_gps_motion(tmp_path):
         + 1j * np.random.default_rng(82).standard_normal(48000)
     ).astype(np.complex64)
     assert not list(frames(noise))
+
+
+def test_data_fr_text_decoded_and_kept_in_batch():
+    body = b"DEMO DATA-FR TEXT " * 5
+    parts = [NAMES, b"A    B    C    D    " + body[:20]] + [
+        body[20 + index * 40 : 60 + index * 40].ljust(40, b" ") for index in range(6)
+    ]
+    first = [frame(n, p, mode=1, final=1) for n, p in enumerate(parts)]
+    final = [
+        frame(n, p, mode=1, block=1, final=1, last=1)
+        for n, p in enumerate((NAMES, b"A    B    C    D    " + body[:20]))
+    ]
+    rows = [item for _, item in frames(channel(*(first + final))) if "data_hex" in item]
+    assert len(rows) == 1
+    expected = body[:20] + b"".join(parts[2:]) + body[:20]
+    assert rows[0]["text"] == expected.decode("ascii")
+    assert rows[0]["frame_hex"]
