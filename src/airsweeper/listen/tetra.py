@@ -1604,7 +1604,7 @@ def blocks(iq: IQ, *, partials: bool = False) -> Iterator[tuple[int, dict]]:
             bits = np.asarray(row, dtype=np.uint8)
             sample = base + round((int(place) - 60 * radio.SPS) * RATE / radio.RATE)
             if not radio._checks(bits):
-                if partials:
+                if partials and start <= sample < start + 4 * RATE:
                     try:
                         fields = _sync(bits)
                     except IndexError, KeyError, TypeError, ValueError:
