@@ -726,6 +726,8 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
 
   const collapsing = () => Boolean(collapse?.enabled?.() && !scope);
   const burstWindow = collapse?.windowSeconds ?? 5;
+  const burstMembers = new WeakMap();
+  const burstItemKey = (row) => `${row.key} ${row.recording}`;
 
   function rowElement(row) {
     return grid
@@ -742,7 +744,29 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       h("span", { class: "quiet small" }, `${facts.count} repeats`));
   }
 
+  function expandedBursts() {
+    const open = new Set();
+    for (const details of rows.querySelectorAll("details.burst")) {
+      if (!details.open) continue;
+      for (const id of burstMembers.get(details) || []) open.add(id);
+    }
+    return open;
+  }
+
+  function burstDetails(group, children, opened) {
+    const members = group.items.map(burstItemKey);
+    const summary = h("summary", { "data-name": `burst ${members[0]}` }, burstSummary(group));
+    const body = grid
+      ? h("table", { class: "wide burst-children", "aria-label": `${grid.label}: repeated` }, h("tbody", {}, children))
+      : h("ul", { class: "rows burst-children" }, children);
+    const details = h("details", { class: "burst", open: opened }, summary, body);
+    details.open = opened;
+    burstMembers.set(details, members);
+    return details;
+  }
+
   function drawCollapsed() {
+    const expanded = expandedBursts();
     const groups = collapseBursts(run.rows, { windowSeconds: burstWindow });
     const made = [];
     for (const group of groups) {
@@ -750,20 +774,16 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
         made.push(rowElement(group.items[0]));
         continue;
       }
-      const children = group.items.map(rowElement);
+      const opened = group.items.some((item) => expanded.has(burstItemKey(item)));
+      const details = burstDetails(group, group.items.map(rowElement), opened);
       if (grid) {
         made.push(h("tr", { class: "burst-group", "data-burst-group": "true", "data-burst-count": String(group.items.length) },
-          h("td", { colspan: columns.length },
-            h("details", { class: "burst" }, h("summary", {}, burstSummary(group)),
-              h("table", { class: "wide burst-children", "aria-label": `${grid.label}: repeated` },
-                h("tbody", {}, children))))));
+          h("td", { colspan: columns.length }, details)));
       } else {
-        made.push(h("li", { class: "row burst-group" },
-          h("details", { class: "burst" }, h("summary", {}, burstSummary(group)),
-            h("ul", { class: "rows burst-children" }, children))));
+        made.push(h("li", { class: "row burst-group" }, details));
       }
     }
-    rows.replaceChildren(...made);
+    redraw(() => rows.replaceChildren(...made));
   }
 
   function nothing() {
@@ -874,9 +894,9 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     run.rows.push(...reply.items);
     let made;
     if (collapsing()) {
-      drawCollapsed();
+      if (reply.items.length) drawCollapsed();
       made = [];
-      if (run.asked) run.asked = false;
+      if (reply.items.length && run.asked) run.asked = false;
     } else {
       made = reply.items.map(rowElement);
       if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i]), reply.items[i]));
@@ -894,7 +914,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       if (evidence) element.querySelector(".row-sub")?.append(evidence);
     });
     if (restoring && (run.shown >= run.want || run.after === null)) recover();
-    else if (made.length && run.shown > PAGE) remember();
+    else if ((made.length || (collapsing() && reply.items.length)) && run.shown > PAGE) remember();
   }
 
   async function look() {

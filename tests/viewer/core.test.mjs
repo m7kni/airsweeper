@@ -46,7 +46,6 @@ class Element extends EventTarget {
   attributes = new Map();
   dataset = {};
   parent = null;
-  open = false;
   style = { setProperty() {} };
   classList = {
     add: (...tokens) => {
@@ -135,6 +134,13 @@ class Element extends EventTarget {
   }
   get id() {
     return this.getAttribute("id") ?? "";
+  }
+  get open() {
+    return this.attributes.has("open");
+  }
+  set open(value) {
+    if (value) this.setAttribute("open", "");
+    else this.removeAttribute("open");
   }
   get hidden() {
     return this.attributes.has("hidden");
@@ -1929,4 +1935,126 @@ test("related sequence renders leading gaps once even when repeated or before an
   const assembledItems = [...assembled.querySelectorAll("li")].map((li) => li.textContent);
   assert.equal(assembledItems.filter((text) => text.includes("Missing block 0")).length, 1);
   assert.ok(assembledItems[0].includes("Missing block 0"));
+});
+
+test("expanded bursts stay open across empty and non-empty search continuations", async (t) => {
+  const { resultList } = await load("core/results.js");
+  const { startRouter } = await load("core/router.js");
+  const previous = Object.fromEntries(["window", "location", "history", "addEventListener", "removeEventListener", "scrollY", "scrollTo"]
+    .map((name) => [name, globalThis[name]]));
+  globalThis.window = {};
+  globalThis.location = { hash: "#/search" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) {
+      this.state = state;
+      if (hash) globalThis.location.hash = hash;
+    },
+  };
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  document.body.replaceChildren(h("div", { id: "view" }));
+  startRouter({ screens: [], head: () => [], changed: () => {} });
+
+  const packet = (key, at, primary) => ({
+    key, recording: "r".repeat(32), kind: "frame", encrypted: false,
+    title: "LoRa", text: "", freq_hz: 433_000_000, channel_name: null, suggestion: null,
+    seconds: null, checked: "none", unconfirmed: false, tags: [], matched: [],
+    identities: [], t: at, snr_db: 12, type: "lora", primary_party: primary, raw_hash: null,
+  });
+  const reply = (items, after) => Response.json({
+    items, filter: {}, titles: {}, notes: [], after, loading: false, empty: null,
+    indexing: false, marker: "m1", preview: false, captured: true,
+  });
+  const gate = () => {
+    let release;
+    const wait = new Promise((resolve) => { release = resolve; });
+    return { wait, release };
+  };
+  const page2Gate = gate();
+  const page3Gate = gate();
+  const pages = [
+    async () => reply([
+      packet("a1", "2025-01-01T00:00:10.500Z", "lora::EX-A"),
+      packet("a2", "2025-01-01T00:00:10.000Z", "lora::EX-A"),
+    ], "p2"),
+    async () => { await page2Gate.wait; return reply([], "p3"); },
+    async () => {
+      await page3Gate.wait;
+      return reply([
+        packet("a3", "2025-01-01T00:00:09.500Z", "lora::EX-A"),
+        packet("b1", "2025-01-01T00:00:02.500Z", "lora::EX-B"),
+        packet("b2", "2025-01-01T00:00:02.000Z", "lora::EX-B"),
+      ], "p4");
+    },
+    async () => reply([
+      packet("c1", "2025-01-01T00:00:01.000Z", "lora::EX-C"),
+      packet("c2", "2025-01-01T00:00:00.500Z", "lora::EX-C"),
+    ], null),
+  ];
+  let pageIndex = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).split("?")[0];
+    if (path === "/api/v1/search") return pages[pageIndex++]();
+    if (path === "/api/v1/search/count") return Response.json({ state: "exact", count: 7 });
+    if (path === "/api/v1/search/arrivals") return Response.json({ state: "exact", count: 0 });
+    throw new Error(`unexpected request ${url}`);
+  });
+
+  const stop = new AbortController();
+  const list = resultList(
+    { address: parse("#/search"), signal: stop.signal, place: { depth: 5, selected: [], lost: false, y: 0 } },
+    { collapse: { enabled: () => true, windowSeconds: 5 } },
+  );
+  document.body.replaceChildren(list.node);
+  try {
+    await settle();
+    const initialBursts = list.node.querySelectorAll("details.burst");
+    assert.equal(initialBursts.length, 1);
+    const firstDetails = initialBursts[0];
+    firstDetails.open = true;
+    firstDetails.querySelector("summary").focus();
+
+    // Empty continuation page must keep the exact expanded <details> element and focus untouched.
+    page2Gate.release();
+    await settle();
+    const afterEmpty = list.node.querySelectorAll("details.burst");
+    assert.equal(afterEmpty.length, 1);
+    assert.equal(afterEmpty[0], firstDetails);
+    assert.equal(afterEmpty[0].open, true);
+    assert.equal(document.activeElement, firstDetails.querySelector("summary"));
+
+    // Non-empty continuation extending burst A and appending burst B must preserve burst A open and focus.
+    page3Gate.release();
+    await settle();
+    const afterThird = list.node.querySelectorAll("details.burst");
+    assert.equal(afterThird.length, 2);
+    assert.equal(afterThird[0].open, true);
+    assert.equal(afterThird[0].querySelectorAll("li[data-key]").length, 3);
+    assert.equal(afterThird[1].open, false);
+    assert.equal(document.activeElement, afterThird[0].querySelector("summary"));
+
+    // Closing burst A and opening burst B persists across clicking Show more.
+    afterThird[0].open = false;
+    afterThird[1].open = true;
+    const more = list.node.querySelectorAll("button").find((el) => el.textContent === "Show more");
+    assert.ok(more, "Show more button is rendered once depth is reached");
+    more.dispatchEvent(new Event("click"));
+    await settle();
+    const afterFourth = list.node.querySelectorAll("details.burst");
+    assert.equal(afterFourth.length, 3);
+    assert.equal(afterFourth[0].open, false);
+    assert.equal(afterFourth[1].open, true);
+    assert.equal(afterFourth[2].open, false);
+  } finally {
+    stop.abort();
+    list.pause();
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+    document.body.replaceChildren();
+  }
 });
