@@ -22,15 +22,15 @@ def _recording() -> data.Recording:
         {"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"},
         {"scheme": "meshtastic", "value": "EX-MS2", "role": "receiver"},
     ]
-    for second, channel, snr, hop, raw, extra, value in (
-        (10, 0, 10, 4, "aabbccdd", {"old_only": "gone"}, 20.0),
-        (11.2, 1, 16, 3, "aabbccde", {"new_only": "added"}, 22.5),
-        (12.4, 0, 12, 1, "aabbccdf", {}, 21.0),
+    for second, channel, snr, hop, raw, extra, value, frame_type in (
+        (10, 0, 10, 4, "aabbccdd", {"old_only": "gone"}, 20.0, "data"),
+        (11.2, 1, 16, 3, "aabbccde", {"new_only": "added"}, 22.5, "ACK"),
+        (12.4, 0, 12, 1, "aabbccdf", {}, 21.0, "PHY frame"),
     ):
         rec.heard(
             "meshtastic", second, snr_db=snr, channel=channel,
             decoded={
-                "type": "PHY frame", "source": "EX-MS1", "destination": "EX-MS2",
+                "type": frame_type, "source": "EX-MS1", "destination": "EX-MS2",
                 "packet_id": 7, "hop_start": 4, "hop_limit": hop, "portnum": 3,
                 "frame_hex": raw, **extra,
             },
@@ -159,9 +159,15 @@ def _check_diff(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
     expect(page.locator('tr[data-measurement="temperature_C"]')).to_contain_text("22.5 °C")
     expect(page.locator('tr[data-measurement="temperature_C"]')).to_contain_text("+2.5 °C")
     expect(page.locator('tr[data-field="packet_id"]')).to_contain_text("Same")
+    frame_type = page.locator('tr[data-field="heard.frame_type"]')
+    expect(frame_type).to_contain_text("Frame type")
+    expect(frame_type).to_contain_text("Changed")
+    expect(frame_type).to_contain_text("data")
+    expect(frame_type).to_contain_text("ACK")
     page.get_by_role("button", name="Changed only", exact=True).click()
     expect(page.locator('tr[data-field="packet_id"]')).to_have_count(0)
     expect(page.locator('tr[data-field="old_only"]')).to_be_visible()
+    expect(frame_type).to_be_visible()
     page.get_by_role("button", name="All", exact=True).click()
     expect(page.locator('tr[data-field="packet_id"]')).to_be_visible()
 

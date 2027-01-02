@@ -242,6 +242,54 @@ def test_counter_sequence_handles_rollover_and_resets(world: World) -> None:
     assert found["gaps"] == []
 
 
+def test_orbcomm_counter_sequences_scope_to_satellite_and_channel(world: World) -> None:
+    rec = data.Recording(
+        "sequence-orbcomm-streams", "EX-Seq-Orb-Streams", data.EMPTY_HOUR, data.SENSOR
+    )
+    for second, satellite, channel, value in (
+        (1, 5, 137_000_000, 1),
+        (2, 5, 137_002_500, 4),
+        (3, 9, 137_000_000, 7),
+    ):
+        rec.heard(
+            "orbcomm", second,
+            decoded={
+                "variant": "sync", "satellite": satellite, "gateway": satellite,
+                "channel_hz": channel, "frame_counter": value,
+            },
+        )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Orb-Streams", "orbcomm")
+    assert len(keys) == 3
+    # A different satellite or channel is a separate stream, so counters 1, 4 and 7 must not
+    # merge into one sequence with missing 2, 3, 5 and 6.
+    for key, uid, _ in keys:
+        assert _item(client, key, uid)["sequence"] is None
+
+    gap = data.Recording(
+        "sequence-orbcomm-stream-gap",
+        "EX-Seq-Orb-Stream-Gap",
+        data.EMPTY_HOUR + timedelta(minutes=10),
+        data.SENSOR,
+    )
+    for second, value in ((1, 1), (2, 4)):
+        gap.heard(
+            "orbcomm", second,
+            decoded={
+                "variant": "sync", "satellite": 5, "gateway": 5,
+                "channel_hz": 137_000_000, "frame_counter": value,
+            },
+        )  # fmt: skip
+    load(world, gap)
+    keys = _keys(world, "EX-Seq-Orb-Stream-Gap", "orbcomm")
+    assert len(keys) == 2
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert found is not None
+    assert [entry["position"] for entry in found["entries"]] == [1, 4]
+    assert found["gaps"] == [{"after": 1, "before": 4, "missing": [2, 3]}]
+
+
 def test_device_sequence_ignores_nearby_frames_from_other_devices(world: World) -> None:
     rec = data.Recording("sequence-crowded", "EX-Seq-Crowded", data.EMPTY_HOUR, data.SENSOR)
     party = [{"scheme": "bidcos", "value": "EX-CTR-A", "role": "device"}]

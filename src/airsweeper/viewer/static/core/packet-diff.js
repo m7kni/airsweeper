@@ -44,6 +44,19 @@ function addPositions(left, right, a, b) {
   for (const [key, part] of positionsOf(b)) right.set(key, part);
 }
 
+/** The extracted frame type is not in `fields`, so compare it under a stable key. */
+function addFrameType(left, right, a, b) {
+  const key = "heard.frame_type";
+  const part = (found) => {
+    const one = heard(found, "frame_type");
+    if (!one) return null;
+    return { ...one, name: key, path: key, label: one.label || "Frame type" };
+  };
+  const one = part(a), two = part(b);
+  if (one) left.set(key, one);
+  if (two) right.set(key, two);
+}
+
 function readingsOf(found) {
   const map = new Map();
   for (const part of Array.isArray(found?.readings) ? found.readings : []) {
@@ -134,6 +147,7 @@ export function compareItems(a, b) {
   const snrA = parseNumber(heard(a, "snr_db")?.value);
   const snrB = parseNumber(heard(b, "snr_db")?.value);
   const left = fieldsOf(a), right = fieldsOf(b);
+  addFrameType(left, right, a, b);
   addIdentities(left, right, a, b);
   addPositions(left, right, a, b);
   const names = [...new Set([...left.keys(), ...right.keys()])].sort((x, y) => x.localeCompare(y));

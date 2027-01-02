@@ -1351,6 +1351,10 @@ _COUNTER_MODULUS: dict[tuple[str, str], int] = {
     ("wize-ld1200", "counter"): 1 << 16,
     ("lorawan", "fcnt"): 1 << 32,
 }
+# Protocol fields that name one concurrent counter stream when no device identity is present.
+_SEQUENCE_STREAMS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("orbcomm", "frame_counter"): ("satellite", "gateway", "channel_hz"),
+}
 
 
 def _scalar(value: Any) -> Any:
@@ -1407,6 +1411,24 @@ def _device_key(spec: dict[str, Any], get: Any, party: str | None) -> str:
         if (found := _scalar(get(name))) is not None:
             return f"{name}={found}"
     return f"party={party}" if party else ""
+
+
+def _stream_key(protocol: str, spec: dict[str, Any], get: Any, freq_hz: Any) -> str:
+    parts = [
+        f"{name}={found}"
+        for name in _SEQUENCE_STREAMS.get((protocol, spec["field"]), ())
+        if (found := _scalar(get(name))) is not None
+    ]
+    if freq_hz is not None:
+        parts.append(f"freq_hz={freq_hz}")
+    return " ".join(parts)
+
+
+def _scope_key(
+    protocol: str, spec: dict[str, Any], get: Any, party: str | None, freq_hz: Any
+) -> str:
+    device = _device_key(spec, get, party)
+    return device or _stream_key(protocol, spec, get, freq_hz)
 
 
 def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
@@ -1489,7 +1511,13 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
     row = item.row
     current = {"id": row["id"], "key": row["key"], "recording": row["recording"]}
     current_party = _primary_party(item.more["parties"])
-    current_device = _device_key(spec, lambda name: _item_scalar(item, name), current_party)
+    current_scope = _scope_key(
+        row["protocol"],
+        spec,
+        lambda name: _item_scalar(item, name),
+        current_party,
+        row["freq_hz"],
+    )
     start = row["t"] - timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
     end = row["t"] + timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
     text = "true" if value is True else "false" if value is False else str(value)
@@ -1508,7 +1536,7 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
     while True:
         batch = await _all(
             conn,
-            f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.snr_db,e.fields
+            f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.freq_hz,e.snr_db,e.fields
             FROM event e JOIN recording r ON r.id=e.recording_id
             LEFT JOIN protocol p ON p.id=e.protocol_id
             WHERE p.name IS NOT DISTINCT FROM %(protocol)s
@@ -1536,7 +1564,7 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
                 JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
                 {"ids": ids},
             )
-            if ids and current_device
+            if ids and spec["device"] and current_scope
             else []
         )
         parties: dict[int, list[dict[str, Any]]] = {}
@@ -1555,11 +1583,15 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
                     continue
             party = _primary_party(parties.get(one["id"], ()))
             if (
-                current_device
-                and _device_key(
-                    spec, lambda name, fields=fields: _field_scalar(fields, name), party
+                current_scope
+                and _scope_key(
+                    row["protocol"],
+                    spec,
+                    lambda name, fields=fields: _field_scalar(fields, name),
+                    party,
+                    one["freq_hz"],
                 )
-                != current_device
+                != current_scope
             ):
                 continue
             rows.append(one)

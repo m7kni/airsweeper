@@ -1196,6 +1196,36 @@ test("packet diff includes extracted position parts and their deltas", async () 
   assert.equal(onlyRows["position.course_deg"], "removed");
 });
 
+test("packet diff includes the extracted frame type alongside decoded fields", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "DMR", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+      { name: "frame_type", label: "Frame type", value: "data" },
+    ],
+    source: [{ name: "type", value: "dmr" }],
+    fields: [{ name: "slot", label: "Slot", value: 1 }],
+  };
+  const b = {
+    ...a,
+    heard: a.heard.map((part) => (
+      part.name === "frame_type" ? { ...part, value: "CSBK" } : part
+    )),
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.deepEqual(Object.keys(rows).sort(), ["heard.frame_type", "slot"]);
+  assert.equal(rows["heard.frame_type"].status, "changed");
+  assert.equal(rows["heard.frame_type"].label, "Frame type");
+  assert.equal(rows["heard.frame_type"].a.value, "data");
+  assert.equal(rows["heard.frame_type"].b.value, "CSBK");
+  assert.equal(rows["slot"].status, "same");
+  const same = compareItems(a, a);
+  assert.equal(same.fields.find((row) => row.name === "heard.frame_type").status, "same");
+});
+
 test("packet diff bounds a huge byte shift to the frame sizes", async () => {
   const { hexDiff } = await load("core/packet-diff.js");
   const started = performance.now();
