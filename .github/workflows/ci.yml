@@ -356,7 +356,7 @@ jobs:
     needs: [changes, test-tools]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.test-tools.result == 'success' && needs.changes.outputs.browser == 'smoke' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     permissions: {contents: read}
     steps:
       - *queue-current
@@ -372,6 +372,18 @@ jobs:
       - *verify-db
       - run: echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/ci-packages/browsers" >> "$GITHUB_ENV"
       - run: just viewer-smoke
+      - name: Run changed viewer browser checks
+        if: needs.changes.outputs.browser_checks != ''
+        env:
+          CHECKS: ${{ needs.changes.outputs.browser_checks }}
+        run: |
+          IFS=, read -r -a names <<< "$CHECKS"
+          for name in "${names[@]}"; do
+            case "$name" in
+              *[!A-Za-z0-9_]*|'') echo "invalid check name: $name" >&2; exit 1 ;;
+            esac
+          done
+          just viewer-check "${names[@]}"
   # Classify the changed paths before allocating runners to any expensive work.
   changes:
     needs: queue-proof
@@ -383,6 +395,7 @@ jobs:
       ordinary: ${{ steps.paths.outputs.ordinary }}
       database: ${{ steps.paths.outputs.database }}
       browser: ${{ steps.paths.outputs.browser }}
+      browser_checks: ${{ steps.paths.outputs.browser_checks }}
       image: ${{ steps.paths.outputs.image }}
       bench: ${{ steps.paths.outputs.bench }}
       bench_families: ${{ steps.paths.outputs.bench_families }}
