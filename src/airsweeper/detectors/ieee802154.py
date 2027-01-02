@@ -214,7 +214,8 @@ class IEEE802154:
             # A capture barely wider than the channel has no flat band to hold it.
             reach = survey.rate_hz / 2 - WIDTH / 2
         else:
-            reach = survey.usable_hz / 2 + 50_000 - WIDTH / 2
+            # The skirts may reach past the usable band, never past the capture.
+            reach = min(survey.usable_hz / 2 + 50_000, survey.rate_hz / 2) - WIDTH / 2
         for number in range(11, 27):
             hz = 2_405_000_000 + (number - 11) * 5_000_000
             if abs(hz - survey.centre_hz) > reach:

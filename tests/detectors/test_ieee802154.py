@@ -146,20 +146,21 @@ def _analyse_with_usable(
     rate_hz: int,
     usable_hz: int,
     detectors: list[str] | None,
-) -> tuple[Observed, ...]:
+) -> tuple[tuple[Observed, ...], set[str]]:
     iq = mix(placements, centre_hz, rate_hz, seconds, np.random.default_rng(1))
     with TemporaryDirectory() as folder:
         meta = write_scene(Path(folder), "scene", iq, centre_hz, rate_hz, usable_hz=usable_hz)
         with Reader(Path(folder), meta) as reader:
             examiner = Examiner(reader, only=detectors, taxonomy=load().uncapped())
-            return examiner.run().observations
+            run = examiner.run()
+            return run.observations, set(examiner.errors)
 
 
 @pytest.mark.parametrize("usable_hz", [1_600_000, 1_660_000], ids=["80-percent", "83-percent"])
 def test_centred_channel_in_2msps_capture(usable_hz: int) -> None:
     hz = 2_430_000_000
     wave = generators()["ieee802154"]
-    seen = _analyse_with_usable(
+    seen, errors = _analyse_with_usable(
         [Placement(wave, hz, 15)],
         hz,
         0.5,
@@ -167,6 +168,7 @@ def test_centred_channel_in_2msps_capture(usable_hz: int) -> None:
         usable_hz,
         None,
     )
+    assert not errors
     visible = [o for o in seen if not o.inside]
     assert not any(o.named.type in {"pulses", "comb-pulsed"} for o in visible), (
         "centred 802.15.4 channel misnamed as pulsed interference"
@@ -176,6 +178,29 @@ def test_centred_channel_in_2msps_capture(usable_hz: int) -> None:
     (channel,) = channels
     assert channel.named.certainty == Certainty.MEASURED
     assert channel.candidate.centre_hz == hz
+
+
+def test_edge_channels_follow_capture_bounds() -> None:
+    centre = 2_430_025_000
+    rate = 12_000_000
+    wave = generators()["ieee802154"]
+    seen, errors = _analyse_with_usable(
+        [
+            Placement(wave, 2_425_000_000, 15),
+            Placement(wave, 2_430_000_000, 15),
+            Placement(wave, 2_435_000_000, 15),
+        ],
+        centre,
+        0.5,
+        rate,
+        rate,
+        ["ieee802154"],
+    )
+    assert not errors, "edge channel escaped the capture bounds and broke the bank"
+    channels = sorted(
+        o.candidate.centre_hz for o in seen if not o.inside and o.named.type == "ieee802154"
+    )
+    assert channels == [2_430_000_000, 2_435_000_000]
 
 
 def test_delayed_bursts_in_long_capture() -> None:
