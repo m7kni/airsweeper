@@ -262,9 +262,9 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     "mode,version",
     [
         ("mpt", "8"),
-        ("p25-data", "6"),
+        ("p25-data", "7"),
         ("nxdn-data", "8"),
-        ("dpmr-data", "3"),
+        ("dpmr-data", "4"),
         ("edacs", "3"),
         ("smartnet", "2"),
         ("m17-data", "4"),
@@ -321,10 +321,10 @@ def test_changed_reader_checkpoint_revisions():
     from airsweeper.listen import dpmr, edacs, fusion, m17, nxdn, p25, smartnet
     from airsweeper.listen import dstar as dstar_reader
 
-    assert listen._reader_revision("p25-data") == p25.VERSION == 6
+    assert listen._reader_revision("p25-data") == p25.VERSION == 7
     assert listen._reader_revision("p25-1") == 1
     assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 8
-    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 3
+    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 4
     assert listen._reader_revision("edacs") == edacs.VERSION == 3
     assert listen._reader_revision("smartnet") == smartnet.VERSION == 2
     assert listen._reader_revision("m17-data") == m17.VERSION == 4

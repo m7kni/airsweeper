@@ -808,10 +808,45 @@ def test_p25_vendor_mfid_and_protected_tdulc():
     termination = [row for row in rows if row.get("message") == "call-termination"]
     assert termination and termination[0]["source"] == 55
     vendor = [row for row in rows if row["type"] == "tsbk"]
-    assert [(row["manufacturer"], row.get("message")) for row in vendor] == [
-        (0x90, "group-affiliation-response"),
-        (0xA4, "group-affiliation-response"),
+    assert [(row["manufacturer"], row["opcode"], row.get("message")) for row in vendor] == [
+        (0x90, 0x28, None),
+        (0xA4, 0x28, None),
     ]
+    assert all(row["frame_hex"] and "talkgroup" not in row for row in vendor)
+
+
+def test_p25_vendor_dispatch_regroup_and_grant():
+    from airsweeper.listen_trunk import _assignments
+
+    regroup = p25._fields(bytes.fromhex("0090000a0014001e0028"))
+    assert regroup["message"] == "group-regroup-add"
+    assert regroup["supergroup"] == 10 and regroup["talkgroups"] == [20, 30, 40]
+    assert regroup["groups"] == [10, 20, 30, 40]
+    assert not {"channel", "talkgroup", "source", "grants"} & regroup.keys()
+    assert list(_assignments("p25-data", regroup)) == []
+    deleted = p25._fields(bytes.fromhex("0190000a0014001e0028"))
+    assert deleted["message"] == "group-regroup-delete"
+    assert list(_assignments("p25-data", deleted)) == []
+    grant = p25._fields(bytes.fromhex("02904012340031000018"))
+    assert grant["message"] == "group-regroup-channel-grant"
+    assert (grant["channel"], grant["talkgroup"], grant["source"]) == (0x1234, 0x31, 0x18)
+    assert grant["grants"] == [
+        {
+            "channel": 0x1234,
+            "identifier": 1,
+            "channel_number": 0x234,
+            "talkgroup": 0x31,
+            "source": 0x18,
+        }
+    ]
+    assert list(_assignments("p25-data", grant)) == [(0x1234, None, 0x31, 0x18)]
+    harris = p25._fields(bytes.fromhex("30a44700110022000033"))
+    assert harris["message"] == "group-regroup-explicit-encryption"
+    assert (harris["supergroup"], harris["key_id"], harris["target"]) == (0x11, 0x22, 0x33)
+    assert not {"channel", "talkgroup", "source", "grants"} & harris.keys()
+    assert list(_assignments("p25-data", harris)) == []
+    standard = p25._fields(bytes.fromhex("00004012340031000018"))
+    assert list(_assignments("p25-data", standard)) == [(0x1234, None, 0x31, 0x18)]
 
 
 def test_trunk_assignments_keep_protected_and_vendor_grants():
@@ -820,7 +855,7 @@ def test_trunk_assignments_keep_protected_and_vendor_grants():
     p25 = {
         "type": "tsbk",
         "manufacturer": 0x90,
-        "opcode": 0,
+        "opcode": 2,
         "service_options": 0x40,
         "channel": 3,
         "talkgroup": 31,
@@ -1048,6 +1083,86 @@ def test_dpmr_flushed_text_keeps_previous_owner_across_windows(monkeypatch):
     assert all(row["destination"] == 22 for _, row in second)
     assert [row.get("text") for _, row in second] == [None, None, "CDEF"]
     assert all(row.get("text") != "AB" for _, row in second)
+
+
+def test_dpmr_cross_window_flushed_gps_publishes_position(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 63
+    bank: Any = SimpleNamespace(rate=48_000, symbols=lambda wave: None)
+    monkeypatch.setattr(control, "receive", lambda part: bank)
+    calls = 0
+
+    def payload(bank, symbols):
+        nonlocal calls
+        calls += 1
+        if calls != 1:
+            return iter(())
+        events = [
+            (
+                3.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 11,
+                },
+            )
+        ]
+        for index in range(20):
+            pair = record[index * 2 : index * 2 + 2]
+            events.append(
+                (
+                    3.81 + index * 0.005,
+                    {
+                        "type": "cch",
+                        "communications_mode": 1,
+                        "slow_data": (pair[0] << 9) | pair[1],
+                        "destination": 11,
+                    },
+                )
+            )
+        return iter(events)
+
+    def boundaries(bank, symbols):
+        if calls != 2:
+            return iter(())
+        return iter(
+            [
+                (
+                    0.6,
+                    {
+                        "type": "end",
+                        "frame_hex": "00",
+                        "ack_requested": False,
+                        "wait_code": 0,
+                    },
+                )
+            ]
+        )
+
+    monkeypatch.setattr(dpmr, "_payload", payload)
+    monkeypatch.setattr(dpmr, "_boundaries", boundaries)
+    batch = control.read(
+        np.zeros(5 * 48_000, np.complex64), _cut(tmp_path), 446_100_000, "dpmr-data"
+    )
+    fixes = [
+        message
+        for message in batch.messages
+        if (message["decoded"].get("latitude"), message["decoded"].get("longitude"))
+        == (10.25, -20.5)
+    ]
+    assert len(fixes) == 1
+    assert len(batch.positions) == 1
+    position = batch.positions[0]
+    assert (position["format"], position["check"], position["passed"]) == (
+        "dpmr",
+        "paired CCH Hamming and CRC7",
+        True,
+    )
+    assert (position["latitude"], position["longitude"]) == (10.25, -20.5)
+    assert position["sample_offset"] == fixes[0]["sample_offset"]
 
 
 def test_dpmr_slow_data_text_status_and_gps(tmp_path):

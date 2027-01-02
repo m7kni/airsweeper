@@ -33,6 +33,7 @@ def read(
     ahead = 3 * RATE if mode in ("p25-data", "nxdn-data") else RATE // 2
     margin = packet_tolerance(RATE, mode) if mode == "nxdn-data" else 0
     prev_edge = PacketOnsets(margin) if margin else None
+    position_rows: list[tuple[dict, dict]] = []
     for start in range(0, len(iq), 4 * RATE):
         base = max(0, start - RATE // 2)
         part = iq[base : start + 4 * RATE + ahead]
@@ -121,37 +122,42 @@ def read(
                 "check": check_text,
             }
             batch.messages.append(row)
-            if "latitude" in fields and "longitude" in fields:
-                position_format = {"nxdn-data": "nxdn", "dpmr-data": "dpmr"}.get(mode)
-                if position_format in POSITION_CHECKS:
-                    batch.positions.append(
-                        {
-                            "utc": row["utc"],
-                            "frequency_hz": hz,
-                            "sample_offset": row["sample_offset"],
-                            "mode": mode,
-                            "format": position_format,
-                            "decoder": mode,
-                            "decoder_version": row["decoder_version"],
-                            "passed": True,
-                            "check": check_text,
-                            "latitude": fields["latitude"],
-                            "longitude": fields["longitude"],
-                            **{
-                                key: fields[key]
-                                for key in (
-                                    "altitude_m",
-                                    "speed_kmh",
-                                    "course_deg",
-                                    "fix_time",
-                                    "source",
-                                    "destination",
-                                    "parties",
-                                    "measurements",
-                                )
-                                if key in fields
-                            },
-                        }
-                    )
+            position_rows.append((row, fields))
         prev_edge = edge
+    # A later replay window can flush attached data into an owner row from an earlier
+    # window, so publish positions only after every persistent-owner update has finished.
+    position_format = {"nxdn-data": "nxdn", "dpmr-data": "dpmr"}.get(mode)
+    if position_format in POSITION_CHECKS:
+        for row, fields in position_rows:
+            if "latitude" not in fields or "longitude" not in fields:
+                continue
+            batch.positions.append(
+                {
+                    "utc": row["utc"],
+                    "frequency_hz": hz,
+                    "sample_offset": row["sample_offset"],
+                    "mode": mode,
+                    "format": position_format,
+                    "decoder": mode,
+                    "decoder_version": row["decoder_version"],
+                    "passed": True,
+                    "check": row["check"],
+                    "latitude": fields["latitude"],
+                    "longitude": fields["longitude"],
+                    **{
+                        key: fields[key]
+                        for key in (
+                            "altitude_m",
+                            "speed_kmh",
+                            "course_deg",
+                            "fix_time",
+                            "source",
+                            "destination",
+                            "parties",
+                            "measurements",
+                        )
+                        if key in fields
+                    },
+                }
+            )
     return batch

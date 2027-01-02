@@ -108,13 +108,15 @@ def _assignments(protocol, fields):
                 target if voice and _positive(target) else None,
                 fields.get("source"),
             )
-    elif (
-        protocol == "p25-data" and kind == "tsbk" and fields.get("manufacturer") in (0, 0x90, 0xA4)
-    ):
-        if op not in (0, 2, 3, 4):
+    elif protocol == "p25-data" and kind == "tsbk":
+        manufacturer = fields.get("manufacturer")
+        allowed = {0: (0, 2, 3, 4), 0x90: (2, 3)}.get(manufacturer)
+        if allowed is None or op not in allowed:
             return
-        grants = fields.get("grants") if op == 2 else [fields]
-        if not isinstance(grants, list):
+        grants = fields.get("grants")
+        if grants is None:
+            grants = [fields]
+        elif not isinstance(grants, list):
             return
         for grant in grants:
             if not isinstance(grant, dict):
@@ -125,7 +127,7 @@ def _assignments(protocol, fields):
                 grant.get("channel"),
                 None,
                 target if voice and _positive(target) else None,
-                grant.get("source"),
+                grant.get("source", fields.get("source")),
             )
     elif protocol == "mpt" and kind == "GTC" and fields.get("variant") == "control":
         # Ordinary addresses do not distinguish groups from radios. Only follow
