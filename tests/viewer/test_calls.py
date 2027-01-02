@@ -1459,6 +1459,75 @@ def test_channel_name_edits_reconcile_protocol_aliases(world: World, client: Tes
     assert shown(main) == (None, None, None)
 
 
+def test_channel_name_undo_respects_protocol_aliases(world: World, client: TestClient) -> None:
+    made = Recording("ex-alias-undo", "EX-Receiver-1", calls.SIX, 452_000_000)
+    made.add(
+        "calls",
+        "nxdn96",
+        10,
+        2,
+        slot=1,
+        code="CC 1",
+        talkgroup="EX-NG1",
+        group=True,
+        source="EX-ND1",
+        seconds=4,
+        status="audio",
+        file="ex-nd1.mp3",
+    )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    key = keys(world)["ex-nd1.mp3"]
+    alias = "channel:nxdn96:452025000"
+    canonical = "channel:nxdn:452025000"
+
+    def names() -> list[tuple[str, str]]:
+        return world.pg.execute(
+            "SELECT identity,name FROM viewer.name WHERE identity LIKE 'channel:%' ORDER BY identity"
+        ).fetchall()
+
+    def shown() -> str | None:
+        return {row["key"]: row for row in in_search(client)}[key]["channel_name"]
+
+    def turn(made: dict[str, Any], action: str) -> dict[str, Any]:
+        reply = client.post(f"/api/v1/changes/{made['id']}/{action}", json={})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    change(client, "name", "Example Legacy", subject=alias)
+    cleared = change(client, "name", None, subject=alias, was="Example Legacy")
+    newer = change(client, "name", "Example Newer", subject=canonical)
+    assert names() == [(canonical, "Example Newer")]
+    held = turn(cleared, "undo")
+    assert held["retry"] is True and held["counts"]["held"] == 1
+    assert names() == [(canonical, "Example Newer")]
+    assert shown() == "Example Newer"
+
+    turn(newer, "undo")
+    assert names() == []
+    restored = turn(cleared, "undo")
+    assert restored["summary"] == "1 of 1 undone"
+    assert names() == [(canonical, "Example Legacy")]
+    assert shown() == "Example Legacy"
+    turn(cleared, "redo")
+    assert names() == []
+    turn(newer, "redo")
+    assert names() == [(canonical, "Example Newer")]
+    assert shown() == "Example Newer"
+
+    cleared_canonical = change(client, "name", None, subject=canonical, was="Example Newer")
+    assert names() == []
+    turn(cleared_canonical, "undo")
+    assert names() == [(canonical, "Example Newer")]
+    assert shown() == "Example Newer"
+    turn(cleared_canonical, "redo")
+    assert names() == []
+    turn(cleared_canonical, "undo")
+    assert names() == [(canonical, "Example Newer")]
+    assert shown() == "Example Newer"
+
+
 def test_channel_directory_returns_observed_tunings(world: World, client: TestClient) -> None:
     made = Recording("ex-tunings", "EX-Receiver-1", calls.SIX, 452_000_000)
     made.add("calls", "dmr", 1, frequency_hz=452_000_000, seconds=1, status="ok")
