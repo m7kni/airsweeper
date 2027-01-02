@@ -1228,14 +1228,15 @@ def read(iq, rate):
         else:
             delay, last = timing
             span = max(_FRAME_S, last - delay + _FRAME_S)
+        duration = min(span, max(0.0, window - delay))
         return (
             delay,
             "Fletcher-16",
             dict(
                 row,
                 timing="window",
-                time_window_s=min(span, max(0.0, window - delay)),
-                duration_s=_FRAME_S,
+                time_window_s=duration,
+                duration_s=duration,
             ),
         )
 

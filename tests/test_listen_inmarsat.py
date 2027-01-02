@@ -971,6 +971,7 @@ def test_native_inmarsat_frame_window_is_relative_to_onset():
     assert row["timing"] == "window"
     # An STD-C frame lasts 8.64 seconds, and the event window starts at delay.
     assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+    assert row["duration_s"] == pytest.approx(row["time_window_s"], abs=0.01)
     assert delay + row["time_window_s"] <= len(samples) / RATE
 
 
@@ -987,6 +988,7 @@ def test_native_inmarsat_flush_window_is_relative_to_onset():
         assert check == "Fletcher-16" and row["timing"] == "window"
         assert delay == pytest.approx(10.0, abs=0.01)
         assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+        assert row["duration_s"] == pytest.approx(row["time_window_s"], abs=0.01)
         assert delay + row["time_window_s"] <= len(samples) / RATE
 
 
@@ -1001,4 +1003,41 @@ def test_native_joined_message_keeps_first_fragment_onset_and_window():
     assert message["text"] == "PART ONE PART TWO"
     assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
     assert message["time_window_s"] == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    assert message["duration_s"] == pytest.approx(message["time_window_s"], abs=0.01)
     assert delay + message["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_joined_message_keeps_assembled_harvest_duration():
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
+
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    samples = _iq_frames(2, [first, second])
+    rows = list(listen_inmarsat.read(samples, RATE))
+    ((delay, _, row),) = [(d, check, r) for d, check, r in rows if r["variant"] == "message"]
+    assert row["duration_s"] == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    meta = Meta("generated", "cf32_le", RATE, 1_542_000_000, 0, "2000-01-01T00:00:00Z", "gen")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)],
+        candidate=SimpleNamespace(centre_hz=1_542_000_000, width_hz=4_000),
+        seconds=len(samples) / RATE,
+    )
+    events = packet_events(meta, channel, f"packet-{MODE}", True, rows)
+    ((kind, event),) = [
+        (kind, item)
+        for kind, item in events
+        if kind == "messages" and item["decoded"].get("variant") == "message"
+    ]
+    assert kind == "messages"
+    assert event["decoded"]["text"] == "PART ONE PART TWO"
+    duration = event["duration_s"]
+    assert duration == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    assert event["sample_offset"] / RATE == pytest.approx(delay, abs=0.002)
+    assert event["sample_offset"] / RATE == pytest.approx(0.35, abs=0.01)
+    # The event span must reach the end of the second frame, where the final fragment ends.
+    assert event["sample_offset"] / RATE + duration == pytest.approx(
+        delay + 2 * listen_inmarsat._FRAME_S, abs=0.01
+    )
