@@ -309,7 +309,7 @@ class Examiner:
         inside: set[int] = set()
         for c in found:
             for w, bursts in wide:
-                if c.id == w.id or c.width_hz >= 0.95 * w.width_hz:
+                if c.id == w.id:
                     continue
                 overlap = min(c.high_hz, w.high_hz) - max(c.low_hz, w.low_hz)
                 if (
@@ -318,8 +318,8 @@ class Examiner:
                     and overlap_s(c.spans, bursts)
                 ):
                     # Search can join a gap signal and a coincident fragment in one candidate.
-                    # Keep sustained unexplained activity, but allow a missed frame: long
-                    # recordings are only sampled for synchronisation.
+                    # Keep sustained unexplained activity, but allow a missed frame or a coarse
+                    # survey box around the owner's bursts.
                     if any(
                         s.seconds > max_missed and s.seconds - overlap_s((s,), bursts) > max_missed
                         for s in c.spans
