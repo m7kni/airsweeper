@@ -657,7 +657,11 @@ async def named_or_suggested(
         if talkgroup:
             try:
                 who = ids.Identity.parse(talkgroup)
-                if who.scheme != "channel" and who.network:
+                if (
+                    who.scheme != "channel"
+                    and who.network
+                    and subject_name(named, talkgroup) is None
+                ):
                     fallback = str(ids.Identity(who.scheme, who.value))
             except Problem:
                 fallback = None
