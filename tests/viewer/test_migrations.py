@@ -480,9 +480,7 @@ def test_upgrade_backfills_scoped_talkgroup_parties(
     prior = shutil.copytree(
         migrate._FOLDER,
         tmp_path / "prior",
-        ignore=shutil.ignore_patterns(
-            "0107_party-network-scopes.sql", "0111_identity-network.sql"
-        ),
+        ignore=shutil.ignore_patterns("0107_party-network-scopes.sql", "0111_identity-network.sql"),
     )
     start = datetime(2025, 1, 1, tzinfo=UTC)
     with monkeypatch.context() as old:
@@ -492,12 +490,18 @@ def test_upgrade_backfills_scoped_talkgroup_parties(
         _legacy_scoped_copy(pg, start)
         old_client = world.browser()
         change(old_client, "name", "Fallback name", subject="dmr-group::EX-TG1")
-        assert pg.execute(
-            "SELECT 1 FROM viewer_derived.migration WHERE name='0111_identity-network'"
-        ).fetchone() is None
-        assert pg.execute(
-            "SELECT 1 FROM radio.migration WHERE name='0107_party-network-scopes'"
-        ).fetchone() is None
+        assert (
+            pg.execute(
+                "SELECT 1 FROM viewer_derived.migration WHERE name='0111_identity-network'"
+            ).fetchone()
+            is None
+        )
+        assert (
+            pg.execute(
+                "SELECT 1 FROM radio.migration WHERE name='0107_party-network-scopes'"
+            ).fetchone()
+            is None
+        )
 
     owner = world.folder / "upgrade.dsn"
     owner.write_text(servers.reader(pg, (world.folder / "local").read_text()))

@@ -161,7 +161,12 @@ SCHEMAS = {
             )
         ),
         identities=arr(
-            obj(**_PERSON, role=S, find=nullable(S), optional={"network": nullable(S), "stored": nullable(S)})
+            obj(
+                **_PERSON,
+                role=S,
+                find=nullable(S),
+                optional={"network": nullable(S), "stored": nullable(S)},
+            )
         ),
         texts=arr(obj(part=S, text=nullable(S), optional={"hidden": S})),
         transcripts=arr(

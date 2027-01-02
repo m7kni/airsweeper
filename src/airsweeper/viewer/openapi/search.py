@@ -416,7 +416,11 @@ OPERATIONS = {
             state=enum("exact", "stale"),
             more=B,
             identities=arr(
-                obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, uses=arr(obj(role=S, kind=S, events=I)))
+                obj(
+                    **_IDENTITY,
+                    optional={"network": S, "stored": nullable(S)},
+                    uses=arr(obj(role=S, kind=S, events=I)),
+                )
             ),
         ),
         query=SEARCH,
