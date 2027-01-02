@@ -1,4 +1,5 @@
 // Pure comparisons for the Packet diff view: header deltas, decoded fields, readings and bytes.
+import { roleHeading, schemeName } from "./names.js";
 
 function flatten(parts, prefix = "", out = []) {
   for (const part of Array.isArray(parts) ? parts : []) {
@@ -36,9 +37,63 @@ function readingsOf(found) {
   return map;
 }
 
+const textOrder = (a, b) => {
+  const left = String(a ?? ""), right = String(b ?? "");
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+
+function identitiesOf(found) {
+  const roles = new Map();
+  for (const who of Array.isArray(found?.identities) ? found.identities : []) {
+    if (!who || typeof who !== "object") continue;
+    const role = String(who.role || "identity");
+    if (!roles.has(role)) roles.set(role, []);
+    roles.get(role).push(who);
+  }
+  for (const entries of roles.values()) {
+    entries.sort((a, b) => textOrder(a.scheme, b.scheme)
+      || textOrder(a.value, b.value) || textOrder(a.id, b.id));
+  }
+  return roles;
+}
+
+/** Decoded header identities are not in `fields`, so compare them by role as well. */
+function addIdentities(left, right, a, b) {
+  const leftRoles = identitiesOf(a), rightRoles = identitiesOf(b);
+  const roles = [...new Set([...leftRoles.keys(), ...rightRoles.keys()])].sort(textOrder);
+  for (const role of roles) {
+    const one = leftRoles.get(role) || [], two = rightRoles.get(role) || [];
+    const count = Math.max(one.length, two.length);
+    for (let index = 0; index < count; index += 1) {
+      const key = count === 1 ? `identity.${role}` : `identity.${role}.${index + 1}`;
+      const part = (who) => {
+        if (!who) return undefined;
+        const scheme = String(who.scheme ?? "");
+        const value = who.value ?? who.id ?? "";
+        const label = roleHeading(role, scheme) + (count === 1 ? "" : ` ${index + 1}`);
+        if (who.hidden) return { name: key, path: key, label, hidden: who.hidden };
+        const system = scheme ? schemeName(scheme) : "";
+        return {
+          name: key,
+          path: key,
+          label,
+          value,
+          scheme,
+          says: system ? `${value} on ${system}` : String(value),
+        };
+      };
+      const leftPart = part(one[index]), rightPart = part(two[index]);
+      if (leftPart) left.set(key, leftPart);
+      if (rightPart) right.set(key, rightPart);
+    }
+  }
+}
+
 const sameValue = (a, b) => {
   if (a?.hidden || b?.hidden) return a?.hidden === b?.hidden;
-  return JSON.stringify(a?.value) === JSON.stringify(b?.value) && (a?.unit || "") === (b?.unit || "");
+  return JSON.stringify(a?.value) === JSON.stringify(b?.value)
+    && (a?.unit || "") === (b?.unit || "")
+    && (a?.scheme || "") === (b?.scheme || "");
 };
 
 function heard(found, name) {
@@ -63,6 +118,7 @@ export function compareItems(a, b) {
   const snrA = parseNumber(heard(a, "snr_db")?.value);
   const snrB = parseNumber(heard(b, "snr_db")?.value);
   const left = fieldsOf(a), right = fieldsOf(b);
+  addIdentities(left, right, a, b);
   const names = [...new Set([...left.keys(), ...right.keys()])].sort((x, y) => x.localeCompare(y));
   const fields = names.map((name) => {
     const one = left.get(name), two = right.get(name);

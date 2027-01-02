@@ -1077,6 +1077,79 @@ test("packet diff computes header deltas, field changes, readings and XOR bytes"
   assert.equal(hexDiff("zz", "00").invalid, true);
 });
 
+test("packet diff includes decoded identities by role", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "Meshtastic", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [{ name: "hop_limit", label: "Hop limit", value: 4 }],
+    identities: [
+      { id: "meshtastic::EX-ONE", scheme: "meshtastic", value: "EX-ONE", role: "sender" },
+      { id: "meshtastic::EX-TWO", scheme: "meshtastic", value: "EX-TWO", role: "destination" },
+      { id: "aprs::EX-ADDR", scheme: "aprs", value: "EX-ADDR", role: "address" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 20, unit: "°C" }],
+  };
+  const b = {
+    ...a,
+    identities: [
+      { id: "aprs::EX-ONE", scheme: "aprs", value: "EX-ONE", role: "sender" },
+      { id: "meshtastic::EX-THREE", scheme: "meshtastic", value: "EX-THREE", role: "destination" },
+    ],
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.deepEqual(Object.fromEntries(diff.fields.map((row) => [row.name, row.status])), {
+    hop_limit: "same",
+    "identity.address": "removed",
+    "identity.destination": "changed",
+    "identity.sender": "changed",
+  });
+  assert.equal(rows["identity.sender"].label, "Sender");
+  assert.equal(rows["identity.sender"].a.value, "EX-ONE");
+  assert.equal(rows["identity.sender"].a.scheme, "meshtastic");
+  assert.equal(rows["identity.sender"].b.scheme, "aprs");
+  assert.equal(rows["identity.sender"].a.says, "EX-ONE on Meshtastic node");
+  assert.equal(rows["identity.sender"].b.says, "EX-ONE on APRS call sign");
+  assert.equal(rows["identity.destination"].label, "Destination");
+  assert.deepEqual(
+    [rows["identity.destination"].a.value, rows["identity.destination"].b.value],
+    ["EX-TWO", "EX-THREE"],
+  );
+  assert.equal(rows["identity.address"].a.value, "EX-ADDR");
+  assert.equal(rows["identity.address"].b, undefined);
+  assert.equal(diff.measurements[0].delta, 0);
+  assert.equal(diff.measurements[0].status, "same");
+});
+
+test("packet diff keys repeated identity roles in a stable order", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const one = {
+    identities: [
+      { id: "ramses2::B", scheme: "ramses2", value: "EX-B", role: "address" },
+      { id: "ramses2::A", scheme: "ramses2", value: "EX-A", role: "address" },
+    ],
+  };
+  const two = {
+    identities: [
+      { id: "ramses2::A", scheme: "ramses2", value: "EX-A", role: "address" },
+      { id: "ramses2::C", scheme: "ramses2", value: "EX-C", role: "address" },
+    ],
+  };
+  const diff = compareItems(one, two);
+  assert.deepEqual(diff.fields.map((row) => [row.name, row.status]), [
+    ["identity.address.1", "same"],
+    ["identity.address.2", "changed"],
+  ]);
+  assert.equal(diff.fields[0].a.value, "EX-A");
+  assert.equal(diff.fields[1].a.value, "EX-B");
+  assert.equal(diff.fields[1].b.value, "EX-C");
+});
+
 test("packet diff bounds a huge byte shift to the frame sizes", async () => {
   const { hexDiff } = await load("core/packet-diff.js");
   const started = performance.now();

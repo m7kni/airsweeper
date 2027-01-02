@@ -52,29 +52,60 @@ def _recording() -> data.Recording:
     return rec
 
 
-def _load(viewer: Viewer) -> tuple[str, list[str], list[str]]:
+def _identity_recording() -> data.Recording:
+    rec = data.Recording(
+        "packet-identities", "EX-Ident", datetime(2026, 4, 1, tzinfo=UTC), data.SENSOR
+    )
+    for second, sender, destination in (
+        (20, "EX-MS1", "EX-MS2"),
+        (21, "EX-MS1", "EX-MS3"),
+    ):
+        rec.heard(
+            "meshtastic", second, snr_db=10,
+            decoded={
+                "type": "PHY frame", "source": sender, "destination": destination,
+                "packet_id": 11, "frame_hex": "aabbccdd",
+            },
+            parties=[
+                {"scheme": "meshtastic", "value": sender, "role": "sender"},
+                {"scheme": "meshtastic", "value": destination, "role": "receiver"},
+            ],
+        )  # fmt: skip
+    return rec
+
+
+def _keys(viewer: Viewer, uid: str, protocol: str) -> list[str]:
+    return [
+        key
+        for (key,) in viewer.pg.execute(
+            """SELECT e.event_key FROM radio.event e
+            JOIN radio.recording r ON r.id=e.recording_id
+            JOIN radio.protocol p ON p.id=e.protocol_id
+            WHERE r.uid=%s AND p.name=%s ORDER BY e.t,e.uid""",
+            (uid, protocol),
+        ).fetchall()
+    ]
+
+
+def _load(viewer: Viewer) -> tuple[str, list[str], list[str], str, list[str]]:
     rec = _recording()
+    identity = _identity_recording()
     with TemporaryDirectory() as folder:
-        path = Path(folder) / "packet-diff.db"
-        with listen_store.run(path, {}) as (db, run):
-            listen_store.insert(db, run, data.AUDIO, rec.rows, rec.source)
-        listen_search.sync(viewer.pg, path)
+        for made in (rec, identity):
+            path = Path(folder) / f"{made.name}.db"
+            with listen_store.run(path, {}) as (db, run):
+                listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
+            listen_search.sync(viewer.pg, path)
     prepare(viewer)
     uid = rec.source["uid"][:32]
-
-    def keys(protocol: str) -> list[str]:
-        return [
-            key
-            for (key,) in viewer.pg.execute(
-                """SELECT e.event_key FROM radio.event e
-                JOIN radio.recording r ON r.id=e.recording_id
-                JOIN radio.protocol p ON p.id=e.protocol_id
-                WHERE r.uid=%s AND p.name=%s ORDER BY e.t,e.uid""",
-                (uid, protocol),
-            ).fetchall()
-        ]
-
-    return uid, keys("meshtastic"), keys("lora")
+    ident_uid = identity.source["uid"][:32]
+    return (
+        uid,
+        _keys(viewer, uid, "meshtastic"),
+        _keys(viewer, uid, "lora"),
+        ident_uid,
+        _keys(viewer, ident_uid, "meshtastic"),
+    )
 
 
 def _check_diff(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
@@ -132,6 +163,24 @@ def _check_diff(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
     bits_b = "".join(f"{byte:08b}" for byte in bytes.fromhex("aabbccde"))
     expect(bench.locator('textarea[aria-label="Sliced bits"]')).to_have_value(bits_a)
     expect(bench.locator('textarea[aria-label="Comparison bits"]')).to_have_value(bits_b)
+
+
+def _check_identity_diff(page: Page, viewer: Viewer, uid: str, keys: list[str]) -> None:
+    first, second = keys
+    visit(page, viewer, f"#/compare?key={first}&recording={uid}&other={second}&second={uid}")
+    expect(
+        page.get_by_role("navigation", name="Compare views").get_by_role("link", name="Packet diff")
+    ).to_have_attribute("aria-current", "page")
+    sender = page.locator('tr[data-field="identity.sender"]')
+    expect(sender).to_contain_text("Same")
+    expect(sender).to_contain_text("EX-MS1 on Meshtastic node")
+    receiver = page.locator('tr[data-field="identity.receiver"]')
+    expect(receiver).to_contain_text("Changed")
+    expect(receiver).to_contain_text("EX-MS2 on Meshtastic node")
+    expect(receiver).to_contain_text("EX-MS3 on Meshtastic node")
+    page.get_by_role("button", name="Changed only", exact=True).click()
+    expect(sender).to_have_count(0)
+    expect(receiver).to_be_visible()
 
 
 def _check_shortcut(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
@@ -209,15 +258,16 @@ def _check_bursts(page: Page, viewer: Viewer, uid: str, burst: list[str]) -> Non
 
 
 def check(page: Page, viewer: Viewer) -> None:
-    uid, mesh, burst = _load(viewer)
+    uid, mesh, burst, ident_uid, ident = _load(viewer)
     _check_diff(page, viewer, uid, mesh)
+    _check_identity_diff(page, viewer, ident_uid, ident)
     _check_shortcut(page, viewer, uid, mesh)
     _check_sequence(page, viewer, uid, mesh)
     _check_bursts(page, viewer, uid, burst)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
-    uid, mesh, _burst = _load(viewer)
+    uid, mesh, _burst, _ident_uid, _ident = _load(viewer)
     hop1, hop2, _hop4 = mesh
     page.goto(f"{viewer.url}#/compare?key={hop1}&recording={uid}&other={hop2}&second={uid}")
     views = page.get_by_role("navigation", name="Compare views")
