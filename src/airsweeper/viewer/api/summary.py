@@ -428,7 +428,7 @@ async def pairs(conn: AsyncConnection, values: dict[str, Any]) -> list[dict[str,
                     JOIN matching m ON m.event_id=g.id AND m.id IN (sender,receiver)) x
                 GROUP BY 1,2,3 ORDER BY day DESC,{order},sender,receiver LIMIT %(limit)s OFFSET %(offset)s) f
             JOIN radio.party a ON a.id=f.sender JOIN radio.party b ON b.id=f.receiver
-            WHERE a.scheme<>b.scheme OR a.value<>b.value
+            WHERE a.scheme<>b.scheme OR a.value<>b.value OR a.network<>b.network
             ORDER BY f.day DESC,f.{order},a.id,b.id""",
             values,
         )

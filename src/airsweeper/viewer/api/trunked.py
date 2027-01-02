@@ -203,6 +203,7 @@ def _scope(
                 conditions.append(
                     f"EXISTS(SELECT FROM event_party x WHERE x.event_id=e.id AND x.party_id IN ({person}) OFFSET 0)"
                 )
+    values["public"] = not any(values.get(f"{name}_network") for name in _ID_FILTERS)
     if pair:
         directed = " AND ".join(pair)
         direction: LiteralString = "sender<>recipient"
@@ -212,11 +213,8 @@ def _scope(
         conditions.append(
             f"({direction} AND {directed})"
             if hourly
-            else f"EXISTS(SELECT FROM ({hours.people(monthly)}) pair WHERE {direction} AND {directed})"
+            else f"EXISTS(SELECT FROM ({hours.people(monthly, scoped=not values['public'])}) pair WHERE {direction} AND {directed})"
         )
-    values["public"] = not any(
-        values.get(f"{name}_network") for name in ("group", "sender", "recipient")
-    )
     return " AND ".join(conditions), values
 
 
@@ -863,6 +861,7 @@ async def _rank(
             FROM counted JOIN {_lookup(values)} a ON a.id=sender JOIN {_lookup(values)} b ON b.id=recipient
             GROUP BY 1,2,3,4,5,6,counted.kind
             HAVING a.scheme<>b.scheme OR a.value<>b.value
+                OR (CASE WHEN %(public)s THEN '' ELSE a.network END)<>(CASE WHEN %(public)s THEN '' ELSE b.network END)
             ORDER BY {order},a.scheme,a.value,network,b.scheme,b.value,to_network,counted.kind
             LIMIT %(most)s""",
             values,
@@ -900,11 +899,7 @@ async def _counts(
     asked = request.query_params
     extra = _META.keys() - {"slot", "kind", "frame", "activity"}
     # Stored direction endpoints are public ids, so a scoped party filter must walk events.
-    scoped_party = bool(
-        values.get("group_network")
-        or values.get("sender_network")
-        or values.get("recipient_network")
-    )
+    scoped_party = any(values.get(f"{name}_network") for name in _ID_FILTERS)
     if (
         not scoped_party
         and not any(asked.get(name) for name in ("after", "before", "through"))
@@ -982,7 +977,7 @@ async def _counts(
         detail = f",{hours.activity(monthly)} AS activity"
     elif view in ("overview", "groups", "handsets", "pairs", "affiliations"):
         detail = ",people.*"
-        join = f"CROSS JOIN LATERAL ({hours.people(monthly)}) people"
+        join = f"CROSS JOIN LATERAL ({hours.people(monthly, scoped=not values.get('public', True))}) people"
     return (
         f"""WITH scoped AS (SELECT e.t AS first_t,e.t AS last_t,1 AS n,e.freq_hz,
         e.kind,e.encrypted,e.frame_type,%(systems)s::jsonb->>p.name AS system{detail}

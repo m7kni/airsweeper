@@ -113,7 +113,8 @@ def _winner(where: LiteralString) -> LiteralString:
 
 # A representative party keeps the compact hourly format. Resolve direction only
 # after combining all of a public identity's roles on this particular item.
-def people(monthly: bool) -> LiteralString:
+def people(monthly: bool, *, scoped: bool = False) -> LiteralString:
+    group = "p.id" if scoped else "p.scheme,p.value"
     return f"""SELECT (SELECT array_agg(DISTINCT x.party_id ORDER BY x.party_id)
             FROM event_party x JOIN party p ON p.id=x.party_id
             WHERE x.event_id=e.id AND {WHO}) AS who,
@@ -121,7 +122,7 @@ def people(monthly: bool) -> LiteralString:
         CASE WHEN count(*) FILTER (WHERE receives)=1 THEN min(person) FILTER (WHERE receives) END AS recipient
         FROM (SELECT min(x.party_id) AS person,bool_or({SEND}) AS sends,bool_or({receive(monthly)}) AS receives
             FROM event_party x JOIN party p ON p.id=x.party_id
-            WHERE x.event_id=e.id AND {WHO} GROUP BY p.scheme,p.value) named"""
+            WHERE x.event_id=e.id AND {WHO} GROUP BY {group}) named"""
 
 
 def _stable(monthly: bool) -> LiteralString:

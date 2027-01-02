@@ -607,6 +607,43 @@ def test_directory_directions_and_networks(world: World) -> None:
     )
 
 
+def test_scoped_pairs_keep_same_value_across_networks(world: World) -> None:
+    made = data.Recording(
+        "cross-network-pair", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    made.heard(
+        "dmr",
+        1,
+        decoded={"type": "control"},
+        parties=[
+            {"scheme": "dmr-radio", "network": "one", "value": "EX-A", "role": "sender"},
+            {"scheme": "dmr-radio", "network": "three", "value": "EX-A", "role": "receiver"},
+        ],
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    span = {"from": "2025-01-01T00:00:00Z", "to": "2025-01-01T01:00:00Z"}
+    assert get(client, "pairs", **span)["pairs"] == []
+    [pair] = get(client, "pairs", identity="dmr-radio:one:EX-A", **span)["pairs"]
+    assert (pair["from"]["id"], pair["to"]["id"], pair["events"]) == (
+        "dmr-radio:one:EX-A",
+        "dmr-radio:three:EX-A",
+        1,
+    )
+    trunked = client.get(
+        "/api/v1/trunked/summary",
+        params={"view": "pairs", "radio": "dmr-radio:one:EX-A"},
+    )
+    assert trunked.status_code == 200, trunked.text
+    [tpair] = trunked.json()["rows"]
+    assert (tpair["from"]["id"], tpair["to"]["id"], tpair["events"]) == (
+        "dmr-radio:one:EX-A",
+        "dmr-radio:three:EX-A",
+        1,
+    )
+
+
 def test_directory_keeps_ysf_endpoints_ahead_of_relays(world: World) -> None:
     made = data.Recording("relays", "EX-Receiver", datetime(2025, 1, 1, tzinfo=UTC), data.TRUNKED)
     made.heard(
