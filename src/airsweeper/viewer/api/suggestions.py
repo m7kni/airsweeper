@@ -126,15 +126,34 @@ async def overview(request: Request) -> JSONResponse:
     """Count open name candidates, including background evidence, without returning their content."""
     count = 0
     more = False
+    page = _MAX_COUNT + 1
     async with tables(request.app.state.db.read(2)) as conn:
         if await refresh.existing(conn, "viewer.open_candidate"):
-            rows = await conn.execute(
-                "SELECT subject FROM viewer.open_candidate LIMIT %s", (_MAX_COUNT + 1,)
-            )
-            subjects = [subject async for (subject,) in rows]
-            saved = await match.names(conn, subjects)
-            count = sum(1 for subject in subjects if match.name_aliases(subject)[0] not in saved)
-            more = len(subjects) > _MAX_COUNT or count > _MAX_COUNT
+            after: UUID | None = None
+            while True:
+                if after is None:
+                    rows = await conn.execute(
+                        "SELECT id,subject FROM viewer.open_candidate ORDER BY id LIMIT %s",
+                        (page,),
+                    )
+                else:
+                    rows = await conn.execute(
+                        "SELECT id,subject FROM viewer.open_candidate WHERE id>%s ORDER BY id LIMIT %s",
+                        (after, page),
+                    )
+                batch = await rows.fetchall()
+                if not batch:
+                    break
+                saved = await match.names(conn, [subject for _, subject in batch])
+                for _, subject in batch:
+                    if match.name_aliases(subject)[0] not in saved:
+                        count += 1
+                        if count > _MAX_COUNT:
+                            more = True
+                            break
+                if more or len(batch) < page:
+                    break
+                after = batch[-1][0]
     reply = {"open_count": min(count, _MAX_COUNT)}
     return JSONResponse(reply | ({"more": True} if more else {}))
 
@@ -209,14 +228,18 @@ async def refuse(request: Request) -> JSONResponse:
     async with tables(request.app.state.db.edit()) as conn:
         await store.lock(conn)
         rows = await conn.execute(
-            "SELECT fingerprint FROM viewer.open_candidate WHERE id=ANY(%s)", (list(chosen),)
+            "SELECT subject,fingerprint FROM viewer.open_candidate WHERE id=ANY(%s)",
+            (list(chosen),),
         )
-        fingerprints = await rows.fetchall()
-        if len(fingerprints) != len(chosen):
+        found = await rows.fetchall()
+        if len(found) != len(chosen):
+            raise _stale()
+        saved = await match.names(conn, [subject for subject, _ in found])
+        if any(match.name_aliases(subject)[0] in saved for subject, _ in found):
             raise _stale()
         await conn.execute(
             "INSERT INTO viewer.name_refusal SELECT DISTINCT unnest(%s::text[])",
-            ([fingerprint for (fingerprint,) in fingerprints],),
+            ([fingerprint for _, fingerprint in found],),
         )
     return JSONResponse({"refused": len(chosen)})
 
@@ -241,6 +264,8 @@ async def decide(request: Request) -> JSONResponse:
             raise _stale()
         subject, fingerprint, proposal = row
         if action == "refuse":
+            if match.name_aliases(subject)[0] in await match.names(conn, [subject]):
+                raise _stale()
             await conn.execute("INSERT INTO viewer.name_refusal VALUES(%s)", (fingerprint,))
             return JSONResponse({"refused": True})
         if proposal["context_only"]:

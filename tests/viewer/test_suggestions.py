@@ -3,9 +3,11 @@
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from psycopg.types.json import Jsonb
 
 from airsweeper import cli, listen_search, listen_store
+from airsweeper.viewer.api import suggestions as suggestions_api
 from tests.test_suggest_names import CLEAR, FIRST, MISSING, TIED, proposals
 from tests.viewer import data
 from tests.viewer.data import calls
@@ -231,6 +233,102 @@ def test_review_queue_pages_past_alias_named_targets(world: World) -> None:
         f"channel:nxdn96:{hz}" for hz in [open_hz, *extra_hz[:199]]
     ]
     assert reply["more"] is True
+
+
+def test_overview_pages_past_alias_named_candidates(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(suggestions_api, "_MAX_COUNT", 3)
+    client = world.browser()
+    assert client.get(PATH + "/overview").json() == {"open_count": 0}
+
+    # Five candidates across four targets (exceeding the 4-row batch limit), all
+    # closed by saved names under the canonical protocol spelling.
+    alias_rows = [
+        {
+            "channel": {"protocol": "nxdn96", "hz": 453_000_000},
+            "uses": 100,
+            "candidates": [candidate("EX Alias One"), candidate("EX Alias Two")],
+        },
+        *[
+            {
+                "channel": {"protocol": "nxdn96", "hz": 453_001_000 + index * 1000},
+                "uses": 90 - index,
+                "candidates": [candidate(f"EX Alias {index + 3}")],
+            }
+            for index in range(3)
+        ],
+    ]
+    saved = [f"channel:nxdn:{453_000_000 + index * 1000}" for index in range(4)]
+    open_rows = [
+        {
+            "channel": {"protocol": "nxdn96", "hz": 454_000_000},
+            "uses": 5,
+            "candidates": [candidate("EX Open One"), candidate("EX Open Two")],
+        }
+    ]
+    assert import_file(world, [*alias_rows, *open_rows]) == cli.OK
+    # Place all five alias-named candidates ahead of the open ones in primary-key order
+    # so the first SQL batch of four rows contains only excluded alias rows.
+    for index, (cid,) in enumerate(
+        world.pg.execute(
+            """SELECT id FROM viewer.name_candidate
+            WHERE subject LIKE 'channel:nxdn96:453%' ORDER BY subject,priority"""
+        ).fetchall(),
+        1,
+    ):
+        world.pg.execute(
+            "UPDATE viewer.name_candidate SET id=%s WHERE id=%s",
+            (f"00000000-0000-0000-0000-00000000000{index}", cid),
+        )
+    for index, (cid,) in enumerate(
+        world.pg.execute(
+            """SELECT id FROM viewer.name_candidate
+            WHERE subject='channel:nxdn96:454000000' ORDER BY priority"""
+        ).fetchall(),
+        1,
+    ):
+        world.pg.execute(
+            "UPDATE viewer.name_candidate SET id=%s WHERE id=%s",
+            (f"ffffffff-ffff-ffff-ffff-fffffffffff{index}", cid),
+        )
+    world.pg.execute(
+        """INSERT INTO viewer.edit(kind,subject,source,value)
+        SELECT 'name',s,'hand',to_jsonb('Example Saved'::text)
+        FROM unnest(%s::text[]) AS s""",
+        (saved,),
+    )
+
+    # All five earlier alias-named candidates must be skipped without hiding open ones.
+    assert client.get(PATH + "/overview").json() == {"open_count": 2}
+
+    # Exact cap boundary: 3 actionable candidates is not capped.
+    exact = {
+        "channel": {"protocol": "nxdn96", "hz": 454_001_000},
+        "uses": 4,
+        "candidates": [candidate("EX Open Three")],
+    }
+    assert import_file(world, [exact]) == cli.OK
+    assert client.get(PATH + "/overview").json() == {"open_count": 3}
+
+    # One more actionable candidate crosses the cap and sets more=True.
+    over = {
+        "channel": {"protocol": "nxdn96", "hz": 454_002_000},
+        "uses": 3,
+        "candidates": [candidate("EX Open Four")],
+    }
+    assert import_file(world, [over]) == cli.OK
+    assert client.get(PATH + "/overview").json() == {"open_count": 3, "more": True}
+
+    # Refusing a candidate already closed under a sibling alias fails as stale
+    # without recording a refusal.
+    alias_candidate = world.pg.execute(
+        "SELECT id::text FROM viewer.name_candidate WHERE subject=%s ORDER BY priority LIMIT 1",
+        ("channel:nxdn96:453000000",),
+    ).fetchone()[0]
+    assert client.post(PATH + "/" + alias_candidate, json={"action": "refuse"}).status_code == 409
+    assert client.post(PATH + "/refuse", json={"ids": [alias_candidate]}).status_code == 409
+    assert world.pg.execute("SELECT count(*) FROM viewer.name_refusal").fetchone() == (0,)
 
 
 def test_recent_call_preview_withholds_protected_words(world: World) -> None:
