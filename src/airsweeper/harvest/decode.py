@@ -1325,10 +1325,15 @@ def _scan(
                 )
                 needs[req.tuning] = max(needs.get(req.tuning, 0.0), ctx.ahead)
         job.phase("process")
+        planned = satellite.routes(work)
         tracks = {
             req: [satellite.Track(link, staging) for link in links]
-            for req, links in satellite.routes(work).items()
+            for req, links in planned.items()
         }
+        untracked = satellite.untracked(work, planned)
+        for req, collector in untracked.items():
+            tracks[req] = [collector]
+        whole = set(untracked)
 
         # A pass can need neighbouring cuts that backfill did not select.
         # Only publish packets that belong to requested samples.
@@ -1483,7 +1488,8 @@ def _scan(
                 track.link
                 for req in by_tune[tune]
                 for track in tracks.get(req, ())
-                if track.link["start"] < stop / meta.rate_hz
+                if isinstance(track, satellite.Track)
+                and track.link["start"] < stop / meta.rate_hz
                 and track.link["end"] > channel.times[0].start
             ]
             encoded = raw
@@ -1492,7 +1498,12 @@ def _scan(
                 and work.retain
                 and work.cache_limit
                 and not work.saved
-                and (forced or passes or sampled(work, tune, minute))
+                and (
+                    forced
+                    or passes
+                    or sampled(work, tune, minute)
+                    or any(r in whole for r in by_tune[tune])
+                )
                 and (
                     not any(r.decoder in signalling.BROADCAST for r in by_tune[tune])
                     or any(
@@ -1624,7 +1635,16 @@ def _scan(
                                 starts = follow(request, track.feed(channel))
                                 tracked_hit |= any(first <= a < stop for a in starts)
                         elif name.startswith("packet-") and name[7:] in SATELLITE_VARIANTS:
-                            raw = satellite.read(channel, name[7:], staging)
+                            satellite_mode = name[7:]
+                            band_context = (
+                                {
+                                    "centre": channel.candidate.centre_hz,
+                                    "band_width": channel.candidate.width_hz,
+                                }
+                                if satellite_mode == "iridium"
+                                else {}
+                            )
+                            raw = satellite.read(channel, satellite_mode, staging, **band_context)
                             out = events.packet_events(meta, channel, name, work.retain, raw)
                         elif name in signalling.MODULES:
                             if name in signalling.BROADCAST:
@@ -1895,6 +1915,7 @@ def _scan(
                             or present
                             or best
                             or (request in tracks and passes)
+                            or request in whole
                             or (name == "observe" and not work.gated)
                         ):
                             if not work.saved and request not in metadata_only:

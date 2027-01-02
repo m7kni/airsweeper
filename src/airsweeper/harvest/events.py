@@ -53,13 +53,27 @@ ANALOGUE = {
 }
 
 
+_POWER_BLOCK = 1 << 20
+
+
+def _mean_power(iq) -> float:
+    """Mean squared magnitude without materialising a whole-recording envelope."""
+    if not iq.size:
+        return 0.0
+    total = 0.0
+    for start in range(0, iq.size, _POWER_BLOCK):
+        part = iq[start : start + _POWER_BLOCK]
+        total += float(np.sum(np.abs(part) ** 2, dtype=np.float64))
+    return total / iq.size
+
+
 def annotate(
     rows: list[Event], channel: Channel, decoder: str, build: str, first: int, stop: int, rate: int
 ) -> None:
     """Keep window estimates distinct from any reader's frame measurements."""
     if not rows:
         return
-    level = 10 * math.log10(max(float(np.mean(channel.envelope**2)), 1e-20))
+    level = 10 * math.log10(max(_mean_power(channel.iq), 1e-20))
     for _, row in rows:
         row.update(
             decoder=decoder,
@@ -588,7 +602,11 @@ def _packets(
             )
     elif mode == "iridium":
         raw = listen_fields.packets(
-            channel.iq, channel.rate_hz, mode, centre=channel.candidate.centre_hz
+            channel.iq,
+            channel.rate_hz,
+            mode,
+            centre=channel.candidate.centre_hz,
+            band_width=channel.candidate.width_hz,
         )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode, partials=retain)
@@ -711,8 +729,14 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
         reports = ((packet_mode, delay, check, fields) for delay, check, fields in raw)
     output: list[Event] = []
     copies: dict[tuple[int, str], int] = {}
+    iridium_indices: dict[int, int] = {}
     for index, (mode, delay, check, decoded) in enumerate(reports):
         item = stamp(meta, channel, mode, decoder, delay)
+        if mode == "iridium" and "burst_frequency_hz" in decoded:
+            # Distinct carriers can carry the same parser timestamp.
+            at = item["sample_offset"]
+            item["event_index"] = iridium_indices.get(at, 0)
+            iridium_indices[at] = item["event_index"] + 1
         if "partial_decode" in decoded:
             # Partial packet readers supply an envelope rather than bare data.
             # The channel owns provenance. Validate before the checkpoint.
@@ -843,15 +867,18 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
         for field in ("width_hz", "duration_s", "snr_db", "level_db"):
             if isinstance(decoded.get(field), (int, float)):
                 item[field] = decoded[field]
+        position = decoded.get("position_format")
+        if mode == "iridium" and check:
+            position = "iridium"
         if (
             retain
             and check
-            and decoded.get("position_format")
+            and position
             and all(decoded.get(k) is not None for k in ("latitude", "longitude"))
         ):
             item.update(
-                format=decoded["position_format"],
-                mode=decoded["position_format"],
+                format=position,
+                mode=position,
                 latitude=decoded["latitude"],
                 longitude=decoded["longitude"],
             )

@@ -60,7 +60,7 @@ class Orbcomm:
     def wants(self, candidate: Candidate) -> bool:
         return (
             137_000_000 <= candidate.centre_hz <= 138_000_000
-            and 3000 <= candidate.width_hz <= 15000
+            and 3000 <= candidate.width_hz <= 25000
             and candidate.longest_s >= 1.04
         )
 
@@ -75,20 +75,33 @@ class Orbcomm:
             if symbols.size <= FRAME + SYNC:
                 continue
             steps = symbols[1:] * symbols[:-1].conj()
-            # Squaring collapses the two opposite turns onto one line. Its angle
-            # tracks the residual tuning error without needing carrier lock.
-            axis = np.mean(steps**2)
+            # Squaring collapses the two opposite turns onto one line. Follow
+            # that line through a Doppler sweep before slicing the data.
             power = np.mean(np.abs(steps) ** 2)
-            # Accept up to a half survey bin of centre error (600 Hz at
-            # this rate) but not a centred BPSK signal or a weak axis.
-            if axis.real >= 0 or abs(axis) <= 0.4 * power:
+            block = 32
+            count = steps.size // block
+            if count < 2 or power <= 0:
                 continue
-            aligned = steps * np.exp(-0.5j * np.angle(-axis))
+            blocks = (steps**2)[: count * block].reshape(count, block).mean(axis=1)
+            strength = float(np.mean(np.abs(blocks)) / power)
+            if strength <= 0.4:
+                continue
+            theta = np.unwrap(np.angle(-blocks))
+            centres = (np.arange(count) + 0.5) * block
+            x = np.arange(steps.size)
+            phase = np.interp(x, centres, theta)
+            before, after = x < centres[0], x > centres[-1]
+            phase[before] = theta[0] + (theta[1] - theta[0]) / block * (x[before] - centres[0])
+            phase[after] = theta[-1] + (theta[-1] - theta[-2]) / block * (x[after] - centres[-1])
+            aligned = steps * np.exp(-0.5j * phase)
+            # Reject BPSK and other real-turn signals, not just weak axes.
+            if np.mean(np.abs(aligned.imag)) <= 0.5 * np.mean(np.abs(aligned)):
+                continue
             if _paired(aligned.imag > 0):
                 yield Evidence(
                     "orbcomm",
                     Certainty.MEASURED,
-                    float(min(1.0, abs(axis) / power)),
+                    min(1.0, strength),
                     {"rate": RATE, "frame_ms": 1000, "carries": "data"},
                 )
                 return

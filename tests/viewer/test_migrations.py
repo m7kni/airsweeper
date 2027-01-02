@@ -260,7 +260,7 @@ def test_upgrade_refreshes_stored_directions(
         {"scheme": "example", "value": "EX-Old-B", "role": "receiver"},
     ])  # fmt: skip
     recording, deleted = (UUID(made.source["uid"][:32]) for made in (kept, gone))
-    direct = {"parties", "trunked", "trunked-totals", "search"}
+    direct = {"parties", "trunked", "search"}
 
     with monkeypatch.context() as old:
         old.setattr(migrate, "_FOLDER", prior)
@@ -355,7 +355,7 @@ def test_upgrade_refreshes_stored_directions(
     assert search.status_code == 200, search.text
     assert [item["type"] for item in search.json()["items"]] == ["dab"]
     settled = stamps()
-    for step in ("receptions", "text-coverage", "devices-v5", "viewer-days", "trunked-totals"):
+    for step in ("receptions", "text-coverage", "devices-v5", "viewer-days", "trunked-totals-v2"):
         assert settled[recording, step][3] > before[recording, step][3], step
     assert settled[recording, "unknown"] == before[recording, "unknown"]
     assert not any(rec == deleted for rec, _ in settled)

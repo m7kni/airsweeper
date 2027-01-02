@@ -454,7 +454,7 @@ def test_whole_archive_rankings_survive_replacement_and_removal(
         catch_up(world)
     waiting_for_hours = ask(client, "summary")
     assert waiting_for_hours["pending"] == 1 and waiting_for_hours["frames"] == frames
-    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step='trunked-totals'")
+    world.pg.execute("UPDATE viewer_derived.loaded SET retry=now() WHERE step='trunked-totals-v2'")
     catch_up(world)
     assert ask(client, "summary")["frames"] == frames + 2
     remove(world, "extra")
