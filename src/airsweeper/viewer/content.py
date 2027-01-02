@@ -47,7 +47,7 @@ WEAK: LiteralString = f"({_DEFAULT_KEY} OR {_SCRAMBLED} OR {_OBFUSCATED})"
 METER_PROTOCOLS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
 SECURED: LiteralString = f"""(coalesce(e.fields#>>'{{decoded,security_mode}}',
     e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$' AND NOT {WEAK})"""
-_METER_SECURED: LiteralString = f"""(e.protocol_id IN (SELECT id FROM protocol WHERE name IN
+_METER_SECURED: LiteralString = f"""(e.protocol_id IN (SELECT id FROM radio.protocol WHERE name IN
     ('mbus-2400','mbus-n-b','wmbus','wmbus-c','wmbus-t','wize-ld1200')) AND {SECURED})"""
 # A message can also have only a protected body. The fields of the decoder say so, and not the
 # column. Written so that the indexes of the search copy find such messages among millions.
