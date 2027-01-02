@@ -907,6 +907,8 @@ airsweeper cluster-plan scan/catalogue.db --reader packet-pocsag --output jobs.j
 
 The preview is the plan. Treat it as private. Standard error explains the
 estimates and exclusions, counting recordings from one in name order.
+The planner leaves out a recording if a detector failed during its scan, or
+crashed and was left out. Fix the cause, then [analyse it again](#analyse-again).
 For each named signal, the planner includes the channel detectors that declare
 the type and adds readers for calls, messages or measurements. For example,
 POCSAG gets both the detector and the packet reader. Broadcast FM, DAB and
