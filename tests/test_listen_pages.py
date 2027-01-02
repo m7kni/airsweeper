@@ -66,7 +66,7 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     assert any((item["decoded"].get("text") or "").startswith(paging.TEXT) for item in items)
     output = capsys.readouterr()
     for item in items:
-        assert item["decoder"] == "listen_paging" and item["decoder_version"] == 6
+        assert item["decoder"] == "listen_paging" and item["decoder_version"] == 7
         fields = item["decoded"]
         assert fields["time_basis"] == ("frame" if mode == "flex" else "address")
         assert 0 < item["sample_offset"] < iq.size and 0 < fields["time_window_s"] <= 1
@@ -350,7 +350,7 @@ def test_flex_viewer_replay_only_its_own_checked_phase(monkeypatch, has_good_pha
     monkeypatch.setattr(listen_paging.subprocess, "run", external)
     iq, _ = paging.continuous_pages("flex", 2)
     texts = listen_paging.flex_clip_text(iq, paging.RATE, "multimon-ng")
-    assert texts == (("good",) if has_good_phase else ())
+    assert texts == (("TEST1 CALL 5550142", "good") if has_good_phase else ("TEST1 CALL 5550142",))
 
 
 def test_unchecked_page_not_recorded_as_a_checked_message(tmp_path):
@@ -507,7 +507,13 @@ def test_continuous_pages(mode, seconds):
     def times(rows):
         return [at for at, check, row in rows if check and row["text"].startswith(paging.TEXT)]
 
-    assert times(listen_paging.read(iq, rate, mode)[0]) == pytest.approx(expected, abs=0.005)
+    heard = times(listen_paging.read(iq, rate, mode)[0])
+    assert heard[: len(expected)] == pytest.approx(expected, abs=0.005)
+    if mode == "flex":
+        # A frame cut by the recording edge still yields its complete early page.
+        assert len(heard) in (len(expected), len(expected) + 1)
+    else:
+        assert heard == pytest.approx(expected, abs=0.005)
 
     # The same pages must survive the harvest's window boundaries exactly once.
     history = PageJoin()
@@ -519,7 +525,11 @@ def test_continuous_pages(mode, seconds):
         cut = Channel(candidate, rate, part, intervals, 1e-6)
         rows, _ = listen_paging.read(part, rate, mode)
         recovered.extend(first + at for at in times(history.join(cut, mode, rows)))
-    assert recovered == pytest.approx(expected, abs=0.005)
+    assert recovered[: len(expected)] == pytest.approx(expected, abs=0.005)
+    if mode == "flex":
+        assert len(recovered) in (len(expected), len(expected) + 1)
+    else:
+        assert recovered == pytest.approx(expected, abs=0.005)
 
 
 @pytest.mark.parametrize("paging_gate,seconds", [(False, 4), (True, 22)])

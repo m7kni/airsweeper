@@ -12,7 +12,7 @@ from airsweeper.listen import calling, tones
 from airsweeper.synth import calling as call_wave
 from airsweeper.synth import srd
 from airsweeper.synth import tones as tone_wave
-from tests.calling_frames import fleet_extended, mdc_call
+from tests.calling_frames import fleet_extended, fleet_gps, mdc_call
 
 
 @pytest.fixture
@@ -100,6 +100,12 @@ def test_double_mdc_near_miss_and_noise(cut):
         [row] = calling.messages(iq, cut, 440000000)
         assert "parties" not in row["decoded"]
         assert "source" not in row["decoded"] and "destination" not in row["decoded"]
+        opcode_byte, argument_byte = bytes.fromhex(subcode)
+        assert (row["decoded"]["second_opcode"], row["decoded"]["second_argument"]) == (
+            opcode_byte,
+            argument_byte,
+        )
+        assert row["decoded"]["second_unit"] == 0x33
 
     # A checked double packet with the published rekey opcode is not clear calling data.
     word = mdc_call(0x35, 42, bytes.fromhex("86000000"), argument=0x89)
@@ -151,16 +157,95 @@ def test_fleetsync_extended_damaged_near_miss_and_noise(cut):
     ):
         assert not list(calling.messages(np.pad(call_wave.burst(invalid), 4800), cut, 440000000))
 
-    # Even printable bytes in the GPS form must not become text or positions.
-    for flags0, payload in ((0xF4, b"ABCD E"), (0, b"A\xffCD E")):
-        word = fleet_extended(1020, flags0=flags0, flags1=0x42, text=payload)
-        [row] = calling.messages(np.pad(call_wave.burst(word), 4800), cut, 440000000)
-        assert row["passed"] is True and row["decoded"]["frame_bits"] == 192
-        assert not {"text", "status", "latitude", "longitude"} & row["decoded"].keys()
+    # A GPS form without its eight checked blocks is truncated, not a page.
+    assert not list(
+        calling.messages(
+            np.pad(
+                call_wave.burst(fleet_extended(1020, flags0=0xF4, flags1=0x42, text=b"ABCD E")),
+                4800,
+            ),
+            cut,
+            440000000,
+        )
+    )
+    # Non-ASCII data keeps its checked payload bytes without becoming text.
+    payload = b"A\xffCD E"
+    word = fleet_extended(1020, flags1=0x42, text=payload)
+    [row] = calling.messages(np.pad(call_wave.burst(word), 4800), cut, 440000000)
+    assert row["passed"] is True and row["decoded"]["frame_bits"] == 192
+    assert row["decoded"]["payload_hex"] == payload.hex()
+    assert not {"text", "status", "latitude", "longitude"} & row["decoded"].keys()
 
     rng = np.random.default_rng(73)
     noise = (rng.standard_normal(48000) + 1j * rng.standard_normal(48000)).astype(np.complex64)
     assert not list(calling.messages(noise, cut, 440000000))
+
+
+def test_fleetsync_gps_position(cut):
+    latitude = 51 + 30.5 / 60
+    longitude = -(2 + 15.25 / 60)
+    word = fleet_gps(1020, latitude=latitude, longitude=longitude)
+    [row] = calling.messages(np.pad(call_wave.burst(word), 4800), cut, 440000000)
+    row = listen_metadata.normalise(row, "fleetsync", "messages")
+    decoded = row["decoded"]
+    assert row["passed"] is True and row["check"] == "CRC15 and even parity"
+    assert decoded["frame_bits"] == 512
+    assert decoded["position_format"] == "fleetsync-gps"
+    assert decoded["latitude"] == pytest.approx(latitude, abs=1e-5)
+    assert decoded["longitude"] == pytest.approx(longitude, abs=1e-5)
+    assert decoded["speed_kmh"] == pytest.approx(12.5, abs=0.01)
+    assert decoded["course_deg"] == pytest.approx(90.5)
+    assert decoded["payload_hex"]
+    assert {(p["role"], p["value"]) for p in row["parties"]} == {
+        ("sender", "102/1020"),
+        ("receiver", "102/1022"),
+    }
+    damaged = fleet_gps(1020).copy()
+    damaged[32 + 4 * 64 + 50] ^= 1
+    assert not list(calling.messages(np.pad(call_wave.burst(damaged), 4800), cut, 440000000))
+
+
+@pytest.mark.parametrize("opcode", [0x00, 0x07, 0x20, 0x22, 0x2B])
+def test_mdc_single_opcode_parties(cut, opcode):
+    block = call_wave._mdc_block(bytes([opcode, 0x80]) + (21).to_bytes(2))
+    iq = np.pad(call_wave.burst(call_wave._mdc_symbols(block)), 4800)
+    [row] = calling.messages(iq, cut, 440000000)
+    assert row["passed"] is True and row["decoded"]["opcode"] == opcode
+    assert {(p["role"], p["value"]) for p in row["decoded"]["parties"]} == {("sender", "21")}
+
+
+@pytest.mark.parametrize("mode", ["zvei", "ccir", "eea"])
+def test_variable_length_selcall_sequence(cut, mode):
+    from airsweeper.synth.base import fm
+
+    table, length = {
+        "zvei": (tone_wave.ZVEI, 0.07),
+        "ccir": (tone_wave.CCIR, 0.1),
+        "eea": (tone_wave.EEA, 0.04),
+    }[mode]
+    audio = np.r_[np.zeros(2400), tone_wave._five_tone("7351973", table, length), np.zeros(4800)]
+    iq = fm(audio * 2000, 48_000)
+    rows = [row for row in tones.messages(iq, cut, 440_000_000) if row["mode"] == mode]
+    assert [row["decoded"]["digits"] for row in rows] == ["7351973"]
+
+
+def test_separated_selcall_repeat_tone_emits_once(cut):
+    from airsweeper.synth.base import fm
+
+    digits = tone_wave._five_tone("73519", tone_wave.ZVEI, 0.07)
+    repeat = np.sin(
+        2
+        * np.pi
+        * tone_wave.ZVEI[tone_wave.REPEAT]
+        * np.arange(round(0.06 * tone_wave.RATE))
+        / tone_wave.RATE
+    )
+    audio = np.r_[
+        np.zeros(2400), digits, np.zeros(round(0.12 * tone_wave.RATE)), repeat, np.zeros(4800)
+    ]
+    iq = fm(audio * 2000, 48_000)
+    rows = [row for row in tones.messages(iq, cut, 440_000_000) if row["mode"] == "zvei"]
+    assert [row["decoded"]["digits"] for row in rows] == ["73519"]
 
 
 @pytest.mark.parametrize("mode", ["dtmf", "zvei", "ccir", "eea"])
