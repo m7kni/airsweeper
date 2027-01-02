@@ -1,11 +1,18 @@
 """Public O-QPSK synchronisation only. All signals are invented."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy as np
 import pytest
 
+from airsweeper.catalogue import Observed
+from airsweeper.examine import Examiner
 from airsweeper.model import Certainty
+from airsweeper.sigmf import Reader
 from airsweeper.synth import generators
-from airsweeper.synth.scene import Placement
+from airsweeper.synth.scene import Placement, mix, write_scene
+from airsweeper.taxonomy import load
 from tests.harness import analyse, assert_named, evidence
 
 
@@ -130,3 +137,68 @@ def test_header_controls(control: str) -> None:
     seen = analyse(placed, hz, 0.4, rate_hz=4000000, detectors=["ieee802154"])
     assert not any(f.error for o in seen for f in o.findings)
     assert any(evidence(o, "ieee802154") for o in seen) == (control == "valid")
+
+
+def _analyse_with_usable(
+    placements: list[Placement],
+    centre_hz: int,
+    seconds: float,
+    rate_hz: int,
+    usable_hz: int,
+    detectors: list[str] | None,
+) -> tuple[Observed, ...]:
+    iq = mix(placements, centre_hz, rate_hz, seconds, np.random.default_rng(1))
+    with TemporaryDirectory() as folder:
+        meta = write_scene(Path(folder), "scene", iq, centre_hz, rate_hz, usable_hz=usable_hz)
+        with Reader(Path(folder), meta) as reader:
+            examiner = Examiner(reader, only=detectors, taxonomy=load().uncapped())
+            return examiner.run().observations
+
+
+@pytest.mark.parametrize("usable_hz", [1_600_000, 1_660_000], ids=["80-percent", "83-percent"])
+def test_centred_channel_in_2msps_capture(usable_hz: int) -> None:
+    hz = 2_430_000_000
+    wave = generators()["ieee802154"]
+    seen = _analyse_with_usable(
+        [Placement(wave, hz, 15)],
+        hz,
+        0.5,
+        2_000_000,
+        usable_hz,
+        None,
+    )
+    visible = [o for o in seen if not o.inside]
+    assert not any(o.named.type in {"pulses", "comb-pulsed"} for o in visible), (
+        "centred 802.15.4 channel misnamed as pulsed interference"
+    )
+    channels = [o for o in visible if o.named.type == "ieee802154"]
+    assert channels, "centred 2.0 MS/s channel was not detected"
+    (channel,) = channels
+    assert channel.named.certainty == Certainty.MEASURED
+    assert channel.candidate.centre_hz == hz
+
+
+def test_delayed_bursts_in_long_capture() -> None:
+    hz = 2_430_000_000
+    start = 2.4
+    wave = generators()["ieee802154"]
+    seen = analyse(
+        [Placement(wave, hz, 15, start, 0.10)],
+        hz,
+        3.0,
+        rate_hz=4_000_000,
+        detectors=["ieee802154", "pulses", "pulsed-comb"],
+    )
+    visible = [o for o in seen if not o.inside]
+    channels = [o for o in visible if o.named.type == "ieee802154"]
+    assert channels, "delayed bursts were not attributed"
+    (channel,) = channels
+    spans = channel.candidate.spans
+    assert spans and all(s.start >= start for s in spans)
+    assert spans[-1].stop <= start + 0.10
+    assert not any(
+        o.named.type is None
+        and o.candidate.low_hz < hz + 1_000_000
+        and o.candidate.high_hz > hz - 1_000_000
+        for o in visible
+    ), "unknown fragments overlap the 802.15.4 channel"
