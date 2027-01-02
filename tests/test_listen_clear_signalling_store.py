@@ -122,3 +122,91 @@ def test_save_checked_nxdn_across_windows(tmp_path):
             (0x201, None, None, "LICH parity and CAC CRC16", 1),
         ], "saved NXDN assignment lost checked site context at the replay window boundary"
         assert abs(rows[0][-1] - 202_760) <= 20
+
+
+def test_save_nxdn_and_dpmr_clear_gps_positions(tmp_path):
+    import json
+
+    from tests.test_listen_clear_signalling import _dpmr_slow_frames, _nxdn_short_packet
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    nxdn_cut = _cut(tmp_path, "nxdn-gps")
+    nxdn_batch = decode_channel(
+        nxdn_cut,
+        440_000_000,
+        _nxdn_short_packet(b"\x83\0" + record),
+        "nxdn-data",
+        work=tmp_path,
+    )
+    gps_desc = (3 << 11) | (2 << 7) | (1 << 6) | 40
+    frames = [(2, gps_desc), (2, gps_desc)]
+    for index in range(0, 40, 2):
+        pair = record[index : index + 2]
+        frames.append((1, (pair[0] << 9) | pair[1]))
+    dpmr_cut = _cut(tmp_path, "dpmr-gps")
+    dpmr_batch = decode_channel(
+        dpmr_cut, 446_100_000, _dpmr_slow_frames(frames), "dpmr-data", work=tmp_path
+    )
+    cases = (
+        (
+            "nxdn-data",
+            nxdn_cut,
+            nxdn_batch,
+            "nxdn",
+            "LICH parity, block CRC and packet CRC32",
+        ),
+        ("dpmr-data", dpmr_cut, dpmr_batch, "dpmr", "paired CCH Hamming and CRC7"),
+    )
+    for mode, cut, batch, position_format, check in cases:
+        assert len(batch.positions) == 1
+        position = batch.positions[0]
+        assert (position["format"], position["check"], position["passed"]) == (
+            position_format,
+            check,
+            True,
+        )
+        assert (position["latitude"], position["longitude"]) == (10.25, -20.5)
+        assert any(
+            message["decoded"].get("latitude") == 10.25
+            and message["decoded"].get("longitude") == -20.5
+            for message in batch.messages
+        )
+        path = tmp_path / f"{mode}.db"
+        with listen_store.run(path, {}) as store:
+            listen_store.save_batch(store, tmp_path, cut.recording(), mode, vars(batch))
+            db, _ = store
+            positions = db.execute(
+                """SELECT p.format, m.check_kind, m.passed, p.latitude, p.longitude, m.protocol
+                FROM positions p JOIN messages m ON m.id=p.message WHERE p.format=?""",
+                (position_format,),
+            ).fetchall()
+            assert [tuple(row) for row in positions] == [
+                (position_format, check, 1, 10.25, -20.5, mode)
+            ]
+            messages = db.execute(
+                """SELECT m.check_kind, m.passed FROM messages m
+                WHERE m.protocol=? AND json_extract(m.fields,'$.decoded.latitude') IS NOT NULL""",
+                (mode,),
+            ).fetchall()
+            assert [tuple(row) for row in messages] == [(check, 1)]
+        output = tmp_path / f"{mode}.geojson"
+        assert (
+            listen_store.command(
+                [
+                    "query",
+                    "--database",
+                    str(path),
+                    "--kind",
+                    "positions",
+                    "--protocol",
+                    mode,
+                    "--format",
+                    "geojson",
+                    "--output",
+                    str(output),
+                ]
+            )
+            == 0
+        )
+        features = json.loads(output.read_text())["features"]
+        assert [feature["geometry"]["coordinates"] for feature in features] == [[-20.5, 10.25]]

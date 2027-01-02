@@ -11,7 +11,7 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
-VERSION = 7
+VERSION = 8
 
 # Baud, RAN and polarity identify the candidate; each value keeps the sample
 # index within the cut, carrier offset in Hz, checked Channel Access Information

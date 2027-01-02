@@ -263,11 +263,11 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
     [
         ("mpt", "8"),
         ("p25-data", "6"),
-        ("nxdn-data", "7"),
-        ("dpmr-data", "2"),
+        ("nxdn-data", "8"),
+        ("dpmr-data", "3"),
         ("edacs", "3"),
         ("smartnet", "2"),
-        ("m17-data", "3"),
+        ("m17-data", "4"),
     ],
 )
 def test_extended_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
@@ -323,11 +323,11 @@ def test_changed_reader_checkpoint_revisions():
 
     assert listen._reader_revision("p25-data") == p25.VERSION == 6
     assert listen._reader_revision("p25-1") == 1
-    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 7
-    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 2
+    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 8
+    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 3
     assert listen._reader_revision("edacs") == edacs.VERSION == 3
     assert listen._reader_revision("smartnet") == smartnet.VERSION == 2
-    assert listen._reader_revision("m17-data") == m17.VERSION == 3
+    assert listen._reader_revision("m17-data") == m17.VERSION == 4
     assert listen._reader_revision("mpt") == listen_mpt.VERSION == 8
     assert listen._reader_revision("dmr-data") == listen_dmr.VERSION == 16
     assert listen._reader_revision("fusion-data") == fusion.VERSION == 4

@@ -16,7 +16,7 @@ from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 from airsweeper.listen_aprs import report as aprs_report
 
-VERSION = 3
+VERSION = 4
 
 
 def _callsign(address: bytes) -> str:
@@ -157,6 +157,8 @@ def _packet(symbols: radio.Symbols, hit: radio.Hit) -> dict | None:
                 )
                 if packet.aprs and (report := aprs_report(packet.info, destination)) is not None:
                     fields["report"] = report
+                    if "text" in report:
+                        fields["text"] = report["text"]
                     if receiver := report.get("receiver"):
                         recipient = {
                             "scheme": "callsign",

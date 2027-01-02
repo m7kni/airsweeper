@@ -225,14 +225,36 @@ def test_m17_aprs_addressed_message_recipient_party_persists(tmp_path):
     )
     with closing(sqlite3.connect(path)) as db:
         rows = db.execute(
-            "select fields from messages where protocol='m17' and passed=1 "
+            "select fields,text from messages where protocol='m17' and passed=1 "
             "and json_extract(fields,'$.decoded.type')='packet'"
         ).fetchall()
-    (fields,) = rows
-    stored = json.loads(fields[0])
+    (fields, text) = rows[0]
+    stored = json.loads(fields)
     recipient = {"scheme": "callsign", "role": "receiver", "value": "TEST3"}
     for parties in (stored.get("parties", []), stored["decoded"]["parties"]):
         assert recipient in parties
         assert {"scheme": "callsign", "role": "receiver", "value": "APZTST"} in parties
     assert stored["decoded"]["report"]["receiver"] == "TEST3"
     assert stored["decoded"]["report"]["text"] == "hello"
+    assert stored["decoded"]["text"] == text == "hello"
+    output = tmp_path / "search.csv"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "query",
+                "--database",
+                str(path),
+                "--protocol",
+                "m17",
+                "--text",
+                "hello",
+                "--format",
+                "csv",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert "hello" in output.read_text()
