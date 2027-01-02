@@ -258,3 +258,169 @@ def nr_recording(
     frame = np.concatenate(waveform)
     iq = np.tile(frame, 2).astype(np.complex64)
     return iq, rate, centre
+
+
+def nr_mixed_table_13_2() -> tuple[IQ, int, int]:
+    """SSB 15 kHz, PDCCH/SIB1 30 kHz, TS 38.213 table 13-2 row 0 (24 RBs, 2 symbols, offset 5)."""
+    pci = 613
+    common, fft_size = 30000, 512
+    rate = fft_size * common
+    low_sc = -120
+    grid = np.zeros((14, fft_size), np.complex64)
+    bundles = [7, 3, 0, 4]
+    rb = sorted(bundle * 3 + i for bundle in bundles for i in range(3))
+    pilot = np.array(rb)[:, None] * 12 + np.array([1, 5, 9])
+    data = np.array(rb)[:, None] * 12 + np.array([0, 2, 3, 4, 6, 7, 8, 10, 11])
+    dci = _symbols(_DCI15, pci).reshape(2, -1)
+    for t in (0, 1):
+        seed = ((1 << 17) * (t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
+        grid[t, low_sc + pilot.ravel()] = _qpsk(_gold(seed, 144))[
+            (np.array(rb)[:, None] * 3 + np.arange(3)).ravel()
+        ]
+        grid[t, low_sc + data.ravel()] = dci[t]
+    values = iter(_symbols(_DATA15, (65535 << 15) + pci).reshape(-1, 144))
+    indices = np.array(tuple(range(4, 16)))[:, None] * 12 + np.arange(12)
+    k = indices.ravel()
+    for t in range(5, 12):
+        if t in (5, 9):
+            seed = ((1 << 17) * (t + 1) * (2 * pci + 1) + 2 * pci) % (1 << 31)
+            grid[t, low_sc + k[::2]] = _qpsk(_gold(seed, 288))[k[::2] // 2]
+        else:
+            grid[t, low_sc + k] = next(values)
+    waveform = []
+    for symbol, carriers in enumerate(grid):
+        cp = 36 + (8 if symbol % 14 == 0 else 0)
+        body = np.fft.ifft(carriers, norm="ortho")
+        waveform.extend((body[-cp:], body))
+    return np.concatenate(waveform).astype(np.complex64), rate, 0
+
+
+def nr_mixed_table_13_3() -> tuple[IQ, int, int]:
+    """SSB 30 kHz, PDCCH/SIB1 15 kHz, TS 38.213 table 13-3 row 0, 48-RB SIB1 in 10 MHz."""
+    from airsweeper.listen_nr_broadcast import SUBBLOCK
+    from airsweeper.lte_sib import crc as nr_crc
+    from airsweeper.nr_coding_tables import BG2, INPUT_INTERLEAVER, POLAR_RELIABILITY
+
+    pci = 613
+    spacing, common, fft_size = 30000, 15000, 1024
+    low_sc = -(120 * spacing + 2 * 12 * common) // common  # -3.96 MHz at 15 kHz
+    blocks = 48
+    width = 12 * blocks
+
+    def polar_transform(u):
+        x = u.copy()
+        step = 1
+        while step < x.size:
+            for i in range(0, x.size, 2 * step):
+                x[i : i + step] ^= x[i + step : i + 2 * step]
+            step *= 2
+        return x
+
+    def dci_bits():
+        riv_bits = (blocks * (blocks + 1) // 2 - 1).bit_length()
+        k = riv_bits + 52
+        riv = blocks * (blocks - blocks + 1) + (blocks - 1)
+        timed = f"{8:04b}{0:1b}{1:05b}{2:02b}"
+        payload = np.array(list(map(int, f"{riv:0{riv_bits}b}" + timed + "0")), int)
+        payload = np.r_[payload, np.zeros(k - 24 - payload.size, int)]
+        r0 = nr_crc(np.r_[np.ones(24, int), payload, np.zeros(24, int)], 0x1B2B117)
+        parity = np.array([((r0 ^ 0xFFFF) >> (23 - i)) & 1 for i in range(24)], int)
+        b = np.r_[payload, parity]
+        e = 432
+        order = np.arange(512).reshape(32, 16)[SUBBLOCK].ravel()
+        allowed = POLAR_RELIABILITY
+        punctured = set(order[: 512 - e]) | set(range(384 - e // 2))
+        allowed = [i for i in allowed if i not in punctured]
+        info = sorted(allowed[-k:])
+        unpermute = [i - (164 - k) for i in INPUT_INTERLEAVER if i >= 164 - k]
+        u = np.zeros(512, int)
+        u[info] = b[unpermute]
+        return polar_transform(u)[order[512 - e :]]
+
+    def pdsch_bits():
+        payload = np.array(
+            list(
+                np.unpackbits(
+                    np.frombuffer(
+                        bytes.fromhex(
+                            "40000820020200000900000001f80000000000000000000000000000000000000000"
+                        ),
+                        np.uint8,
+                    )
+                )
+            ),
+            int,
+        )
+        r0 = nr_crc(np.r_[payload, np.zeros(16, int)], 0x11021)
+        parity = np.array([(r0 >> (15 - i)) & 1 for i in range(16)], int)
+        info = np.r_[payload, parity]
+        z, group = 36, 4
+        k, n, used = 10 * z, 52 * z, 288
+        rows = []
+        for row in BG2:
+            edges = [(edge[0], edge[1 + group]) for edge in row]
+            for i in range(z):
+                mask = 0
+                for col, shift in edges:
+                    mask ^= 1 << (col * z + (i + shift) % z)
+                rows.append(mask)
+        info_full = np.r_[info, np.zeros(k - used, int)]
+        coeff, rhs = [], []
+        for mask in rows:
+            v = mask & ((1 << k) - 1)
+            parity = 0
+            while v:
+                bit = v & -v
+                parity ^= int(info_full[bit.bit_length() - 1])
+                v ^= bit
+            coeff.append(mask >> k)
+            rhs.append(parity)
+        m = n - k
+        aug = [coeff[i] | (rhs[i] << m) for i in range(len(coeff))]
+        for col in range(m):
+            pivot = next(r for r in range(col, len(aug)) if (aug[r] >> col) & 1)
+            aug[col], aug[pivot] = aug[pivot], aug[col]
+            pr = aug[col]
+            for r in range(len(aug)):
+                if r != col and ((aug[r] >> col) & 1):
+                    aug[r] ^= pr
+        parity_bits = np.array([(aug[i] >> m) & 1 for i in range(m)], int)
+        codeword = np.r_[info_full, parity_bits]
+        first = 25 * z
+        idx = np.roll(np.arange(2 * z, n), -first)
+        idx = idx[(idx < used) | (idx >= k)]
+        return codeword[idx]
+
+    grid = np.zeros((14, fft_size), np.complex64)
+    k = np.arange(12)
+    pilot_k, data_k = k[1::4], k[k % 4 != 1]
+    cces = blocks // 6
+    bundles = 6
+    mapped = (np.arange(4) // 2 + (cces // 2) * (np.arange(4) % 2) + pci) % cces
+    rb = (np.sort(mapped)[:, None] * bundles + np.arange(bundles)).ravel()
+    seed = ((1 << 17) * 1 * (2 * pci + 1) + 2 * pci) % (1 << 31)
+    pilots = (np.arange(blocks)[:, None] * 12 + pilot_k).ravel()
+    grid[0, (low_sc + pilots) % fft_size] = _qpsk(_gold(seed, 2 * pilots.size))
+    dci = dci_bits()
+    data = (rb[:, None] * 12 + data_k).ravel()
+    grid[0, (low_sc + data) % fft_size] = _qpsk(dci ^ _gold(pci, len(dci)))
+    s = 1 - 2 * pdsch_bits().astype(float)
+    n_data = 864
+    scr = 1 - 2 * _gold((65535 << 15) + pci, 2 * n_data)
+    symbols = (s[:n_data] * scr[0::2] + 1j * s[n_data:] * scr[1::2]) / np.sqrt(2)
+    grid[5, (low_sc + np.arange(1, width, 2)) % fft_size] = symbols[: width // 2]
+    grid[6, (low_sc + np.arange(width)) % fft_size] = symbols[width // 2 :]
+    seed5 = ((1 << 17) * 6 * (2 * pci + 1) + 2 * pci) % (1 << 31)
+    grid[5, (low_sc + np.arange(0, width, 2)) % fft_size] = _qpsk(_gold(seed5, width))
+    cp, extra = fft_size * 9 // 128, fft_size // 128
+    starts = [symbol * (fft_size + cp) + cp + extra * (1 + symbol // 7) for symbol in range(14)]
+    wave = np.zeros(starts[-1] + fft_size, np.complex64)
+    for symbol in range(14):
+        body = np.fft.ifft(grid[symbol], norm="ortho").astype(np.complex64)
+        start = starts[symbol]
+        previous = starts[symbol - 1] + fft_size if symbol else 0
+        cp_len = start - previous
+        wave[start - cp_len : start] = body[-cp_len:]
+        wave[start : start + fft_size] = body
+    iq = signal.resample_poly(wave, 125, 192).astype(np.complex64)
+    return iq, 10_000_000, 0

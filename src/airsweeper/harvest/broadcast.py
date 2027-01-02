@@ -19,6 +19,7 @@ FM_READERS = ("metadata-rds", "metadata-wfm")
 READERS = frozenset((*FM_READERS, "metadata-dab", "metadata-gsm"))
 RDS_CHECK = "RDS block checks and offset sequence"
 DAB_CHECK = "DAB FIB CRC"
+GSM_SCH_CHECK = "GSM SCH parity"
 GSM_CHECK = "GSM SCH parity and SI3 Fire code"
 _FM = BroadcastFm()
 
@@ -55,7 +56,12 @@ def read(meta: Meta, channel: Channel, name: str, context: Context) -> Reading:
         service: Service = {}
         counts = RdsChecks()
         for evidence in _FM.examine(
-            channel, context, service=service, checks=counts, public_fields=True
+            channel,
+            context,
+            service=service,
+            checks=counts,
+            public_fields=True,
+            include_text=True,
         ):
             if evidence.type == "wfm":
                 # The legacy detector may still report the measured pilot, but
@@ -87,10 +93,18 @@ def read(meta: Meta, channel: Channel, name: str, context: Context) -> Reading:
         delay, info = checked
         fields = dict(info)
         if mode == "gsm":
-            cell = "/".join(str(fields[k]) for k in ("mcc", "mnc", "lac", "cell_id"))
-            fields["parties"] = [{"scheme": "gsm-cell", "role": "sender", "value": cell}]
-            count = 2  # SCH and BCCH are independently checked
+            if all(k in fields for k in ("mcc", "mnc", "lac", "cell_id")):
+                cell = "/".join(str(fields[k]) for k in ("mcc", "mnc", "lac", "cell_id"))
+                fields["parties"] = [{"scheme": "gsm-cell", "role": "sender", "value": cell}]
+                check, count = GSM_CHECK, 2  # SCH and BCCH are independently checked
+            else:
+                check, count = GSM_SCH_CHECK, 1
         else:
+            if "eid" in fields:
+                fields["parties"] = [
+                    {"scheme": "dab-eid", "role": "sender", "value": f"{fields['eid']:04X}"}
+                ]
+            check = DAB_CHECK
             count = fields["fic_blocks"]
             assert isinstance(count, int)
         delay += span.start - channel.times[0].start

@@ -47,6 +47,9 @@ if {output}:
     print('New Service: 0xFACE')
     print('New Service: 0x1111face')
     print('New Service: 0x123456789')
+    print('  [0xface] TEST ONE [component 1 ASCTy: DAB+ ]', file=sys.stderr)
+    print('  [0x1111face] TEST LONG [component 1]', file=sys.stderr)
+    print('  [0xbeef] Unlisted label [component 1]', file=sys.stderr)
     print('{{"UTCTime":{{"year":2026,"month":2,"day":30,"hour":14,"minutes":5,"seconds":0}}}}')
     print('{{"UTCTime":{{"year":2026,"month":2,"day":28,"hour":14,"minutes":5,"seconds":0}}}}')
     print('[0xface] DLS: private text')
@@ -72,6 +75,12 @@ def test_dab_snapshot(install, samples, capsys):
         "ensemble_id": 0xABCD,
         "ensemble_label": "invented",
         "service_ids": [0xFACE, 0x1111FACE],
+        "service_labels": [
+            {"id": 0xFACE, "labels": ["TEST ONE"]},
+            {"id": 0x1111FACE, "labels": ["TEST LONG"]},
+        ],
+        "dls": [{"service_id": 0xFACE, "text": "private text"}],
+        "parties": [{"scheme": "dab-eid", "role": "sender", "value": "ABCD"}],
         "dab_time": {"year": 2026, "month": 2, "day": 28, "hour": 14, "minutes": 5, "seconds": 0},
         "measurements": [{"name": "dab_services", "value": 2, "unit": "count"}],
     }
@@ -118,7 +127,9 @@ def test_dab_offline_command(tmp_path, monkeypatch, install, samples, capsys):
         assert fields["ensemble_id"] == 0xABCD
         assert fields["ensemble_label"] == "invented"
         assert fields["service_ids"] == [0xFACE, 0x1111FACE]
-        assert "private text" not in raw and "unlisted service" not in raw
+        assert (
+            "private text" in raw and "unlisted service" not in raw and "Unlisted label" not in raw
+        )
         assert not conn.execute("SELECT 1 FROM messages").fetchall()
 
 
@@ -150,8 +161,16 @@ def test_dab_structured_labels_and_time(install, samples):
     assert fields["ensemble_id"] == 0xABCD
     assert fields["ensemble_label"] == "invented"
     assert fields["service_ids"] == [0xFACE, 0x1111FACE]
-    assert "content" not in fields and "dls" not in fields
+    assert fields["service_labels"] == [
+        {"id": 0xFACE, "labels": ["TEST ONE"]},
+        {"id": 0x1111FACE, "labels": ["TEST LONG"]},
+    ]
+    assert fields["dls"] == [{"service_id": 0xFACE, "text": "private text"}]
+    assert "content" not in fields and "unlisted service" not in json.dumps(fields)
     # Near-miss: ambiguous second ensemble must omit ensemble label and ids.
     install(second_ensemble=True)
     [(_, _, ambiguous)] = adapter.read(samples, 2_048_000, "dab-cli")
-    assert not {"ensemble_id", "ensemble_label", "content", "dab_time"} & ambiguous.keys()
+    assert (
+        not {"ensemble_id", "ensemble_label", "content", "dab_time", "dls", "service_labels"}
+        & ambiguous.keys()
+    )

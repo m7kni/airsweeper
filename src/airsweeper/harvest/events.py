@@ -50,6 +50,7 @@ ANALOGUE = {
     "short-fm",
     "usb",
     "lsb",
+    "broadcast-fm",
 }
 
 
@@ -1227,13 +1228,13 @@ def _voice(
     from scipy.signal import resample_poly
 
     from airsweeper import listen, listen_store
+    from airsweeper.listen.analogue import PROFILES
+    from airsweeper.listen.analogue import rate as analogue_rate
     from airsweeper.listen.bank import RATE
     from airsweeper.listen_devices import LISTEN_DEVICES
 
     family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
-    rate = registered if family == "amateur" else RATE
-    if mode == "broadcast-fm":
-        raise ValueError("broadcast FM is metadata only")
+    rate = analogue_rate(mode) if mode in PROFILES else registered if family == "amateur" else RATE
     hz = channel.candidate.centre_hz
     cut = _listen_cut(meta, channel, path)
     factor = math.gcd(channel.rate_hz, rate)

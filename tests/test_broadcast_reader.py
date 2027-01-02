@@ -15,7 +15,7 @@ from airsweeper.harvest import broadcast as reader
 from airsweeper.harvest.readers import selection
 from airsweeper.harvest.stream import Tuning, windows
 from airsweeper.synth import dab_metadata
-from airsweeper.synth.gsm_broadcast import gsm_si3
+from airsweeper.synth.gsm_broadcast import gsm_si3, gsm_si_block
 from airsweeper.synth.scene import write_scene
 from tests.test_dab_metadata import _samples
 from tests.test_harvest_broadcast import _FM_CENTRE, _checked_rds, _rds_signal
@@ -144,6 +144,43 @@ def test_gsm_broadcast_reader(tmp_path, centre, arfcn, tones):
     _checked_gsm(fields, arfcn)
 
 
+def _gsm_si_signal(blocks):
+    rng = np.random.default_rng(41)
+    first = 3763
+    size = 5000 * 50 + first
+    iq = ((rng.standard_normal(size) + 1j * rng.standard_normal(size)) * 0.018).astype(np.complex64)
+    tone = np.exp(2j * np.pi * np.arange(592) / 16).astype(np.complex64)
+    for frame in range(0, 50, 10):
+        start = first + frame * 5000
+        iq[start : start + 592] += tone
+    for frame, block in zip((1, 11, 21), blocks, strict=True):
+        start = first + frame * 5000
+        iq[start : start + block.size] += block
+    iq *= np.exp(2j * np.pi * 17_000 * np.arange(size) / (13_000_000 / 12))
+    return resample_poly(iq, 6, 13).astype(np.complex64), 500_000
+
+
+def _gsm_neighbour_block(kind, arfcns, frame):
+    channel = bytearray(16)
+    for arfcn in arfcns:
+        channel[15 - ((arfcn - 1) >> 3)] |= 1 << ((arfcn - 1) & 7)
+    block = bytes((0x49, 6, kind)) + bytes(channel) + bytes((0x2B,)) * 4
+    return gsm_si_block(block, frame=frame)
+
+
+def test_gsm_neighbour_arfcn_combines_si2_si2bis_and_si2ter(tmp_path):
+    iq, rate = _gsm_si_signal(
+        (
+            _gsm_neighbour_block(0x1A, (5, 20), 52),
+            _gsm_neighbour_block(0x02, (20, 33), 256),
+            _gsm_neighbour_block(0x03, (5, 47), 664),
+        )
+    )
+    ((kind, fields),) = _read(tmp_path, iq, rate, 938_000_000, 220_000, "metadata-gsm").observations
+    assert kind == "observations"
+    assert fields["neighbour_arfcn"] == [5, 20, 33, 47]
+
+
 def _checked_gsm(fields, arfcn):
     assert fields["frame_number"] == 103 and fields["bsic"] == 37
     assert (fields["mcc"], fields["mnc"], fields["lac"], fields["cell_id"]) == (
@@ -175,7 +212,13 @@ def test_broadcast_does_not_certify_noise_or_damage(tmp_path, monkeypatch, name,
         centre, width = 938_000_000, 220_000
     if noise:
         iq = (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size)).astype(np.complex64)
-    assert not _read(tmp_path, iq, rate, centre, width, name).observations
+    observations = _read(tmp_path, iq, rate, centre, width, name).observations
+    if name == "metadata-gsm" and not noise:
+        ((_, fields),) = observations
+        assert fields["passed"] is True and fields["check"] == "GSM SCH parity"
+        assert "cell_id" not in fields
+    else:
+        assert not observations
 
 
 def test_gsm_r_scan_selection_includes_the_public_reader():
@@ -232,6 +275,10 @@ def test_harvest_cli_public_broadcast(tmp_path, monkeypatch, protocol, quality):
     broadcast = [row for _, row in rows if row.get("decoder", "").startswith("metadata-")]
     assert broadcast and all(row["metadata_only"] for row in broadcast)
     checked = [(mode, row) for mode, row in rows if row.get("passed") is True]
+    if quality == "damage" and protocol == "gsm":
+        assert len(checked) == 1 and checked[0][1]["check"] == "GSM SCH parity"
+        assert "cell_id" not in checked[0][1]
+        return
     if quality != "checked":
         assert not checked
         return

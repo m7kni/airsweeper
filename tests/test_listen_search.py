@@ -1270,3 +1270,26 @@ def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch, capsys):
     fetched.clear()
     listen_embed.embed(pg, options, True)
     assert sum(fetched) == 0 and len(sent) == 129
+
+
+def test_mixed_mib_and_sib1_cells_keep_sib1_check():
+    from airsweeper.listen_search import _broadcast_check
+
+    fields = {
+        "metadata_only": True,
+        "decoder": "metadata-lte",
+        "classification": "broadcast",
+        "facts": {
+            "transmitters": [
+                {"pci": 1, "sib1": "no checked SIB1"},
+                {"pci": 2, "plmn": "00101", "plmns": ["00101"], "tac": 3, "cell_id": 7},
+            ]
+        },
+    }
+    assert _broadcast_check("lte", fields) == "LTE PBCH CRC and SIB1 transport CRC"
+    fields["decoder"] = "metadata-nr"
+    assert _broadcast_check("nr", fields) == "NR PBCH CRC and SIB1 transport CRC"
+    fields["facts"]["transmitters"] = [{"pci": 1, "sib1": "no checked SIB1"}]
+    assert _broadcast_check("nr", fields) == "NR PBCH CRC"
+    fields["decoder"] = "metadata-lte"
+    assert _broadcast_check("lte", fields) == "LTE PBCH CRC"
