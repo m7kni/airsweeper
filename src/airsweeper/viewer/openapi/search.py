@@ -54,7 +54,7 @@ _RESULT = {
 }
 _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
-_CALLER = obj(**_PERSON)
+_CALLER = obj(**_PERSON, optional={"scheme": S})
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
 _SEARCH_ORDERS = (
     "newest",
@@ -228,6 +228,11 @@ SCHEMAS = {
             | {"description": "Metadata of the call the card opens."},
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
+            "slot": nullable(I),
+            "colour": nullable(I),
+            "ran": I,
+            "nac": I,
+            "network": S,
             "matching_seconds": N
             | {
                 "minimum": 0,
@@ -265,6 +270,9 @@ SCHEMAS = {
             "voice_matching_off": B,
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
+            "ran": I,
+            "nac": I,
+            "network": S,
             "turns": arr(
                 obj(
                     label=S,
@@ -519,6 +527,13 @@ OPERATIONS = {
                 "radios": _CHOICES,
                 "talkgroups": _CHOICES,
                 "types": arr(obj(type=S, title=S, calls=I)),
+                "receivers": arr(obj(receiver=S, calls=I)),
+                "tags": arr(obj(tag=S, calls=I)),
+                "access": obj(
+                    ran=arr(obj(value=S, calls=I)),
+                    nac=arr(obj(value=S, calls=I)),
+                    network=arr(obj(value=S, calls=I)),
+                ),
             },
         ),
         query={"talkgroup": _CHOICE, "radio": _CHOICE},

@@ -14,13 +14,18 @@
 .player-more { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 0 16px; }
 .player-more select { max-width: 100%; border-radius: 1em; padding-inline: 10px; }
 .player-words { flex: 1 1 300px; max-height: 3em; overflow: auto; }
+.player-words .btn { white-space: normal; }
 .player-words [aria-current] { background: var(--wash); box-shadow: 0 2px 0 var(--s1); font-weight: 640; }
 .reception-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; margin-block: 8px; }
 .talk .said .btn[aria-current] { background: var(--wash); box-shadow: 0 2px 0 var(--s1); font-weight: 640; }
-.talk .line > .speaker { border-inline-start: 4px solid var(--s1); padding-inline-start: 6px; }
-.talk .line > .voice-2 { border-inline-start-color: var(--s2); }
-.talk .line > .voice-3 { border-inline-start-color: var(--good); }
-.talk .line > .voice-4 { border-inline-start-color: var(--axis); }
+.talk .line .speaker { border-inline-start: 4px solid var(--s1); padding-inline-start: 6px; }
+.talk .line .voice-2 { border-inline-start-color: var(--s2); }
+.talk .line .voice-3 { border-inline-start-color: var(--good); }
+.talk .line .voice-4 { border-inline-start-color: var(--axis); }
+.talk .line .voice-5 { border-inline-start-color: light-dark(#7b4fd6, #a98bf0); }
+.talk .line .voice-6 { border-inline-start-color: light-dark(#b02a8a, #e57ac8); }
+.talk .line .voice-7 { border-inline-start-color: light-dark(#0e7c7c, #3fb8b8); }
+.talk .line .voice-8 { border-inline-start-color: light-dark(#8a5a00, #d9a441); }
 .btn[aria-disabled=true] { opacity: .5; cursor: default; }
 @media (width > 640px) {
   body:has(#player:not([hidden])) #toast { bottom: calc(var(--player-height, 134px) + 8px); }

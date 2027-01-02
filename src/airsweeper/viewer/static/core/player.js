@@ -881,6 +881,16 @@ function timed({ segments }) {
   return good ? segments : null;
 }
 
+function seekWord(start) {
+  if (!current) return;
+  place = start;
+  if (loaded) audio.currentTime = start;
+  if (!wanted) {
+    ended = false;
+    toggle();
+  } else if (loaded) drawPlace();
+}
+
 function drawWords() {
   const said = current.info?.transcript;
   const show = said?.state === "done" && !current.info.encrypted;
@@ -888,7 +898,10 @@ function drawWords() {
   if (bar.said === said) return;
   bar.said = said;
   bar.parts = show && timed(said) || [];
-  bar.words.replaceChildren(...(bar.parts.length ? bar.parts.flatMap(({ text }) => [h("span", {}, text), " "]) : [show ? said.text : ""]));
+  bar.words.replaceChildren(...(bar.parts.length
+    ? bar.parts.flatMap(({ start, text }) => [
+      button(text, () => seekWord(start), { cls: "link small", tip: `Play from ${seconds(start)}` }), " "])
+    : [show ? said.text : ""]));
 }
 
 function drawPlace() {
@@ -898,8 +911,9 @@ function drawPlace() {
   bar.seek.value = t;
   bar.seek.setAttribute("aria-valuetext", `${clock(t)} of ${clock(length)}`);
   bar.time.textContent = `${clock(t)} / ${clock(length)}`;
+  paint(undefined, length > 0 ? Math.min(1, Math.max(0, t / length)) : 0);
   const line = ended ? -1 : bar.parts.findLastIndex(({ start, end }) => t >= start && t < end);
-  $$("span", bar.words).forEach((part, i) => {
+  $$("button", bar.words).forEach((part, i) => {
     if ((i === line) === part.hasAttribute("aria-current")) return;
     if (i !== line) {
       part.removeAttribute("aria-current");

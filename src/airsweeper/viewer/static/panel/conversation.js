@@ -21,7 +21,7 @@ import { date, dateOf, full, time } from "../core/time.js";
 import { editTranscript } from "./edits.js";
 import { compare } from "./shared/readings.js";
 import { lines, path } from "./shared/item.js";
-import { QUALITY_NOTE, segmentConfidence, transcriptScore } from "./shared/transcript-quality.js";
+import { QUALITY_NOTE, segmentConfidence, segmentPill, transcriptPill } from "./shared/transcript-quality.js";
 import { changeVoice, voiceSettings } from "./shared/voices.js";
 
 const AUDIO = {
@@ -52,7 +52,35 @@ const REASONS = {
 const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
 const itemOf = (call) => ({ key: call.key, rec: call.recording });
 const called = (who) => who?.name || who?.value;
+const has = (value) => value !== null && value !== undefined;
+const isGroup = (who) => Boolean(who && String(who.scheme || "").endsWith("-group"));
 const identity = (call) => `${call.key} ${call.recording}`;
+
+function confidenceBadge(reading, prefix = "") {
+  const pill = transcriptPill(reading, prefix);
+  if (!pill) return null;
+  return h("span", { class: "badge confidence-pill", title: pill.detail, "data-tip": pill.detail,
+    "aria-label": pill.detail }, pill.label);
+}
+
+function segmentBadge(part, id) {
+  const pill = segmentPill(part);
+  if (!pill) return null;
+  return h("small", { class: "badge confidence-pill segment-pill", id, title: pill.detail,
+    "data-tip": pill.detail, "aria-label": pill.detail }, pill.label);
+}
+
+function jumpTo(name) {
+  const target = document.getElementById(`panel-${name}`);
+  if (!target) return;
+  if (target.tagName === "DETAILS") target.open = true;
+  target.scrollIntoView({ block: "start" });
+  const heading = target.querySelector("h3, summary, h2");
+  if (heading) {
+    heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+  }
+}
 
 let wanted; // the call whose conversation shall play as soon as it is here
 const KEEP = 20;
@@ -194,6 +222,7 @@ export default {
     }, { signal });
     if (selected?.copy_of) remembered.copies.add(selected.copy_of);
     const list = h("ol", { class: "talk", "aria-label": "Calls in time order" });
+    const timeline = h("div", { class: "turn-timeline", role: "group", "aria-label": "Turn timeline" });
     const top = h("div");
     const bottom = h("div");
     const status = h("p", { class: "small", role: "status" });
@@ -314,7 +343,11 @@ export default {
         status.textContent = "There is no sound to play.";
         return;
       }
-      const first = Math.max(0, calls.findIndex((call) => from && same(itemOf(call), itemOf(from))));
+      const first = from ? calls.findIndex((call) => same(itemOf(call), itemOf(from))) : 0;
+      if (first < 0) {
+        status.textContent = "There is no sound to play.";
+        return;
+      }
       const detail = { calls: calls.map((call) => ({ ...itemOf(call), t: call.t, seconds: call.seconds, who: called(call.speaker) })), start: first, prefer: !audition };
       if (!document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail }))) return;
       queue = calls;
@@ -456,7 +489,7 @@ export default {
         if (!label) return [node || text, " "];
         const id = `confidence-${call.key}-${call.recording}-${i}`;
         if (node) node.setAttribute("aria-describedby", id);
-        return [h("span", {}, node || text, " ", h("small", { class: "quiet", id }, label)), " "];
+        return [h("span", {}, node || text, " ", segmentBadge(part, id)), " "];
       });
       if (playable) segments.set(identity(call), buttons);
       return shown;
@@ -470,12 +503,11 @@ export default {
       const { transcript: said } = call;
       const problem = broken.get(call.key) || playing.problem;
       const speaker = called(call.speaker);
-      if (speaker && !colours.has(speaker)) colours.set(speaker, colours.size % 4 + 1);
-      const words = [speaker || (call.turns?.length ? "Speaker turns" : "Speaker not known"), time(call.t), seconds(call.seconds)].join(", ");
-      const score = !call.encrypted && transcriptScore(said);
+      if (speaker && !colours.has(speaker)) colours.set(speaker, colours.size % 8 + 1);
+      const score = !call.encrypted && confidenceBadge(said);
       const spoken = said.state === "too_short" ? state(SAID.too_short)
         : !call.encrypted && said.state === "done" && [
-          score && badge(score),
+          score,
           h("span", { class: "said", "data-tip": said.model && `Automatic text by ${said.model}` }, transcript(call)),
         ];
       const alt = said.alternative;
@@ -484,12 +516,23 @@ export default {
           alt && h("span", { class: "said" }, h("small", {}, `Alternative from ${alt.agreeing} of ${alt.tunings} tunings. `), compare(said.text, alt.text)),
           AUDIO[call.audio] && state(AUDIO[call.audio]), problem && state(["warn", problem], "bad")];
       const cls = [call.key === mine && "mine", now && "now", call.copy_of && "copy"].filter(Boolean).join(" ");
+      const head = h("div", { class: "turn-head" },
+        button(speaker || (call.turns?.length ? "Speaker turns" : "Speaker not known"), () => openItem(itemOf(call)),
+          { cls: speaker ? `link speaker voice-${colours.get(speaker)}` : "link", name: `open ${call.key}`,
+            tip: `${full(call.t)}. Open this call` }),
+        h("time", { class: "turn-time", datetime: call.t }, time(call.t)),
+        call.seconds !== null && call.seconds !== undefined && h("span", { class: "turn-duration quiet small" }, seconds(call.seconds)),
+        has(call.slot) && h("span", { class: "badge turn-access" }, `TS${call.slot}`),
+        has(call.colour) && h("span", { class: "badge turn-access" }, `CC ${call.colour}`),
+        has(call.ran) && h("span", { class: "badge turn-access" }, `RAN ${call.ran}`),
+        has(call.nac) && h("span", { class: "badge turn-access" }, `NAC ${call.nac}`),
+        call.network && h("span", { class: "badge turn-access" }, `Network ${call.network}`));
       return h("li", { class: cls || undefined, "aria-current": call.key === mine && "true", "data-call": call.key },
         audible ? button("", () => play(call), { cls: "icon", icon: "play", name: `play ${call.key}`,
           aria: call.copy_of ? `Play copy ${other(call)}` : `Play from the call at ${time(call.t)}` })
           : h("span", { class: "btn icon off", "aria-hidden": "true" }, icon(call.encrypted ? "lock" : "gap")),
         h("div", { class: "line" },
-          button(words, () => openItem(itemOf(call)), { cls: speaker ? `link speaker voice-${colours.get(speaker)}` : "link", name: `open ${call.key}`, tip: `${full(call.t)}. Open this call` }),
+          head,
           call.key === mine && h("b", { class: "small" }, "This call"),
           call.voice_matching_off && h("small", {}, "Voice matching is off for this call."),
           (call.turns || []).map(voice), text, boundaryControls(call),
@@ -517,6 +560,47 @@ export default {
       redraw(renderRows);
     }
 
+    function drawTimeline() {
+      const originals = found.calls.filter((call) => !call.copy_of && Number.isFinite(Date.parse(call.t)));
+      timeline.hidden = !originals.length;
+      if (!originals.length) return timeline.replaceChildren();
+      const starts = originals.map((call) => Date.parse(call.t));
+      const ends = originals.map((call, i) => starts[i] + Math.max(0, Number(call.seconds) || 0) * 1000);
+      const from = Math.min(...starts);
+      const span = Math.max(1, Math.max(...ends) - from);
+      const current = queue[at];
+      const children = [];
+      let previousEnd = null;
+      for (let i = 0; i < originals.length; i++) {
+        const call = originals[i];
+        const start = starts[i], end = Math.max(ends[i], start + 1);
+        if (previousEnd !== null && start > previousEnd) {
+          const gap = (start - previousEnd) / 1000;
+          children.push(h("span", { class: "timeline-gap", title: `${seconds(gap)} pause`,
+            style: { left: `${((previousEnd - from) / span) * 100}%`,
+              width: `${((start - previousEnd) / span) * 100}%` } }));
+        }
+        const speaker = called(call.speaker);
+        const colour = speaker ? colours.get(speaker) || 1 : 0;
+        const active = Boolean(current && same(itemOf(current), itemOf(call)));
+        const audible = call.audio === "stored";
+        const node = button("", () => {
+          const row = list.querySelector(`[data-call="${call.key}"]`);
+          row?.scrollIntoView({ block: "nearest" });
+          if (audible) play(call);
+        }, { cls: `timeline-seg voice-${colour}`, name: `timeline ${call.key}`, pressed: active,
+          aria: `${speaker || "Call"} at ${time(call.t)}, ${seconds(call.seconds || 0)}`,
+          tip: audible ? `${speaker || "Call"} at ${time(call.t)}. Play this turn`
+            : `${speaker || "Call"} at ${time(call.t)}. No sound to play` });
+        node.style.left = `${((start - from) / span) * 100}%`;
+        node.style.width = `${Math.max(1.5, ((end - start) / span) * 100)}%`;
+        node.dataset.call = call.key;
+        children.push(node);
+        previousEnd = end;
+      }
+      timeline.replaceChildren(...children);
+    }
+
     function renderRows() {
       segments.clear();
       active = undefined;
@@ -541,6 +625,7 @@ export default {
       top.replaceChildren(...rest(found.earlier, "before", "earlier calls"));
       bottom.replaceChildren(...rest(found.later, "after", "later calls"));
       list.replaceChildren(...rows);
+      drawTimeline();
       explanation.hidden = !found.calls.some((call) => !call.encrypted && call.transcript.state === "done");
     }
 
@@ -581,6 +666,42 @@ export default {
     const suggestion = found.suggestion ?? headerCall?.suggestion ?? null;
     const hz = Number(headerCall?.freq_hz);
     const type = headerCall?.type;
+    const originals = found.calls.filter((call) => !call.copy_of);
+    const groupCall = found.calls.find((call) => isGroup(call.to));
+    const talkgroup = groupCall ? called(groupCall.to) : null;
+    const channelLabel = channelName || (Number.isInteger(hz) && hz > 0 ? mhz(hz) : null);
+    const mode = [...new Set(found.calls.map((call) => call.title || call.type).filter(Boolean))].join(" / ");
+    const distinct = (name, format) =>
+      [...new Set(originals.map((call) => call[name]).filter(has))].map(format).join(" / ");
+    const slots = distinct("slot", (v) => `TS${v}`);
+    const colourCodes = distinct("colour", (v) => `CC ${v}`);
+    const rans = distinct("ran", (v) => `RAN ${v}`);
+    const nacs = distinct("nac", (v) => `NAC ${v}`);
+    const networks = [...new Set(originals.map((call) => call.network).filter(Boolean))]
+      .map((v) => `Network ${v}`).join(" / ");
+    const speakers = [...new Set(originals.map((call) => called(call.speaker)).filter(Boolean))];
+    const spanSeconds = found.start && found.end && Number.isFinite(Date.parse(found.start)) && Number.isFinite(Date.parse(found.end))
+      ? Math.max(0, (Date.parse(found.end) - Date.parse(found.start)) / 1000)
+      : originals.reduce((n, call) => n + (Number(call.seconds) || 0), 0);
+    const header = h("header", { class: "conv-header" },
+      h("div", { class: "conv-heading" },
+        talkgroup && h("strong", { class: "conv-talkgroup" }, talkgroup),
+        channelLabel && h("span", { class: channelName ? "channel-name" : "freq conv-channel" }, channelLabel),
+        channelName && Number.isInteger(hz) && hz > 0 && h("span", { class: "freq quiet small" }, mhz(hz)),
+        suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label))),
+      h("div", { class: "conv-chips" },
+        mode && h("span", { class: "badge conv-mode" }, mode),
+        slots && h("span", { class: "badge" }, slots),
+        colourCodes && h("span", { class: "badge" }, colourCodes),
+        rans && h("span", { class: "badge" }, rans),
+        nacs && h("span", { class: "badge" }, nacs),
+        networks && h("span", { class: "badge" }, networks),
+        spanSeconds > 0 && h("span", { class: "badge conv-duration" }, `Duration ${seconds(spanSeconds)}`)),
+      speakers.length > 0 && h("div", { class: "conv-speakers", role: "list", "aria-label": "Speakers" },
+        speakers.map((name) => h("span", { class: "tag speaker-chip", role: "listitem" }, name))),
+      h("nav", { class: "conv-jumps", "aria-label": "Conversation sections" },
+        [["Summary", "summary"], ["Edits", "edits"], ["Identities", "identities"]].map(([label, key]) =>
+          button(label, () => jumpTo(key), { cls: "link small", name: `jump to ${key}` }))));
     const targets = [];
     if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz, channelName), label: "channel" });
     if (first.to && String(first.to.scheme || "").endsWith("-group")) targets.push({ who: first.to, label: "talkgroup" });
@@ -592,11 +713,8 @@ export default {
     if (same(wanted, item)) whole();
     forget();
     return h("div", { class: "conversation" },
+      header,
       h("p", { class: "quiet small" }, facts_.join(", ")),
-      (channelName || suggestion) && h("p", { class: "quiet small conv-head" },
-        channelName && h("span", { class: "channel-name" }, channelName),
-        channelName && suggestion && " · ",
-        suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label))),
       h("p", { class: "quiet small" }, `Began ${full(found.start ?? first.t)}`),
       topActions.length > 0 && h("div", { class: "acts" }, ...topActions),
       found.grouping && !found.calls.some((call) => call.encrypted || (!call.copy_of && call.audio !== "stored")) &&
@@ -608,6 +726,6 @@ export default {
       player, status,
       found.calls.some((call) => timed(call.transcript)) && check("Follow spoken words", { checked: settings.followWords,
         on: { change: ({ target }) => keep({ followWords: target.checked }) } }),
-      explanation, top, list, bottom, checked(endpoint, about, signal), selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
+      explanation, timeline, top, list, bottom, checked(endpoint, about, signal), selected?.audio === "stored" && controls?.writable && voiceSettings(signal, selected, controls), reasons(found, remembered));
   },
 };

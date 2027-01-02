@@ -55,21 +55,30 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     settled(page)
     result = card(page, done)
     expect(result).to_be_visible()
-    score_label = result.get_by_text("Opening call: Transcript score 0 (model-a, version 1)")
+    score_label = result.locator(".confidence-pill")
+    expect(score_label).to_be_visible()
+    expect(score_label).to_have_text("Confidence 0")
+    expect(score_label).to_have_attribute(
+        "title", "Opening call: Transcript score 0 (model-a, version 1)"
+    )
     assert score_label.is_visible(), "Opening call quality is missing from the conversation card"
     expect(page.locator("#view").get_by_text("not probabilities", exact=False)).to_be_visible()
     activate(result.locator("[data-open]"))
 
     turn = line(page, done)
     expect(turn).to_have_attribute("aria-current", "true")
-    expect(turn.get_by_text("Transcript score 0 (model-a, version 1)", exact=True)).to_be_visible()
+    score = turn.locator(".confidence-pill").first
+    expect(score).to_have_text("Confidence 0")
+    expect(score).to_have_attribute("title", "Transcript score 0 (model-a, version 1)")
     expect(page.locator("#panel").get_by_text("not probabilities", exact=False)).to_be_visible()
-    for part, description in zip(
+    for part, description, label in zip(
         parts,
         ("Segment confidence 0", "Segment confidence not reported", "Segment confidence 0.625"),
+        ("Confidence 0", "Confidence n/a", "Confidence 0.625"),
         strict=True,
     ):
-        expect(turn.get_by_text(description, exact=True)).to_be_visible()
+        badge = turn.locator(f".segment-pill[title='{description}']")
+        expect(badge).to_have_text(label)
         expect(
             turn.get_by_role("button", name=part["text"], exact=True)
         ).to_have_accessible_description(description)

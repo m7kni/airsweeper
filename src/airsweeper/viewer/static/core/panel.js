@@ -52,9 +52,10 @@ export async function openCall(item) {
 }
 
 function wrap(name, { title, fold }, body) {
-  if (!fold) return h("section", {}, title && h("h3", {}, title), body);
+  const id = `panel-${name}`;
+  if (!fold) return h("section", { id }, title && h("h3", {}, title), body);
   const toggle = (event) => unfolded[event.target.open ? "add" : "delete"](name);
-  return h("details", { open: unfolded.has(name), on: { toggle } }, h("summary", {}, title), body);
+  return h("details", { id, open: unfolded.has(name), on: { toggle } }, h("summary", {}, title), body);
 }
 
 function place([name, section], item, ctx) {
