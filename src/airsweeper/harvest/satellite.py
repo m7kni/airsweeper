@@ -23,6 +23,10 @@ RATES = {
     "hrpt": 6000000,
     "iridium": 160000,
     "inmarsat-c": 96000,
+    "inmarsat-aero-600": 50000,
+    "inmarsat-aero-1200": 50000,
+    "inmarsat-aero-10500": 50000,
+    "inmarsat-aero-8400": 50000,
 }
 # Unplanned LEO passes drift by about +/-35 kHz on Iridium, a few kHz near 137 MHz
 # and tens of kHz on HRPT. Geostationary Inmarsat-C needs no added allowance.

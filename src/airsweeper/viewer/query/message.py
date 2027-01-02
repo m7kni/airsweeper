@@ -7,7 +7,7 @@ GROUPS = ("messages", "pages", "batches", "reports")
 # The loader calls every row without a document a frame. A page with an address is still
 # a page, while the batch reader only checks words and does not infer a page.
 _PAGER: LiteralString = (
-    """e.protocol_id IN (SELECT id FROM protocol WHERE name IN ('pocsag','flex'))"""
+    """e.protocol_id IN (SELECT id FROM protocol WHERE name IN ('pocsag','flex','ermes'))"""
 )
 # A decoder can return only spaces. The importer classifies it as a message but keeps no document.
 _DOCUMENT: LiteralString = (
@@ -60,17 +60,42 @@ CONDITIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...], LiteralString]] = 
             "sat-telemetry",
             "orbcomm",
             "inmarsat-c",
+            "inmarsat-aero-600",
+            "inmarsat-aero-1200",
+            "inmarsat-aero-10500",
+            "inmarsat-aero-8400",
+            "iridium",
             "lrpt",
             "hrpt",
+            "dab",
+            "rds",
+            "gsm",
+            "dvb-t",
+            "dvb-t2",
+            "dvbt-tps",
+            "dvbt2-l1",
+            "ble-adv",
+            "dect",
+            "ieee802154",
+            "ramses2",
+            "zwave",
+            "knx-rf",
+            "enocean",
+            "e9ca",
+            "x3d",
+            "mains-energy",
         ),
         "e.kind IN ('message','frame','signal')",
     ),
     "pages": (
         ("frame", "message"),
-        ("pocsag", "flex"),
+        ("pocsag", "flex", "ermes"),
         f"""(e.kind IN ('frame','message') AND NOT {_DOCUMENT} AND EXISTS (
         SELECT FROM (VALUES (e.fields),(e.fields->'decoded')) f(v)
-        WHERE nullif(btrim(v->>'address'),'') IS NOT NULL))""",
+        WHERE nullif(btrim(v->>'address'),'') IS NOT NULL
+            OR nullif(btrim(v->>'local_address'),'') IS NOT NULL
+            OR nullif(btrim(v->>'initial_address'),'') IS NOT NULL
+            OR jsonb_typeof(v->'messages')='array' AND jsonb_array_length(v->'messages')>0))""",
     ),
     "batches": (("frame",), ("pocsag-512-batch",), "e.kind='frame'"),
 }

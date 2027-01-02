@@ -438,17 +438,37 @@ MODE_NOTES = {
     "inmarsat-c": Detail(
         "Inmarsat-C marine satellite signalling",
         "SatDump first; shared STD-C packet parser for SatDump frames and weak native frames. "
-        "Walks checksum-verified packets, including long EGC and multi-packet reassembly. "
+        "Walks checksum-verified packets, joins messages by station, logical channel and sequence, "
+        "links announcements and decodes IA5/ITA2 text. "
         "See [fallback limits](listen.md#writing-results-from-a-recording)",
-        "Checked bulletin, EGC text and areas, FleetNET/system/group EGC, non-EGC packets and "
-        "`frame_hex`",
-        "Synthetic headers at 1 dB Es/N0 and standalone frames",
+        "Checked bulletin, EGC text and areas, FleetNET/system/group EGC, joined single-ship "
+        "messages with announcements, non-EGC packets and `frame_hex`; binary keeps clear headers "
+        "and `payload_hex`",
+        "Synthetic headers at 1 dB Es/N0, joined packets and standalone frames",
+    ),
+    "inmarsat-aero-600": Detail(
+        "Inmarsat Aero at 600 bit/s",
+        "Choose a known Aero channel or accept the rate-named scan; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units and message joining with optional application helper",
+        "Checked signal units with `frame_hex`, direction, channel type and aircraft address; joined ACARS, ADS-C positions/time and CPDLC messages; incomplete messages marked",
+        "Synthetic unit, join and rate checks; Linux adapter stand-ins",
     ),
     "inmarsat-aero-1200": Detail(
         "Inmarsat Aero at 1200 bit/s",
-        "Choose a known Aero channel; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units",
-        "Checked unit count and window duration only; no messages, positions or audio",
-        "Synthetic unit checks and Linux adapter stand-ins",
+        "Choose a known Aero channel or accept the rate-named scan; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units and message joining with optional application helper",
+        "Checked signal units with `frame_hex`, direction, channel type and aircraft address; joined ACARS, ADS-C positions/time and CPDLC messages; incomplete messages marked",
+        "Synthetic unit, join and rate checks; Linux adapter stand-ins",
+    ),
+    "inmarsat-aero-10500": Detail(
+        "Inmarsat Aero at 10,500 bit/s",
+        "Choose a known Aero channel or accept the rate-named scan; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on complete signal units and message joining with optional application helper",
+        "Checked signal units with `frame_hex`, direction, channel type and aircraft address; joined ACARS, ADS-C positions/time and CPDLC messages; incomplete messages marked",
+        "Synthetic unit, join and rate checks; Linux adapter stand-ins",
+    ),
+    "inmarsat-aero-8400": Detail(
+        "Inmarsat Aero C-channel at 8,400 bit/s",
+        "Choose a known C-channel or accept the rate-named scan; external file-only demodulation on Linux with libseccomp; built-in CRC-16 on the three signal units in each C-channel frame. AMBE voice is not decoded because the codec licence does not allow redistribution here",
+        "Checked C-channel signalling units and call details with `frame_hex`; no audio",
+        "Synthetic C-channel checks and Linux adapter stand-ins",
     ),
     "orbcomm": Detail(
         "ORBCOMM satellite signalling",

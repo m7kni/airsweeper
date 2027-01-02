@@ -154,6 +154,7 @@ SCHEMAS = {
         optional={
             "unconfirmed": B,
             "report": S,
+            "summary": arr(obj(name=S, label=S, value=S)),
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
             "text_state": enum("available", "hidden", "absent"),

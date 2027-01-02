@@ -159,7 +159,7 @@ def observe(node, plan, values, stamp):
 
 
 class Reporter:
-    """One coordinator per node. Call report with whole-plan counts, never worker deltas."""
+    """One coordinator per node. Call snapshot with whole-plan counts, never worker deltas."""
 
     def __init__(self, node: str):
         self.node = node
@@ -179,21 +179,6 @@ class Reporter:
     def enabled(self):
         """Skip optional queries when neither delivery route is available."""
         return self.thread is not None
-
-    def report(
-        self, plan: str, *, done: int, opened: int, left: int, progress: float, paused: bool
-    ):
-        """Progress is Unix seconds (zero if unknown). Left includes in-flight passes."""
-        self.snapshot(
-            plan,
-            {
-                "passes.done": done,
-                "passes.open": opened,
-                "passes.left": left,
-                "progress": progress,
-                "paused": int(paused),
-            },
-        )
 
     def snapshot(self, plan, values):
         """Queue absolute readings without waiting for the exporter."""

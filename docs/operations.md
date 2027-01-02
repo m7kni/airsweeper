@@ -772,8 +772,8 @@ one. The source must have at least the indexed cut's sample rate and any higher
 minimum required by the selected reader. `packet-dme` and `gen2-query` require
 2 MS/s; `dvbt-tps` and `dvbt2-l1` use the original recording's rate. For satellite
 readers, the minimum is 64000 samples/s for `packet-sat-telemetry`, 96000 for
-`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium` and
-240000 for `packet-lrpt`. An insufficient cache is skipped in automatic mode.
+`packet-orbcomm` and `packet-inmarsat-c`, 160000 for `packet-iridium`, 240000 for
+`packet-lrpt` and 50000 for each `packet-inmarsat-aero-*` reader. An insufficient cache is skipped in automatic mode.
 If the required source is unavailable or too slow, the interval remains
 unavailable and can be retried with a suitable source.
 

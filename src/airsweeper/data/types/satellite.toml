@@ -26,6 +26,38 @@ parent = "satellite"
 description = "Text messages and safety notices from a satellite to ships and vehicles."
 widths_hz = [1000, 6000]
 
+[inmarsat-aero-600]
+label = "Inmarsat Aero at 600 bit/s"
+kind = "signal"
+told_by = "rate"
+parent = "inmarsat-aero"
+description = "Aircraft messages by satellite at 600 bit/s."
+widths_hz = [800, 4000]
+
+[inmarsat-aero-1200]
+label = "Inmarsat Aero at 1200 bit/s"
+kind = "signal"
+told_by = "rate"
+parent = "inmarsat-aero"
+description = "Aircraft messages by satellite at 1200 bit/s."
+widths_hz = [1200, 5000]
+
+[inmarsat-aero-10500]
+label = "Inmarsat Aero at 10,500 bit/s"
+kind = "signal"
+told_by = "rate"
+parent = "inmarsat-aero"
+description = "Aircraft messages by satellite at 10,500 bit/s."
+widths_hz = [8000, 20000]
+
+[inmarsat-aero-8400]
+label = "Inmarsat Aero C-channel at 8,400 bit/s"
+kind = "signal"
+told_by = "rate"
+parent = "inmarsat-aero"
+description = "Aircraft voice call signalling by satellite at 8,400 bit/s."
+widths_hz = [6000, 16000]
+
 [iridium]
 label = "Iridium"
 kind = "signal"

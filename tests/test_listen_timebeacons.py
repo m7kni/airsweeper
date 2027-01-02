@@ -88,7 +88,16 @@ def test_expanded_decoder_checkpoint_revisions():
     assert listen._reader_revision("dgps") == listen_dgps.VERSION == 3
     for mode in ("msf60", "dcf77", "tdf162"):
         assert listen._reader_revision(mode) == listen_timebeacons.VERSION == 3
-    for mode in ("orbcomm", "inmarsat-c", "lrpt", "hrpt"):
+    for mode in (
+        "orbcomm",
+        "inmarsat-c",
+        "inmarsat-aero-600",
+        "inmarsat-aero-1200",
+        "inmarsat-aero-10500",
+        "inmarsat-aero-8400",
+        "lrpt",
+        "hrpt",
+    ):
         assert listen._reader_revision(mode) == listen_space.VERSION == 7
     assert listen._reader_revision("sat-telemetry") == (
         f"{listen.reader('ax25').VERSION}+{listen_space.VERSION}"

@@ -27,7 +27,19 @@ KINDS = ("call", "message", "frame", "signal")
 CHECKS = ("passed", "failed", "none")
 # Where a word can be looked for, by its public name.
 PLACES = ("text", "said", "note", "name", "tag", "type", "place", "correction")
-HAS = ("audio", "note", "tag", "favourite", "correction", "position", "transcript", "clip", "name")
+HAS = (
+    "audio",
+    "note",
+    "tag",
+    "favourite",
+    "correction",
+    "position",
+    "transcript",
+    "clip",
+    "name",
+    "raw",
+    "readings",
+)
 TRANSCRIPT_STATES = ("done", "no_speech", "failed", "waiting", "not_allowed")
 MODES = ("exact", "fuzzy")
 _MOST_WORDS = 10
@@ -319,6 +331,7 @@ _LISTS: dict[str, Callable[[Any, str], Any]] = {
     "modulations": _text,
     "signal_groups": _text,
     "fields": _records(Field),
+    "readings": _records(Field),
     "tags": _text,
     "has": _one_of(HAS),
     "exclude_identities": _records(Who),
@@ -331,6 +344,7 @@ _LISTS: dict[str, Callable[[Any, str], Any]] = {
     "exclude_modulations": _text,
     "exclude_signal_groups": _text,
     "exclude_fields": _records(Field),
+    "exclude_readings": _records(Field),
     "exclude_has": _one_of(HAS),
     "collections": _text,
     "transcript_states": _one_of(TRANSCRIPT_STATES),
@@ -383,6 +397,7 @@ class Filter:
     modulations: tuple[str, ...] = ()
     signal_groups: tuple[str, ...] = ()
     fields: tuple[Field, ...] = ()
+    readings: tuple[Field, ...] = ()
     tags: tuple[str, ...] = ()
     has: tuple[str, ...] = ()
     start: datetime | None = None
@@ -407,6 +422,7 @@ class Filter:
     exclude_modulations: tuple[str, ...] = field(default=(), repr=False)
     exclude_signal_groups: tuple[str, ...] = field(default=(), repr=False)
     exclude_fields: tuple[Field, ...] = field(default=(), repr=False)
+    exclude_readings: tuple[Field, ...] = field(default=(), repr=False)
     exclude_has: tuple[str, ...] = field(default=(), repr=False)
     exclude_encrypted: bool | None = field(default=None, repr=False)
     collections: tuple[str, ...] = field(default=(), repr=False)
@@ -578,9 +594,15 @@ class Filter:
         """Both filters at once, as for the box and the buttons."""
         mine, more = self.json(), other.json()
         for name, value in more.items():
-            if name in ("words", "identities", "fields", "tags", "has", "collections") or (
-                name in _LISTS and name.startswith("exclude_")
-            ):
+            if name in (
+                "words",
+                "identities",
+                "fields",
+                "readings",
+                "tags",
+                "has",
+                "collections",
+            ) or (name in _LISTS and name.startswith("exclude_")):
                 mine[name] = mine.get(name, []) + value
             elif mine.setdefault(name, value) != value:
                 raise Problem(

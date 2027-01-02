@@ -390,8 +390,13 @@ def _scoped_inputs(name: str) -> set[str]:
             files.append(package / f"{family}.py")
         if name[7:] in OFFLINE_PACKET_RATES:
             files.append(package / "listen_bundled.py")
-        if name == "packet-inmarsat-aero-1200":
-            files.append(package / "listen_aero.py")
+        if name[7:] in {
+            "inmarsat-aero-600",
+            "inmarsat-aero-1200",
+            "inmarsat-aero-10500",
+            "inmarsat-aero-8400",
+        }:
+            files.extend((package / "listen_aero.py", package / "listen_acars_apps.py"))
         # Follow the active mode, not every import in a multi-mode reader.
         # For example, X3D shares the home reader but uses the external sensor path.
         if name == "packet-slotted-fsk":

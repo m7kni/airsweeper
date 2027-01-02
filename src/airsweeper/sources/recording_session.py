@@ -110,11 +110,6 @@ class RecordingSession(Iterator[IQChunk]):
         """The tuning applied to the next clip, including any receiver gain limits."""
         return self._config
 
-    @property
-    def buffer_bytes(self) -> int:
-        """Return the allocated IQ history size, excluding the current read."""
-        return self._ring.nbytes
-
     def _check_idle(self) -> None:
         if self._stopped:
             raise SourceError("session has stopped")
