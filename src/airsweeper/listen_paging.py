@@ -664,6 +664,8 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             continue
         if kind in (3, 4, 7):
             start, count = vector >> 7 & 127, 1 + (vector >> 14 & 7)
+            if start < end_vectors:
+                continue
             indices = (
                 [j + 1, *range(start, start + count - 1)]
                 if long
@@ -691,7 +693,7 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             continue
         if kind == 5:
             start, count = vector >> 7 & 127, vector >> 14 & 0x7F
-            if count < 2:
+            if count < 2 or start < end_vectors:
                 continue
             if long:
                 stop = start + count - 1
@@ -769,6 +771,8 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             continue
         # kind == 6: binary/hex vector
         start, count = vector >> 7 & 127, vector >> 14 & 0x7F
+        if start < end_vectors:
+            continue
         if long:
             header = header_extra
             content_indices = list(range(start, start + count - 1))

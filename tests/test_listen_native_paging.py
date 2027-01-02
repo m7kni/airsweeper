@@ -421,6 +421,38 @@ def test_flex_checked_address_short_numeric_succeeds():
     assert "_reason" not in item
 
 
+def test_flex_numeric_vector_before_payload_area_is_not_checked():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = paging._flex_sum(3 << 4 | 1 << 14)  # kind 3, start=0, count=2
+    items = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+    assert all(item.get("_reason") == "check_failed" for item in items)
+    assert not any(item.get("flags") == "K" for item in items)
+    rows, _ = listen_paging.read_with_partials(_frame(words), RATE, "flex")
+    assert not any(
+        row.get("passed") is True or row.get("decoded", row).get("flags") == "K"
+        for _, _, row in rows
+    )
+
+
+def test_flex_long_address_numeric_keeps_embedded_word():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(3 << 10)
+    words[1], words[2] = 10, 0x1FFFFE
+    words[3] = paging._flex_sum(3 << 4 | 5 << 7 | 1 << 14)
+    words[4], words[5] = 0x12345, 0x54321
+    rows, _ = listen_paging.read(_frame(words), RATE, "flex")
+    [row] = [row for _, check, row in rows if check and row["type"] == "NUM"]
+    assert (row["address"], row["service"], row["text"], row["flags"]) == (
+        "0002101258",
+        "L",
+        "1-848091.2",
+        "K",
+    )
+    assert row["frame_hex"] == "012345054321"
+
+
 def test_flex_erased_address_short_numeric_audio_is_partial(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
