@@ -514,7 +514,7 @@ def _clear_frame_capture(mode):
                 FIS_B_FRAME,
                 ground_bytes(),
                 ground_bytes(valid=False),
-                bytes([0xFF, 1, 2, 3]) + bytes(30),
+                bytes.fromhex("ff010203e000018000010519") + bytes(22),
             ],
         )
     if mode == "e9ca":
