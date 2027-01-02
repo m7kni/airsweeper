@@ -173,7 +173,9 @@ def check(page: Page, viewer: Viewer) -> None:
     expect(table).to_contain_text("Opcode: 02")
 
     # Equality in the decoder field encodes as field.opcode=4, not field.opcode==4.
-    visit(page, viewer, "#/packets?type=ramses2")
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/packets"):
+        visit(page, viewer, "#/packets?type=ramses2")
+    expect(page.get_by_text("2 packets", exact=True)).to_be_visible()
     form = page.get_by_role("search", name="Filter packets")
     form.locator('input[name="field"]').fill("opcode=4")
     with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/v1/packets") as asked:
