@@ -41,6 +41,7 @@ async def suggestions(request: Request) -> JSONResponse:
         raise Problem("bad_source", "Give an evidence source of up to 200 characters.")
     if support not in ("", "name", "context") or (matches and review):
         raise Problem("bad_support", "Filter the review queue by name or background only.")
+    page = _MAX_REVIEW + 1
     values = {
         "subject": subject,
         "matching": bool(matches),
@@ -48,7 +49,8 @@ async def suggestions(request: Request) -> JSONResponse:
         "source": source,
         "support": support,
         "context": support == "context",
-        "limit": _MAX_REVIEW + 1 if review else None,
+        "limit": page if review else None,
+        "offset": 0,
     }
     reply: dict[str, Any] = {
         "writable": bool(request.app.state.settings.edit_dsn),
@@ -63,31 +65,38 @@ async def suggestions(request: Request) -> JSONResponse:
             if matches:
                 return JSONResponse(reply)
             raise Problem("not_migrated", "Run the viewer migration to use suggestions.", 503)
-        await rows.execute(
-            f"""SELECT t.subject,t.uses,t.frames,n.name,
-                count(c.id) AS count,(array_agg(c.proposal->>'name' ORDER BY c.priority))[1] AS possible
-            FROM viewer.name_target t LEFT JOIN viewer.name n ON n.identity=t.subject
-            LEFT JOIN viewer.open_candidate c ON c.subject=t.subject AND {_FILTER}
-            WHERE (%(subject)s::text IS NULL OR t.subject=%(subject)s)
-                AND (NOT %(matching)s OR t.subject=ANY(%(matches)s) OR t.tunings && %(matches)s::text[])
-            GROUP BY t.subject,n.name
-            HAVING count(c.id)>0 OR (%(matching)s AND n.name IS NOT NULL)
-            ORDER BY t.uses DESC,t.frames DESC,t.subject LIMIT %(limit)s""".encode(),
-            values,
-        )
-        found = await rows.fetchall()
-        saved = await match.names(conn, [row["subject"] for row in found])
-        eligible = []
-        for row in found:
-            canonical = match.name_aliases(row["subject"])[0]
-            if canonical in saved:
-                if not matches:
-                    continue
-                row["name"] = saved[canonical]
-                row["count"] = 0
-                row["possible"] = None
-            eligible.append(row)
-        found = eligible
+        found = []
+        saved: dict[str, str] = {}
+        while True:
+            await rows.execute(
+                f"""SELECT t.subject,t.uses,t.frames,n.name,
+                    count(c.id) AS count,(array_agg(c.proposal->>'name' ORDER BY c.priority))[1] AS possible
+                FROM viewer.name_target t LEFT JOIN viewer.name n ON n.identity=t.subject
+                LEFT JOIN viewer.open_candidate c ON c.subject=t.subject AND {_FILTER}
+                WHERE (%(subject)s::text IS NULL OR t.subject=%(subject)s)
+                    AND (NOT %(matching)s OR t.subject=ANY(%(matches)s) OR t.tunings && %(matches)s::text[])
+                GROUP BY t.subject,n.name
+                HAVING count(c.id)>0 OR (%(matching)s AND n.name IS NOT NULL)
+                ORDER BY t.uses DESC,t.frames DESC,t.subject
+                LIMIT %(limit)s OFFSET %(offset)s""".encode(),
+                values,
+            )
+            batch = await rows.fetchall()
+            if batch:
+                saved.update(await match.names(conn, [row["subject"] for row in batch]))
+            for row in batch:
+                canonical = match.name_aliases(row["subject"])[0]
+                if canonical in saved:
+                    if not matches:
+                        continue
+                    row["name"] = saved[canonical]
+                    row["count"] = 0
+                    row["possible"] = None
+                found.append(row)
+            # Skip named protocol aliases before deciding the review page and its `more` flag.
+            if not review or len(found) > _MAX_REVIEW or len(batch) < page:
+                break
+            values["offset"] += len(batch)
         if subject and found:
             canonical = match.name_aliases(found[0]["subject"])[0]
             if canonical in saved:

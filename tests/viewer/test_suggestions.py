@@ -181,6 +181,58 @@ def test_filtered_queue_and_atomic_bulk_refusal(world: World) -> None:
     assert client.get(PATH + "/overview").json() == {"open_count": 1}
 
 
+def test_review_queue_pages_past_alias_named_targets(world: World) -> None:
+    rows = []
+    saved = []
+    for index in range(201):
+        hz = 452_000_000 + index * 1000
+        rows.append(
+            {
+                "channel": {"protocol": "nxdn96", "hz": hz},
+                "uses": 500 - index,
+                "candidates": [candidate()],
+            }
+        )
+        saved.append(f"channel:nxdn:{hz}")
+    open_hz = 459_000_000
+    rows.append(
+        {
+            "channel": {"protocol": "nxdn96", "hz": open_hz},
+            "uses": 1,
+            "candidates": [candidate("EX Open")],
+        }
+    )
+    assert import_file(world, rows) == cli.OK
+    world.pg.execute(
+        """INSERT INTO viewer.edit(kind,subject,source,value)
+        SELECT 'name',s,'hand',to_jsonb('Example Saved'::text)
+        FROM unnest(%s::text[]) AS s""",
+        (saved,),
+    )
+    client = world.browser()
+    filters = {"source": "NOTEBOOK", "support": "name"}
+    reply = client.get(PATH, params=filters).json()
+    assert [row["subject"] for row in reply["suggestions"]] == [f"channel:nxdn96:{open_hz}"]
+    assert reply["suggestions"][0]["possible"] == "EX Open"
+    assert reply["more"] is False
+
+    extra_hz = [open_hz + (index + 1) * 1000 for index in range(200)]
+    extra = [
+        {
+            "channel": {"protocol": "nxdn96", "hz": hz},
+            "uses": 1,
+            "candidates": [candidate()],
+        }
+        for hz in extra_hz
+    ]
+    assert import_file(world, extra) == cli.OK
+    reply = client.get(PATH, params=filters).json()
+    assert [row["subject"] for row in reply["suggestions"]] == [
+        f"channel:nxdn96:{hz}" for hz in [open_hz, *extra_hz[:199]]
+    ]
+    assert reply["more"] is True
+
+
 def test_recent_call_preview_withholds_protected_words(world: World) -> None:
     talk = calls.recordings(
         calls.lamp(25, "outside"),
