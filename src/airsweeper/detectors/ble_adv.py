@@ -215,7 +215,8 @@ class Advertising:
             scan = scans.get(number)
             if scan is None or not scan.spans:
                 continue
-            spans = _bounded(scan.spans)
+            merged = merge_spans(scan.spans, 0.0)
+            spans = _bounded(merged)
             # The 1 Msym/s emission occupies roughly half the 2 MHz channel.
             low, high = hz - 500_000, hz + 500_000
             survey = subject.survey
@@ -227,7 +228,7 @@ class Advertising:
                 centre_hz=hz,
                 snr_db=scan.snr,
                 peak_db=float(survey.max_db[bins].max()),
-                duty=sum(s.seconds for s in spans) / context.seconds,
+                duty=sum(s.seconds for s in merged) / context.seconds,
                 spans=spans,
             )
             yield Evidence(

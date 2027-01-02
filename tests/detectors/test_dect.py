@@ -109,3 +109,27 @@ def test_delayed_beacon_train_is_found(start: float) -> None:
     assert not any(o.named.type == "ook-device" and not o.inside for o in observations), (
         "delayed DECT fragments named as on-off keying"
     )
+
+
+def test_two_trains_in_one_window_are_both_retained() -> None:
+    rng = np.random.default_rng(7)
+    hz = 1_881_792_000
+    seconds = 0.5
+    whole = beacons(rng, seconds)
+    first = np.flatnonzero(whole)[0] / RATE
+    keep = np.zeros(whole.size, dtype=bool)
+    offsets = (0.0, 0.01, 0.02, 0.30, 0.31, 0.32)
+    for offset in offsets:
+        start = round((first + offset) * RATE)
+        keep[start : start + round(0.0002 * RATE)] = True
+    iq = whole * keep
+    iq += 0.04 * (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size))
+
+    observations = examine_iq(iq, hz, RATE, ["dect"])
+    (base,) = (o for o in observations if o.named.type == "dect")
+    spans = base.candidate.spans
+    assert len(spans) == len(offsets)
+    for span, offset in zip(spans, offsets, strict=True):
+        assert span.start == pytest.approx(first + offset, abs=2e-6)
+    hit = evidence(base, "dect")
+    assert hit and hit.facts == {"beacons": len(spans)}

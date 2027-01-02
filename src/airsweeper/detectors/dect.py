@@ -51,7 +51,7 @@ def _sync(x: IQ, edge: int) -> int | None:
     return int(starts[best]) if 0.55 < score[best] < 1.5 else None
 
 
-def _train(x: IQ) -> tuple[list[int], float]:
+def _trains(x: IQ) -> list[tuple[list[int], float]]:
     power = ndimage.uniform_filter1d(abs(x) ** 2, 8 * SPS)
     floor = max(float(np.median(power)), 1e-15)
     # A strong packet rings past its edges after channel filtering. Use a
@@ -67,20 +67,37 @@ def _train(x: IQ) -> tuple[list[int], float]:
         start = _sync(x, left)
         if start is not None:
             starts.append(start)
+    if not starts:
+        return []
+    starts.sort()
+    at = np.asarray(starts)
+    trains: list[tuple[list[int], float]] = []
     # Other time slots may be in use. Require three consecutive frames in
     # the same slot, within two symbols each way for clock error and noise.
-    for first in starts:
+    # Start only at the first frame of each slot so a later frame is not a
+    # second copy of the same train, and keep every train in the window.
+    for index, first in enumerate(starts):
+        before = np.searchsorted(at, first - FRAME - 2 * SPS)
+        after = np.searchsorted(at, first - FRAME + 2 * SPS, side="right")
+        if after > before:
+            continue
         train = [first]
-        for other in starts:
-            gap = other - train[-1] - FRAME
-            if gap > 2 * SPS:
+        position = index
+        while True:
+            target = train[-1] + FRAME
+            left = int(np.searchsorted(at, target - 2 * SPS))
+            right = int(np.searchsorted(at, target + 2 * SPS, side="right"))
+            if left >= right:
                 break
-            if gap >= -2 * SPS:
-                train.append(other)
+            pick = left + int(np.argmin(np.abs(at[left:right] - target)))
+            if pick <= position:
+                break
+            train.append(int(at[pick]))
+            position = pick
         if len(train) >= 3:
             level = np.median([power[t + PACKET // 2] for t in train])
-            return train, 10 * float(np.log10(max(level / floor - 1, 1e-3)))
-    return [], 0.0
+            trains.append((train, 10 * float(np.log10(max(level / floor - 1, 1e-3)))))
+    return trains
 
 
 def _bounded(spans: list[Span]) -> tuple[Span, ...]:
@@ -112,12 +129,13 @@ class _Scan:
         self.samples += row.size
 
     def _run(self, part: IQ) -> None:
-        train, snr = _train(part)
-        if not train:
+        trains = _trains(part)
+        if not trains:
             return
         base = self.start or 0
-        self.levels.append(snr)
-        self.spans.extend(Span((base + t) / RATE, (base + t + PACKET) / RATE) for t in train)
+        for train, snr in trains:
+            self.levels.append(snr)
+            self.spans.extend(Span((base + t) / RATE, (base + t + PACKET) / RATE) for t in train)
 
     def _process(self, win: int, overlap: int) -> None:
         part = np.concatenate(self.pending)
@@ -186,8 +204,7 @@ def _scan_tune(subject: SliceSubject, hz: int, seconds: float) -> _Scan:
             break
         part = subject.tune(hz, SPACING, at, length, RATE)
         base = round(at * RATE)
-        train, snr = _train(part)
-        if train:
+        for train, snr in _trains(part):
             scan.levels.append(snr)
             scan.spans.extend(Span((base + t) / RATE, (base + t + PACKET) / RATE) for t in train)
         if at + WINDOW_S >= seconds:

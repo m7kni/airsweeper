@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import partial
 
+import numpy as np
 import pytest
 
 from airsweeper.model import Certainty, Evidence
 from airsweeper.synth import generators
+from airsweeper.synth.base import Generator, gfsk, random_bits
 from airsweeper.synth.ble_adv import make
 from airsweeper.synth.scene import Placement
 from airsweeper.trial import analyse
@@ -91,3 +93,35 @@ def test_delayed_bursts_are_found() -> None:
     spans = hit.candidate.spans
     assert spans and all(s.start >= start for s in spans)
     assert spans[-1].stop <= seconds
+
+
+def _even_bursts(rng: np.random.Generator, seconds: float) -> np.ndarray:
+    rate = 4_000_000
+    iq = np.zeros(round(rate * seconds), np.complex64)
+    sync = np.unpackbits(np.frombuffer(b"\xaa\xd6\xbe\x89\x8e", np.uint8), bitorder="little")
+    burst = gfsk(np.concatenate((sync, random_bits(rng, 56))), 4, rate, 250_000, 0.5)
+    spacing = round(0.000504 * rate)
+    for index in range(2001):
+        start = 100 + index * spacing
+        iq[start : start + burst.size] = burst[: iq.size - start]
+    return iq
+
+
+def test_duty_is_sparse_beyond_the_span_cap() -> None:
+    hz = 2_402_000_000
+    seconds = 1.02
+    generator = Generator(
+        "ble-adv-even", 4_000_000, 1_000_000, (hz, hz), _even_bursts, min_rate_hz=4_000_000
+    )
+    observations = analyse(
+        [Placement(generator, hz, 24)],
+        hz,
+        seconds,
+        rate_hz=2_000_000,
+        detectors=["ble-adv"],
+    )
+    (hit,) = [hit for o in observations if (hit := evidence(o, "ble-adv"))]
+    assert hit.candidate
+    # 2,001 bursts of about 96 us over 1.02 s: sparse airtime, not the merged gaps.
+    assert 0.10 < hit.candidate.duty < 0.30
+    assert len(hit.candidate.spans) <= 2000
