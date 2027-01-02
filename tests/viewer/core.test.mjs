@@ -201,7 +201,7 @@ const { mhz } = await load("core/format.js");
 const { confirm, edit } = await load("core/dialog.js");
 const { redraw } = await load("core/focus.js");
 const { h } = await load("core/dom.js");
-const { button, field } = await load("core/parts.js");
+const { button, field, partyChip } = await load("core/parts.js");
 const { region } = await load("core/states.js");
 
 const settle = () => new Promise((done) => setTimeout(done));
@@ -587,6 +587,37 @@ test("Enter saves, and the focus returns to a control that was drawn again", asy
   assert.equal(box.isConnected, false);
   assert.equal(document.activeElement, view.querySelector("button"));
   assert.equal(document.activeElement.textContent, "Rename");
+});
+
+test("a scoped talkgroup rename sends the exact stored value as was", async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    asked.push([url, JSON.parse(options.body)]);
+    return Response.json({ id: "change-1", counts: { done: 1, failed: 0, held: 0 }, summary: "1 changed", attempts: [] });
+  });
+  const rename = async (who, value) => {
+    document.body.replaceChildren(partyChip(who, { role: "group", writable: true }));
+    click(named(document.body, who.name ? "Rename" : "Name"));
+    const box = document.querySelector("dialog");
+    assert.ok(box, "the inline control opened a dialog");
+    box.querySelector("input").value = value;
+    await enter(box);
+    assert.equal(box.isConnected, false);
+  };
+  // The scoped identity only has an unscoped fallback name, so its exact stored value is null.
+  await rename({
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1",
+    network: "sys:72", name: "Fallback name", stored: null,
+  }, "Scoped name");
+  // An exact scoped name is the value the optimistic check must send.
+  await rename({
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1",
+    network: "sys:72", name: "Scoped name", stored: "Scoped name",
+  }, "Renamed again");
+  assert.deepEqual(asked.map(([url, body]) => [url, body.kind, body.subject, body.value, body.was]), [
+    ["/api/v1/changes", "name", "dmr-group:sys%3A72:EX-TG1", "Scoped name", null],
+    ["/api/v1/changes", "name", "dmr-group:sys%3A72:EX-TG1", "Renamed again", "Scoped name"],
+  ]);
 });
 
 test("a delayed dialog close leaves focus on the next control", () => {

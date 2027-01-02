@@ -54,7 +54,7 @@ _RESULT = {
 }
 _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
-_CALLER = obj(**_IDENTITY, optional={"network": S})
+_CALLER = obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
 _SEARCH_ORDERS = (
     "newest",
@@ -69,7 +69,7 @@ _SEARCH_ORDERS = (
 )
 _DURING = S | {"minLength": 1, "maxLength": 500, "description": "Literal text during calls."}
 _MESSAGE = obj(t=T, mode=nullable(S), text=S)
-_CHOICES = arr(obj(**_IDENTITY, optional={"network": S}, calls=I))
+_CHOICES = arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, calls=I))
 _ITEM = {
     "key": KEY,
     "recording": REC,
@@ -86,7 +86,7 @@ _ITEM = {
     "receiver": nullable(S),
     "text": nullable(S | {"maxLength": 300}),
     "tags": arr(S),
-    "identities": arr(obj(**_IDENTITY, optional={"network": S}, role=S)),
+    "identities": arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, role=S)),
     "matched": arr(ref("SearchMatch")),
 }
 _PLACE = {
@@ -172,7 +172,7 @@ SCHEMAS = {
         text=nullable(S),
         text_state=enum("available", "hidden", "absent"),
         payload_state=nullable(enum("complete", "incomplete", "encrypted")),
-        identities=arr(obj(**_IDENTITY, optional={"network": S}, role=S)),
+        identities=arr(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, role=S)),
         meta={"type": "object"},
         current=B,
     ),
@@ -290,11 +290,11 @@ SCHEMAS = {
         encrypted=B,
         speaker=nullable(
             either(
-                obj(**_IDENTITY, optional={"network": S}),
+                obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}),
                 obj(id={"type": "null"}, value=S, name=nullable(S)),
             )
         ),
-        to=nullable(obj(**_IDENTITY, optional={"network": S})),
+        to=nullable(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})),
         joined=nullable(obj(gap=nullable(N), uncertain=B)),
         audio=enum("encrypted", "left_out", "not_stored", "stored"),
         transcript=obj(
@@ -349,7 +349,7 @@ SCHEMAS = {
         accuracy_m=nullable(N),
         cell_minutes=nullable(N),
         report=enum("Handset location", "Text with position", "Position report"),
-        station=nullable(obj(**_IDENTITY, optional={"network": S})),
+        station=nullable(obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})),
         previous=nullable(ref("ItemRef")),
         gap=B,
         optional={
@@ -416,7 +416,7 @@ OPERATIONS = {
             state=enum("exact", "stale"),
             more=B,
             identities=arr(
-                obj(**_IDENTITY, optional={"network": S}, uses=arr(obj(role=S, kind=S, events=I)))
+                obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}, uses=arr(obj(role=S, kind=S, events=I)))
             ),
         ),
         query=SEARCH,

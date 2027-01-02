@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -71,6 +71,7 @@ class Person:
     value: str
     name: str | None
     network: str = ""
+    stored: str | None = None
 
     @property
     def id(self) -> str:
@@ -437,10 +438,11 @@ def name_aliases(subject: str) -> list[str]:
 
 
 async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[str, str]:
-    """The owner's current names, optionally limited to the identities on one page.
+    """The owner's exact saved names, optionally limited to the identities on one page.
 
     Channel names are keyed by the canonical protocol subject, so a row recorded as an
     alias (for example nxdn48) and a name saved under either spelling find each other.
+    Scoped fallbacks are applied by name_for and named_subject, never stored here.
     """
     if only == []:
         return {}
@@ -474,20 +476,6 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
             continue  # what is stored there is not checked by the database
         # Channel subjects hold the protocol in the network slot, as in channel:<protocol>:<hz>.
         found[name_aliases(text)[0]] = name
-    if only is not None:
-        # A scoped identity falls back to an unscoped name of the same scheme and value.
-        for subject in only:
-            key = name_aliases(subject)[0]
-            if key in found:
-                continue
-            try:
-                who = ids.Identity.parse(key)
-            except Problem:
-                continue
-            if who.scheme != "channel" and who.network:
-                unscoped = str(ids.Identity(who.scheme, who.value))
-                if unscoped in found:
-                    found[key] = found[unscoped]
     return found
 
 
@@ -496,6 +484,41 @@ def name_for(named: dict[str, str], scheme: str, value: str, network: str = "") 
     if network and (name := named.get(str(ids.Identity(scheme, value, network)))) is not None:
         return name
     return named.get(str(ids.Identity(scheme, value)))
+
+
+def stored_for(named: dict[str, str], scheme: str, value: str, network: str = "") -> str | None:
+    """The exact saved name for this identity, without an unscoped fallback."""
+    return named.get(str(ids.Identity(scheme, value, network)))
+
+
+def subject_name(named: dict[str, str], subject: str) -> str | None:
+    """The displayed saved name for a subject, scoped-first with an unscoped fallback."""
+    key = name_aliases(subject)[0]
+    if key in named:
+        return named[key]
+    try:
+        who = ids.Identity.parse(key)
+    except Problem:
+        return None
+    if who.scheme != "channel" and who.network:
+        return named.get(str(ids.Identity(who.scheme, who.value)))
+    return None
+
+
+def named_subject(named: Collection[str], subject: str) -> bool:
+    """Whether a subject has a saved name, scoped or by its unscoped fallback."""
+    key = name_aliases(subject)[0]
+    if key in named:
+        return True
+    try:
+        who = ids.Identity.parse(key)
+    except Problem:
+        return False
+    return (
+        who.scheme != "channel"
+        and bool(who.network)
+        and str(ids.Identity(who.scheme, who.value)) in named
+    )
 
 
 def protocol_alias(protocol: str | None) -> str | None:
@@ -571,7 +594,7 @@ async def open_suggestions(
     )
     found: dict[str, dict[str, Any]] = {}
     async for subject, ident, proposal in rows:
-        if name_aliases(subject)[0] in closed:
+        if named_subject(closed, subject):
             continue
         name = proposal.get("name") if isinstance(proposal, dict) else None
         context = not isinstance(proposal, dict) or bool(proposal.get("context_only"))
@@ -649,7 +672,15 @@ async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
     wanted = sorted({str(ids.Identity(row[2], row[3], row[4])) for row in people})
     named = await names(conn, wanted)
     found = [
-        Person(row[0], row[1], row[2], row[3], name_for(named, row[2], row[3], row[4]), row[4])
+        Person(
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            name_for(named, row[2], row[3], row[4]),
+            row[4],
+            stored_for(named, row[2], row[3], row[4]),
+        )
         for row in people
     ]
     for term in terms:

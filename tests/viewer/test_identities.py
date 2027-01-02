@@ -772,4 +772,28 @@ def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
     )
     assert reply.status_code == 200, reply.text
     [item] = reply.json()["items"]
-    assert [(one["id"], one["name"]) for one in item["identities"]] == [(scoped, "Fallback name")]
+    assert [(one["id"], one["name"], one["stored"]) for one in item["identities"]] == [
+        (scoped, "Fallback name", None)
+    ]
+    page = ask(client, id=scoped)
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Fallback name", None)
+    # The fallback is only shown: an optimistic write must send the exact scoped value (none).
+    refused = change(client, "name", "Scoped name", subject=scoped, was="Fallback name", status=409)
+    assert refused["error"]["code"] == "changed_meanwhile"
+    change(client, "name", "Scoped name", subject=scoped, was=None)
+    page = ask(client, id=scoped)
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Scoped name", "Scoped name")
+    reply = client.get(
+        "/api/v1/search",
+        params={"filter": json.dumps({"identities": [{"id": scoped}], "routine": True})},
+    )
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert [(one["id"], one["name"], one["stored"]) for one in item["identities"]] == [
+        (scoped, "Scoped name", "Scoped name")
+    ]
+    public = ask(client, id="dmr-group::EX-TG2")
+    assert (public["identity"]["name"], public["identity"]["stored"]) == (
+        "Fallback name",
+        "Fallback name",
+    )

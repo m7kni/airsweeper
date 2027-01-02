@@ -31,7 +31,13 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import conversations
-from airsweeper.viewer.query.match import channel_identities, name_for, named_or_suggested, names
+from airsweeper.viewer.query.match import (
+    channel_identities,
+    name_for,
+    named_or_suggested,
+    names,
+    stored_for,
+)
 from airsweeper.viewer.refresh import identities
 
 HALF = 100  # calls on each side of the one that was asked for
@@ -190,8 +196,17 @@ def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str])
     people = []
     for one in row["who"] or []:
         who = _public(one, scoped=True)
-        name = name_for(named, who["scheme"], who["value"], who.get("network", ""))
-        people.append((one["role"], who | {"name": name}))
+        network = who.get("network", "")
+        people.append(
+            (
+                one["role"],
+                who
+                | {
+                    "name": name_for(named, who["scheme"], who["value"], network),
+                    "stored": stored_for(named, who["scheme"], who["value"], network),
+                },
+            )
+        )
     speaker = next((who for role, who in people if role in _SENDER), None)
     if not speaker and row["speaker"]:
         speaker = {"id": None, "value": row["speaker"], "name": None}
@@ -443,7 +458,9 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
     )
     found = [_public(row, scoped=True) | row for row in rows]
     for one in found:
-        one["name"] = name_for(named, one["scheme"], one["value"], one.get("network", ""))
+        network = one.get("network", "")
+        one["name"] = name_for(named, one["scheme"], one["value"], network)
+        one["stored"] = stored_for(named, one["scheme"], one["value"], network)
     return found
 
 

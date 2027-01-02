@@ -397,6 +397,7 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
                 "value": one["value"],
                 "network": network,
                 "name": matching.name_for(named, one["scheme"], one["value"], network),
+                "stored": matching.stored_for(named, one["scheme"], one["value"], network),
                 "role": one["role"],
             }
         )
@@ -729,6 +730,7 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
                 value,
                 matching.name_for(named, scheme, value),
                 "",
+                matching.stored_for(named, scheme, value),
             )
         shown = sorted(public.values(), key=lambda one: (one.scheme, one.value))[:most]
         selected = {one.id for one in shown}
@@ -740,6 +742,7 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
                 one.value,
                 public[str(Identity(one.scheme, one.value))].name,
                 "",
+                public[str(Identity(one.scheme, one.value))].stored,
             )
             for one in parties.values()
             if str(Identity(one.scheme, one.value)) in selected
@@ -760,6 +763,7 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
                 "value": one.value,
                 "network": one.network,
                 "name": one.name,
+                "stored": one.stored,
                 "uses": uses.get(one.id, []),
             }
             for one in shown

@@ -85,11 +85,10 @@ async def suggestions(request: Request) -> JSONResponse:
             if batch:
                 saved.update(await match.names(conn, [row["subject"] for row in batch]))
             for row in batch:
-                canonical = match.name_aliases(row["subject"])[0]
-                if canonical in saved:
+                if match.named_subject(saved, row["subject"]):
                     if not matches:
                         continue
-                    row["name"] = saved[canonical]
+                    row["name"] = match.subject_name(saved, row["subject"])
                     row["count"] = 0
                     row["possible"] = None
                 found.append(row)
@@ -98,8 +97,7 @@ async def suggestions(request: Request) -> JSONResponse:
                 break
             values["offset"] += len(batch)
         if subject and found:
-            canonical = match.name_aliases(found[0]["subject"])[0]
-            if canonical in saved:
+            if match.named_subject(saved, found[0]["subject"]):
                 found[0]["candidates"] = []
             else:
                 await rows.execute(
@@ -146,7 +144,7 @@ async def overview(request: Request) -> JSONResponse:
                     break
                 saved = await match.names(conn, [subject for _, subject in batch])
                 for _, subject in batch:
-                    if match.name_aliases(subject)[0] not in saved:
+                    if not match.named_subject(saved, subject):
                         count += 1
                         if count > _MAX_COUNT:
                             more = True
@@ -173,7 +171,7 @@ async def preview(request: Request) -> JSONResponse:
         )
         if not await exists.fetchone():
             return JSONResponse({"calls": []})
-        if match.name_aliases(str(subject))[0] in await match.names(conn, [str(subject)]):
+        if match.named_subject(await match.names(conn, [str(subject)]), str(subject)):
             return JSONResponse({"calls": []})
         # Both layouts index exact frequency and time. In a monthly copy skip the frame leaves.
         events = "hot_event" if await refresh.existing(conn, "radio.hot_event") else "event"
@@ -235,7 +233,7 @@ async def refuse(request: Request) -> JSONResponse:
         if len(found) != len(chosen):
             raise _stale()
         saved = await match.names(conn, [subject for subject, _ in found])
-        if any(match.name_aliases(subject)[0] in saved for subject, _ in found):
+        if any(match.named_subject(saved, subject) for subject, _ in found):
             raise _stale()
         await conn.execute(
             "INSERT INTO viewer.name_refusal SELECT DISTINCT unnest(%s::text[])",
@@ -264,7 +262,7 @@ async def decide(request: Request) -> JSONResponse:
             raise _stale()
         subject, fingerprint, proposal = row
         if action == "refuse":
-            if match.name_aliases(subject)[0] in await match.names(conn, [subject]):
+            if match.named_subject(await match.names(conn, [subject]), subject):
                 raise _stale()
             await conn.execute("INSERT INTO viewer.name_refusal VALUES(%s)", (fingerprint,))
             return JSONResponse({"refused": True})

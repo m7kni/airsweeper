@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import shutil
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -366,6 +368,212 @@ def test_upgrade_refreshes_stored_directions(
         is None
     )
     assert world.edits() == edits
+
+
+def _legacy_scoped_copy(pg: Any, start: datetime) -> None:
+    """Insert a pre-0107 search copy: talkgroups carry old party_network values."""
+    pg.execute("INSERT INTO radio.protocol(name,family) VALUES('dmr','dmr') ON CONFLICT DO NOTHING")
+    pg.execute(
+        "INSERT INTO radio.decoder(name,version) VALUES('example-dmr','1') ON CONFLICT DO NOTHING"
+    )
+    protocol = pg.execute("SELECT id FROM radio.protocol WHERE name='dmr'").fetchone()[0]
+    decoder = pg.execute(
+        "SELECT id FROM radio.decoder WHERE name='example-dmr' AND version='1'"
+    ).fetchone()[0]
+    uid = hashlib.sha256(b"upgrade-scoped-recording").hexdigest()[:32]
+    recording = pg.execute(
+        """INSERT INTO radio.recording(uid,path,radio,start,seconds,centre_hz,rate)
+        VALUES(%s,'/invented/upgrade-scoped.iq','EX-Receiver-1',%s,60,450000000,2400000)
+        RETURNING id""",
+        (uid, start),
+    ).fetchone()[0]
+
+    def event(second: int, freq: int, fields: dict) -> tuple[int, datetime, str]:
+        when = start + timedelta(seconds=second)
+        key = hashlib.sha256(f"upgrade-scoped-event-{second}".encode()).hexdigest()
+        event_id = pg.execute(
+            """INSERT INTO radio.hot_event(id,t,freq_hz,uid,recording_id,protocol_id,decoder_id,
+                kind,checked,encrypted,fields,event_key_bytes)
+            VALUES(nextval('radio.event_id_seq'),%s,%s,%s,%s,%s,%s,'message','none',false,
+                %s::jsonb,decode(%s,'hex')) RETURNING id""",
+            (
+                when,
+                freq,
+                hashlib.sha256(f"event-{second}".encode()).hexdigest()[:32],
+                recording,
+                protocol,
+                decoder,
+                json.dumps(fields),
+                key,
+            ),
+        ).fetchone()[0]
+        return event_id, when, key
+
+    def party(scheme: str, network: str, value: str, when: datetime) -> int:
+        return pg.execute(
+            """INSERT INTO radio.party(scheme,network,value,first_t,last_t)
+            VALUES(%s,%s,%s,%s,%s) RETURNING id""",
+            (scheme, network, value, when, when),
+        ).fetchone()[0]
+
+    first, first_t, _ = event(
+        1,
+        450_000_000,
+        {
+            "decoded": {"type": "control", "system": 72, "colour": 4},
+            "parties": [
+                {"scheme": "dmr-group", "value": "EX-TG1", "role": "group"},
+                {"scheme": "dmr-radio", "value": "EX-1", "role": "sender"},
+            ],
+        },
+    )
+    second, second_t, _ = event(
+        2,
+        450_012_500,
+        {
+            "decoded": {"type": "control", "colour": 5},
+            "parties": [
+                {"scheme": "dmr-group", "value": "EX-TG2", "role": "group"},
+                {"scheme": "dmr-radio", "value": "EX-1", "role": "sender"},
+            ],
+        },
+    )
+    third, third_t, _ = event(
+        3,
+        450_025_000,
+        {
+            "decoded": {"type": "control", "colour": 5},
+            "parties": [{"scheme": "dmr-group", "value": "EX-TG2", "role": "group"}],
+        },
+    )
+    group_one = party("dmr-group", "72", "EX-TG1", first_t)
+    group_two = party("dmr-group", "", "EX-TG2", second_t)
+    radio_one = party("dmr-radio", "72", "EX-1", first_t)
+    radio_plain = party("dmr-radio", "", "EX-1", second_t)
+    for event_id, when, role, who in (
+        (first, first_t, "group", group_one),
+        (first, first_t, "sender", radio_one),
+        (second, second_t, "group", group_two),
+        (second, second_t, "sender", radio_plain),
+        (third, third_t, "group", group_two),
+    ):
+        pg.execute(
+            "INSERT INTO radio.event_party(event_id,party_id,role,t) VALUES(%s,%s,%s,%s)",
+            (event_id, who, role, when),
+        )
+    pg.execute(
+        """INSERT INTO radio.measurement(event_id,party_id,t,name,value,unit)
+        VALUES(%s,%s,%s,'level',1.0,'dB')""",
+        (first, radio_one, first_t),
+    )
+    pg.execute(
+        """INSERT INTO radio.position(event_id,party_id,t,geog,format)
+        VALUES(%s,%s,%s,ST_SetSRID(ST_MakePoint(0,0),4326)::geography,'example')""",
+        (first, radio_one, first_t),
+    )
+
+
+def test_upgrade_backfills_scoped_talkgroup_parties(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """An existing copy gets scoped party links before the viewer rebuilds identities."""
+    prior = shutil.copytree(
+        migrate._FOLDER,
+        tmp_path / "prior",
+        ignore=shutil.ignore_patterns(
+            "0107_party-network-scopes.sql", "0111_identity-network.sql"
+        ),
+    )
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    with monkeypatch.context() as old:
+        old.setattr(migrate, "_FOLDER", prior)
+        world: World = request.getfixturevalue("world")
+        pg = world.pg
+        _legacy_scoped_copy(pg, start)
+        old_client = world.browser()
+        change(old_client, "name", "Fallback name", subject="dmr-group::EX-TG1")
+        assert pg.execute(
+            "SELECT 1 FROM viewer_derived.migration WHERE name='0111_identity-network'"
+        ).fetchone() is None
+        assert pg.execute(
+            "SELECT 1 FROM radio.migration WHERE name='0107_party-network-scopes'"
+        ).fetchone() is None
+
+    owner = world.folder / "upgrade.dsn"
+    owner.write_text(servers.reader(pg, (world.folder / "local").read_text()))
+    owner.chmod(0o600)
+    pg.execute("GRANT CREATE ON SCHEMA radio TO viewer_read")
+    pg.execute("GRANT ALL ON ALL TABLES IN SCHEMA radio TO viewer_read")
+    pg.execute("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA radio TO viewer_read")
+    world.config.write_text(
+        world.config.read_text() + "upgrade_dsn_file='upgrade.dsn'\nupgrade_volume='.'\n"
+    )
+    world.settings = resolve(load(world.config).viewer, world.folder)
+    client = world.browser()
+    assert _settled(client) == "ready"
+
+    assert pg.execute(
+        "SELECT scheme,network,value FROM radio.party ORDER BY scheme,value,network"
+    ).fetchall() == [
+        ("dmr-group", "sys:72", "EX-TG1"),
+        ("dmr-group", "cc:5@450012500", "EX-TG2"),
+        ("dmr-group", "cc:5@450025000", "EX-TG2"),
+        ("dmr-radio", "", "EX-1"),
+    ]
+    assert pg.execute(
+        """SELECT p.scheme,p.value,p.network,ep.role FROM radio.event_party ep
+        JOIN radio.party p ON p.id=ep.party_id JOIN radio.event e ON e.id=ep.event_id
+        WHERE e.recording_id=(SELECT id FROM radio.recording WHERE path='/invented/upgrade-scoped.iq')
+        ORDER BY e.t,p.scheme,p.value,ep.role"""
+    ).fetchall() == [
+        ("dmr-group", "EX-TG1", "sys:72", "group"),
+        ("dmr-radio", "EX-1", "", "sender"),
+        ("dmr-group", "EX-TG2", "cc:5@450012500", "group"),
+        ("dmr-radio", "EX-1", "", "sender"),
+        ("dmr-group", "EX-TG2", "cc:5@450025000", "group"),
+    ]
+    for table in ("measurement", "position"):
+        assert pg.execute(
+            f"""SELECT p.scheme,p.value,p.network FROM radio.{table} x
+            JOIN radio.party p ON p.id=x.party_id
+            JOIN radio.event e ON e.id=x.event_id
+            WHERE e.recording_id=(SELECT id FROM radio.recording
+                WHERE path='/invented/upgrade-scoped.iq')"""
+        ).fetchall() == [("dmr-radio", "EX-1", "")]
+
+    catch_up(world)
+    scoped = "dmr-group:sys%3A72:EX-TG1"
+    page = client.get("/api/v1/identities/one", params={"id": scoped})
+    assert page.status_code == 200, page.text
+    assert (page.json()["identity"]["name"], page.json()["identity"]["stored"]) == (
+        "Fallback name",
+        None,
+    )
+    change(client, "name", "Scoped name", subject=scoped, was=None)
+    page = client.get("/api/v1/identities/one", params={"id": scoped}).json()
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Scoped name", "Scoped name")
+
+    fresh = data.Recording(
+        "upgrade-scoped-new", "EX-Receiver-1", datetime(2025, 1, 1, 1, tzinfo=UTC), data.TRUNKED
+    )
+    fresh.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={"type": "control", "talkgroup": "EX-TG1", "group": True, "system": 72, "colour": 4},
+    )  # fmt: skip
+    load_recording(world, fresh)
+    catch_up(world)
+    ids = pg.execute(
+        """SELECT DISTINCT p.id FROM radio.event_party ep JOIN radio.party p ON p.id=ep.party_id
+        JOIN radio.event e ON e.id=ep.event_id JOIN radio.recording r ON r.id=e.recording_id
+        WHERE p.scheme='dmr-group' AND p.value='EX-TG1' AND p.network='sys:72'
+        AND r.path LIKE '%upgrade-scoped%'"""
+    ).fetchall()
+    assert len(ids) == 1, "old and new observations share one scoped talkgroup party"
+    page = client.get("/api/v1/identities/one", params={"id": scoped}).json()
+    assert (page["identity"]["name"], page["identity"]["stored"]) == ("Scoped name", "Scoped name")
+    assert page["events"] == 2
 
 
 def _settled(client) -> str:

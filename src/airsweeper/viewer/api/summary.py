@@ -297,7 +297,7 @@ def _public(row: dict[str, Any], prefix: str = "", *, scoped: bool = False) -> d
 
 
 async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
-    """Add the owner's names from the edits themselves, scoped-first with an unscoped fallback."""
+    """Add the owner's names, scoped-first display with the exact stored value beside it."""
     keys: set[str] = set()
     parts: list[tuple[dict[str, Any], str, str, str]] = []
     for one in shown:
@@ -318,7 +318,9 @@ async def _name(conn: AsyncConnection, shown: list[dict[str, Any]]) -> None:
     )
     names = dict(await rows.fetchall())
     for one, scheme, value, network in parts:
-        name = names.get(one["id"])
+        stored = names.get(one["id"])
+        one["stored"] = stored
+        name = stored
         if name is None and network:
             name = names.get(str(Identity(scheme, value)))
         one["name"] = name

@@ -361,6 +361,7 @@ def _card(
             "value": who.value,
             "network": who.network,
             "name": matching.name_for(named, who.scheme, who.value, who.network),
+            "stored": matching.stored_for(named, who.scheme, who.value, who.network),
         }
         if one["role"] in ("sender", "source", "device"):
             speakers.setdefault(str(who), said)
