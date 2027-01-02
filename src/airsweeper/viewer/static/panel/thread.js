@@ -4,7 +4,7 @@ import { h } from "../core/dom.js";
 import { badge, button } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
-import { path } from "./shared/item.js";
+import { about, path } from "./shared/item.js";
 
 const META = {
   __proto__: null,
@@ -31,7 +31,13 @@ function metaText(meta) {
 export default {
   title: "Thread",
   async render(item, ctx) {
-    const found = await ctx.load(path(item, "thread"), { recording: item.rec });
+    // Only existing message or frame items with text (or a withheld payload) have a thread.
+    const detail = await about(item, ctx).catch(() => null);
+    if (!detail || ctx.signal.aborted) return null;
+    const hasText = (detail.texts || []).some((one) => one.text || one.hidden);
+    if (!["message", "frame"].includes(detail.kind) || !(detail.encrypted || hasText)) return null;
+    const target = detail.key && detail.recording ? { key: detail.key, rec: detail.recording } : item;
+    const found = await ctx.load(path(target, "thread"), { recording: target.rec });
     if (found.several || !found.thread || !found.items.length) return null;
     const minutes = Math.round(found.thread.window_seconds / 60);
     const span = minutes >= 120 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`;
