@@ -757,6 +757,33 @@ def test_aero_c_channel_skips_a_bad_checksum(tmp_path):
     assert [row["frame_hex"] for row in rows] == [good[0].hex(), good[2].hex()]
 
 
+def test_aero_c_channel_truncated_final_record_keeps_signalling_prefix():
+    first_units = [
+        _wire(bytes([0x31]) + bytes(9)),
+        _wire(bytes([0x60]) + bytes(9)),
+        _wire(bytes([0x01]) + bytes(9)),
+    ]
+    trailing_units = [
+        _wire(bytes([0x31]) + bytes(8) + b"\x02"),
+        _wire(bytes([0x60]) + bytes(8) + b"\x03"),
+        _wire(bytes([0x01]) + bytes(8) + b"\x04"),
+    ]
+    record = b"".join(first_units) + bytes(300)
+    assert len(record) == 336
+    data = record + b"".join(trailing_units)
+    assert len(data) == 336 + 36
+    assert (
+        list(listen_aero.iter_units(BytesIO(data), bit_rate=8_400)) == first_units + trailing_units
+    )
+    # Voice octets after the 36-byte signalling prefix are never scanned, even
+    # when they happen to pass the unit CRC.
+    voice_unit = _wire(bytes([0x32]) + bytes(9))
+    truncated_voice = record + b"".join(trailing_units) + voice_unit
+    assert list(listen_aero.iter_units(BytesIO(truncated_voice), bit_rate=8_400)) == (
+        first_units + trailing_units
+    )
+
+
 def test_aero_c_channel_bad_initial_checksum_keeps_record_framing(tmp_path):
     good = [
         _wire(bytes([0x31]) + bytes(9)),

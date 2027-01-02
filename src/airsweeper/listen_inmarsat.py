@@ -1019,6 +1019,18 @@ class StdcParser:
             return [out, row]  # type: ignore[return-value]
         return row
 
+    @staticmethod
+    def _message_coverage(announcement: dict[str, Any] | None, numbers: list[int]) -> str | None:
+        """Return why a message assembly is uncertain, or None when complete."""
+        if not numbers or numbers[0] != 0:
+            return "missing message packet"
+        if announcement is None:
+            return "missing announcement"
+        expected = announcement.get("number_of_packets") or 1
+        if numbers != list(range(expected)):
+            return "missing message packet"
+        return None
+
     def _retire_if_complete(
         self,
         key: tuple[int, int, int],
@@ -1030,8 +1042,7 @@ class StdcParser:
         if len(numbers) < expected:
             return None
         del self.messages[key]
-        contiguous = numbers == list(range(numbers[0], numbers[0] + expected))
-        reason = None if contiguous and len(numbers) == expected else "missing message packet"
+        reason = self._message_coverage(announcement, numbers)
         return self._message_row(key, state, announcement, reason)
 
     def flush_messages(self) -> list[tuple[float, dict]]:
@@ -1041,15 +1052,7 @@ class StdcParser:
             state = self.messages[key]
             numbers = sorted(state["parts"])
             announcement = state.get("announcement") or self.announcements.get(key)
-            reason = None
-            if numbers != list(range(numbers[0], numbers[-1] + 1)):
-                reason = "missing message packet"
-            if announcement is not None:
-                expected = announcement.get("number_of_packets") or 1
-                if len(numbers) < expected or numbers != list(
-                    range(numbers[0], numbers[0] + expected)
-                ):
-                    reason = "missing message packet"
+            reason = self._message_coverage(announcement, numbers)
             pending.append(
                 (
                     state["delay"] or 0.0,

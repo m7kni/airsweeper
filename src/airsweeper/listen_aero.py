@@ -226,6 +226,9 @@ def _iter_c(frames: BinaryIO) -> Iterator[bytes]:
         yield from _c_units(first)
         while len(record := frames.read(_C_RECORD)) == _C_RECORD:
             yield from _c_units(record)
+        # A truncated final record can still carry complete signalling units in
+        # its 36-octet prefix; _c_units never scans the voice region.
+        yield from _c_units(record)
         return
     data = first + frames.read()
     for at in range(0, len(data) - _UNIT + 1, _UNIT):

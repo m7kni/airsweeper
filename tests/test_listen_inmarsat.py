@@ -822,6 +822,23 @@ def test_single_ship_unannounced_dollar_text_is_not_binary():
     assert message["text"] == "PRICE $100"
     assert message["presentation"] == 0
     assert "binary" not in message
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing announcement"
+
+
+def test_single_ship_unannounced_suffix_is_incomplete():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    frame = (_bulletin() + _message(7, 5, b"LATE PART")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(frame), *parser.flush()]
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "LATE PART"
+    assert message["packet_numbers"] == [5]
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing message packet"
 
 
 def test_single_ship_identical_retransmission_keeps_pending_message():
