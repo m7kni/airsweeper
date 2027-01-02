@@ -652,6 +652,11 @@ def _message(logical_channel, sequence, payload, *, sat_les=0x44):
     return _packet(bytes((0xAA, len(body) + 2)) + body)
 
 
+def _logical_clear(logical_channel, *, mes_id=b"\x12\x34\x56", sat_les=0x44):
+    body = mes_id + bytes((sat_les, logical_channel))
+    return _packet(bytes((0x27,)) + body)
+
+
 def test_single_ship_message_joins_across_frames_and_links_announcement():
     first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
     second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
@@ -717,6 +722,37 @@ def test_single_ship_repeated_announcement_keeps_joining_message():
     assert messages[0]["text"] == "OLD NEW"
     assert messages[0]["packet_numbers"] == [0, 1]
     assert "incomplete" not in messages[0]
+
+
+def test_single_ship_logical_clear_flushes_assembly_and_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2) + _message(7, 0, b"OLD ")).ljust(640, b"\0")
+    cleared = _logical_clear(7).ljust(640, b"\0")
+    after = _message(7, 1, b"NEW").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(start),
+        *parser.parse_frame(cleared),
+        *parser.parse_frame(after),
+        *parser.flush(),
+    ]
+    clear_rows = [row for row in rows if row["variant"] == "logical-channel-clear"]
+    assert len(clear_rows) == 1
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "OLD "
+    assert old["packet_numbers"] == [0]
+    assert old["mes_id_hex"] == "123456"
+    assert old["incomplete"] is True
+    assert old["payload_state"] == "incomplete"
+    assert old["payload_reason"] == "logical channel cleared"
+    assert new["text"] == "NEW"
+    assert new["packet_numbers"] == [1]
+    assert "mes_id_hex" not in new
+    assert "announcement" not in new
+    assert "parties" not in new
 
 
 def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():

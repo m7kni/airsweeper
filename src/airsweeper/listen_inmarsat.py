@@ -1044,7 +1044,7 @@ class StdcParser:
         )
         return row
 
-    def _logical_clear(self, packet: bytes, header_size: int) -> dict | None:
+    def _logical_clear(self, packet: bytes, header_size: int) -> dict | list[dict] | None:
         body = packet[header_size:-2]
         if len(body) < 5:
             return None
@@ -1059,6 +1059,14 @@ class StdcParser:
                 "logical_channel": body[4],
             }
         )
+        key = (row["satellite"], row["les_id"], row["logical_channel"])
+        pending = self.messages.pop(key, None)
+        self.announcements.pop(key, None)
+        if pending is not None:
+            flushed = self._message_row(
+                key, pending, pending.get("announcement"), "logical channel cleared"
+            )
+            return [flushed, row]
         return row
 
     def parse_frame(self, frame: bytes, delay: float | None = None) -> list[dict]:

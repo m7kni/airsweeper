@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.signal import fftconvolve
 
-from airsweeper import cli, listen_aero, listen_space
+from airsweeper import cli, listen_aero, listen_fields, listen_space
 from airsweeper.channel import Channel
 from airsweeper.harvest import events, readers
 from airsweeper.listen_aero import count_signal_units
@@ -42,7 +42,7 @@ def _odd(text: str) -> bytes:
 
 
 def _acars_payload(
-    text: str, *, label="B6", registration="TEST1A", block="1", more=False, ack="\x15"
+    text: str, *, label="B6", registration="TEST1A", block="A", more=False, ack="\x15"
 ) -> bytes:
     header = (
         b"\xff\xff\x01"
@@ -298,7 +298,7 @@ def test_aero_acars_and_adsc_persist_through_listen_cli(tmp_path, monkeypatch):
     assert last["direction"] == "uplink"
     assert last["registration"] == "TEST1A"
     assert last["label"] == "B6"
-    assert last["block_id"] == "1"
+    assert last["block_id"] == "A"
     assert last["text"] == text
     assert last["application"] == "adsc"
     assert last["arinc622"] == envelope
@@ -332,7 +332,7 @@ def test_aero_ack_control_character_is_decoded(tmp_path, monkeypatch):
     last = rows[-1]
     assert last["ack"] == "^"
     assert last["registration"] == "TEST1A"
-    assert last["label"] == "B6" and last["block_id"] == "1"
+    assert last["label"] == "B6" and last["block_id"] == "A"
     assert last["text"] == text
     assert last["application"] == "adsc"
     assert last["arinc622"] == envelope
@@ -599,6 +599,58 @@ def test_aero_c_channel_keeps_signalling_and_call_details(tmp_path):
     assert all(row["call_details"]["packet_type"] == row["packet_type"] for row in rows)
     assert all(row["call_details"]["signalling"] == row["packet_name"] for row in rows)
     assert all("audio" not in row and "voice" not in row for row in rows)
+
+
+def test_aero_c_channel_protected_user_data_scrubs_call_details(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    secret_text = "OHMAPROTECTED123"
+    payload = _acars_payload(secret_text, label="H1")
+    units = _user_data_units(payload)
+    _install_helper(
+        tmp_path,
+        "H1",
+        secret_text,
+        {"ohma": {"err": 0, "sym_key": [0], "text": "DISCARD"}},
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path, mode="inmarsat-aero-8400"))
+    assert len(rows) == len(units)
+    secret_hex = secret_text.encode().hex()
+    for row in rows:
+        assert row["protected"] is True
+        assert row["channel_type"] == "C"
+        assert row["call_details"]["signalling"] == row["packet_name"]
+        assert "data_hex" not in row["call_details"]
+        assert not {"frame_hex", "payload_hex", "text"} & row.keys()
+        retained = json.dumps(row)
+        assert secret_text not in retained and secret_hex not in retained
+        projected = listen_fields.clear_headers(row)
+        assert "data_hex" not in projected.get("call_details", {})
+        assert secret_text not in json.dumps(projected) and secret_hex not in json.dumps(projected)
+
+
+def test_aero_flight_prefix_requires_a_downlink_block(tmp_path):
+    ordinary = _acars_payload("TEST MESSAGE FOR CREW", block="A")
+    prefixed = _acars_payload("M01AZZ0001TEST", block="1")
+    (tmp_path / "units.frm").write_bytes(
+        b"".join(
+            _user_data_units(ordinary, q_no=1, ref_no=2)
+            + _user_data_units(prefixed, q_no=2, ref_no=3)
+        )
+    )
+    rows = list(listen_aero.parse_output(tmp_path))
+    ordinary_final = next(row for row in rows if row.get("block_id") == "A")
+    assert ordinary_final["direction"] == "uplink"
+    assert ordinary_final["text"] == "TEST MESSAGE FOR CREW"
+    assert "flight" not in ordinary_final and "flight_id" not in ordinary_final
+    assert not any(party.get("scheme") == "flight" for party in ordinary_final["parties"])
+    prefixed_final = next(row for row in rows if row.get("block_id") == "1")
+    assert prefixed_final["direction"] == "downlink"
+    assert prefixed_final["message_number"] == "M01"
+    assert prefixed_final["message_number_seq"] == "A"
+    assert prefixed_final["flight"] == "ZZ0001"
+    assert prefixed_final["flight_id"] == "ZZ0001"
+    assert {"role": "sender", "scheme": "flight", "value": "ZZ0001"} in prefixed_final["parties"]
 
 
 def test_aero_c_channel_skips_a_bad_checksum(tmp_path):

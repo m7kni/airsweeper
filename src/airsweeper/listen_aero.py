@@ -343,27 +343,28 @@ def _parse_acars(payload: bytes) -> dict | None:
         return None
     ack = {0x06: "^", 0x15: "NAK"}.get(ack_byte, chr(ack_byte))
     text = "".join("<DEL>" if (byte & 0x7F) == 0x7F else chr(byte & 0x7F) for byte in text_bytes)
+    downlink = block_id.isdigit()
+    role = "sender" if downlink else "receiver"
     fields: dict = {
-        "direction": "uplink",
+        "direction": "downlink" if downlink else "uplink",
         "mode": mode,
         "registration": tail,
         "ack": ack,
         "label": label,
         "block_id": block_id,
         "more": payload[size - 4] == 0x97,
-        "parties": [{"role": "receiver", "scheme": "registration", "value": tail}],
+        "parties": [{"role": role, "scheme": "registration", "value": tail}],
     }
     if text:
         fields["text"] = text
-        match = _FLIGHT_PREFIX.match(text)
-        if match:
+        if downlink and (match := _FLIGHT_PREFIX.match(text)):
             fields["message_number"] = match.group(1)
             fields["message_number_seq"] = match.group(2)
             flight = match.group(3).strip()
             if flight and any(char.isalnum() for char in flight):
                 fields["flight"] = flight
                 fields["flight_id"] = flight
-                fields["parties"].append({"role": "receiver", "scheme": "flight", "value": flight})
+                fields["parties"].append({"role": role, "scheme": "flight", "value": flight})
     return fields
 
 
@@ -509,6 +510,9 @@ class Parser:
                 row["header_hex"] = raw[: header_octets * 2]
             row.pop("payload_hex", None)
             row.pop("text", None)
+            details = row.get("call_details")
+            if isinstance(details, dict):
+                details.pop("data_hex", None)
             row["protected"] = True
 
     def _final_payload(self, context: _Message) -> bytes:
