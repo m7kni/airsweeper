@@ -301,7 +301,7 @@ def test_rds_extended_public_groups() -> None:
     # 12A RT+ with two content tags (11A is declared as TMC ODA above).
     plus_b = (12 << 12) | 0x18 | 1
     plus_c = (5 << 7) | (1 << 1)
-    plus_d = (10 << 5) | 2
+    plus_d = (4 << 11) | (10 << 5) | 2
     # 8A clear TMC alert with event code 101, extent 2 and location 0x1234.
     alert_b = (8 << 12) | 0x08
     alert_c = (2 << 11) | 101
@@ -328,7 +328,8 @@ def test_rds_extended_public_groups() -> None:
 
     utc = (stamp + timedelta(days=mjd, hours=hour, minutes=minute)).isoformat()
     assert fields["ct_utc"] == utc and fields["lto_minutes"] == 60
-    assert fields["ct_local"] == (stamp + timedelta(days=mjd, hours=13, minutes=30)).isoformat()
+    assert fields["ct_local"] == "2023-02-25T13:30:00+01:00"
+    assert datetime.fromisoformat(fields["ct_local"]) == datetime.fromisoformat(fields["ct_utc"])
     assert fields["oda"] == [{"group": "11A", "aid": "CD46", "message": oda_c}]
     assert fields["tmc_system"] == {
         "encrypted": False,
@@ -439,3 +440,44 @@ def test_rds_at_128k_decodes_ordinary_rds_and_skips_rds2(monkeypatch):
     assert service["af_khz"] == [87600] and "rds2" not in service
     assert checks.counts and checks.counts[0] >= 5
     assert rds2_streams(narrow, rate) == []
+
+
+def test_rt_plus_content_type_extraction() -> None:
+    from airsweeper.detectors.broadcast import _rt_plus
+
+    # Second tag alone: C bit 0 is 0, D bits 15-11 encode content type 1.
+    assert _rt_plus(0, 0, 0x0800) == {
+        "item_running": False,
+        "item_toggle": 0,
+        "tags": [{"content_type": 1, "start": 0, "length": 1}],
+    }
+    first = {"content_type": 8, "start": 5, "length": 2}
+    first_c = (5 << 7) | (1 << 1)
+    assert _rt_plus(1, first_c, None)["tags"] == [first]
+    assert _rt_plus(1, first_c, 0)["tags"] == [first]
+    # Two tags: first type 8, second type 42 from C bit 0 and D bits 15-11.
+    two_c = (5 << 7) | (2 << 1) | 1
+    two_d = (10 << 11) | (10 << 5) | 2
+    assert _rt_plus(1, two_c, two_d)["tags"] == [
+        {"content_type": 8, "start": 5, "length": 3},
+        {"content_type": 42, "start": 10, "length": 3},
+    ]
+
+
+def test_rds_clock_local_offset_keeps_instant() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from airsweeper.detectors.broadcast import metadata
+
+    mjd = 60000
+    stamp = datetime(1858, 11, 17, tzinfo=UTC) + timedelta(days=mjd, hours=12, minutes=30)
+    for half_hours, negative, offset_minutes in ((2, False, 60), (1, True, -30)):
+        b = (4 << 12) | ((mjd >> 15) & 3)
+        c = ((mjd & 0x7FFF) << 1) | (12 >> 4)
+        d = ((12 & 15) << 12) | (30 << 6) | half_hours | (0x20 if negative else 0)
+        fields = metadata([(0, 0xFACE), (1, b), (2, c), (3, d)], public_fields=True)
+        utc_value = datetime.fromisoformat(fields["ct_utc"])
+        local_value = datetime.fromisoformat(fields["ct_local"])
+        assert utc_value == local_value == stamp
+        assert local_value.utcoffset() == timedelta(minutes=offset_minutes)
+        assert fields["ct_local"].endswith("+01:00" if offset_minutes > 0 else "-00:30")

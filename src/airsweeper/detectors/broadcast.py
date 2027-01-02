@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Literal, TypedDict
 
 import numpy as np
@@ -176,7 +176,7 @@ def _rt_plus(b: int, c: int, d: int | None) -> dict[str, object]:
             {"content_type": first, "start": (c >> 7) & 0x3F, "length": ((c >> 1) & 0x3F) + 1}
         )
     if d is not None:
-        second = ((c & 0x1F) << 1) | ((d >> 15) & 1)
+        second = ((c & 1) << 5) | ((d >> 11) & 31)
         if second:
             tags.append(
                 {"content_type": second, "start": (d >> 5) & 0x3F, "length": (d & 0x1F) + 1}
@@ -258,7 +258,7 @@ class _Public:
                 stamp, lto = clock
                 result["ct_utc"] = stamp
                 result["lto_minutes"] = lto
-                local = datetime.fromisoformat(stamp) + timedelta(minutes=lto)
+                local = datetime.fromisoformat(stamp).astimezone(timezone(timedelta(minutes=lto)))
                 result["ct_local"] = local.isoformat()
         elif kind == 16 and c is not None and d is not None:  # 8A TMC user group
             x = b & 31
