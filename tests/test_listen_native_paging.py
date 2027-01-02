@@ -366,6 +366,82 @@ def test_flex_failed_replacement_fragment_discards_saved_page():
     assert page(end_header, end_body) == []
 
 
+def test_flex_damaged_continuation_invalidates_saved_multipart_page():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, *, damage=None, routing="02.017.A"):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        if damage is not None:
+            words[damage] = None
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    start_header, start_body = _alpha_header(
+        "HEAD ", fragment=3, more=True, number=9, signature_text="HEAD END"
+    )
+    for fragment in range(3):
+        fragments.clear()
+        assert page(start_header, start_body) == []
+        for prior in range(fragment):
+            prior_header, prior_body = _alpha_header(
+                f"MID{prior} ", fragment=prior, more=True, number=9
+            )
+            assert page(prior_header, prior_body) == []
+        assert len(fragments) == 1
+
+        mid_header, mid_body = _alpha_header(
+            f"BAD{fragment} ", fragment=fragment, more=True, number=9
+        )
+        assert page(mid_header, mid_body, damage=4) == []
+        assert fragments == {}
+
+        end_header, end_body = _alpha_header("END", fragment=fragment, more=False, number=9)
+        assert page(end_header, end_body) == []
+
+    # Replay the review finding end to end: damaged continuations 0, 1 and 2
+    # cannot wrap the sequence number and let final fragment 0 complete HEAD END.
+    fragments.clear()
+    assert page(start_header, start_body) == []
+    for fragment in range(3):
+        mid_header, mid_body = _alpha_header(
+            f"BAD{fragment} ", fragment=fragment, more=True, number=9
+        )
+        assert page(mid_header, mid_body, damage=4) == []
+    assert fragments == {}
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=9)
+    assert page(end_header, end_body) == []
+
+
+def test_flex_valid_same_phase_multipart_still_reassembles():
+    fragments = {}
+    address = 0x8000 + 41
+
+    def page(header, body, routing):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    first_header, first_body = _alpha_header(
+        "PART ONE ", fragment=3, more=True, number=10, signature_text="PART ONE PART TWO"
+    )
+    second_header, second_body = _alpha_header("PART TWO", fragment=0, more=False, number=10)
+    assert page(first_header, first_body, "02.017.A") == []
+    [item] = page(second_header, second_body, "02.018.A")
+    assert (item["text"], item["flags"]) == ("PART ONE PART TWO", "C")
+    assert fragments == {}
+
+
 def test_flex_multipart_keys_include_phase():
     address = 0x8000 + 41
 

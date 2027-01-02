@@ -774,9 +774,11 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
                     )
                 continue
             if reason:
+                fragments.pop(key, None)
                 continue
             piece = _flex_chars(content, 7 if initial else 0)
             if piece is None:
+                fragments.pop(key, None)
                 continue
             words_here = [header, *content]
             if cont:
