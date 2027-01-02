@@ -4,7 +4,7 @@ import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
 import { roleHeading } from "../core/names.js";
-import { anchor, badge, button, check as checkbox, CHECKS, field, tabs } from "../core/parts.js";
+import { anchor, badge, button, check as checkbox, CHECKS, field, protectionBadge, tabs } from "../core/parts.js";
 import { MESSAGE_GROUPS, resultList } from "../core/results.js";
 import { openItem } from "../core/router.js";
 import { completeQuery } from "../core/search-complete.js";
@@ -30,6 +30,8 @@ const FORM = {
   corrected_bits: { type: "number", min: 0 },
 };
 const STATE = { __proto__: null, complete: "Complete", incomplete: "Incomplete", encrypted: "Encrypted" };
+const TIERS = [["", "Any"], ["clear", "Clear"], ["default_key", "Default key"], ["obfuscated", "De-whitened"],
+  ["scrambled", "Scrambled"], ["access_restricted", "Access restricted"], ["encrypted", "Encrypted"]];
 
 const THREAD_SENDERS = ["sender", "source", "device"];
 const THREAD_GROUPS = ["group", "talkgroup", "channel", "address", "address-0"];
@@ -111,6 +113,7 @@ function controls(ctx, group) {
     field("From (UTC)", { name: "from", value: names("from"), placeholder: "YYYY-MM-DDTHH:MM" }),
     field("Before (UTC)", { name: "to", value: names("to"), placeholder: "YYYY-MM-DDTHH:MM" }),
     field("Protocol", { name: "type", value: names("type"), placeholder: "e.g. lrpt" }),
+    field("Protection", { name: "protection", value: names("protection"), options: TIERS }),
     field("Low (Hz)", { name: "low", value: bounds.low, ...reading }),
     field("High (Hz, inclusive)", { name: "high", value: bounds.high, ...reading }),
     field("Sender or recipient", { name: "id", value: names("id") }),
@@ -169,7 +172,9 @@ function columns(group, recipients) {
         return [report ? h("span", {}, report) : summaryPills(row) || "No summary available", signal(row)];
       } },
     (group === "messages" || group === "pages") && { label: "Text", cell: preview, cls: "message-words" },
-    { label: "Type", cell: (row) => [row.title, group === "batches" && signal(row)] },
+    { label: "Type", cell: (row) => [row.title, protectionBadge(row.protection || (row.encrypted ? "encrypted" : "clear"), {
+      headerOnly: row.header_only, keySource: row.key_source,
+    }), group === "batches" && signal(row)] },
     (group === "messages" || group === "reports") && { label: roleHeading("sender"),
       cell: (row) => people(row, SENDER).map(person).join(", ") || "Not known" },
     recipients && { label: roleHeading("receiver"), cell: (row) => recipients.cell(people(row, RECIPIENT).map((who) => ({

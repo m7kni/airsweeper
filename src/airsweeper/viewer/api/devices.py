@@ -321,6 +321,37 @@ def _item(row: Row) -> Row:
     }
 
 
+async def _protections(conn: AsyncConnection, rows: list[Row]) -> None:
+    """Attach the protection tier and clear-header state to device receptions."""
+    places = {
+        (row["key"], row["recording"]) for row in rows if row.get("key") and row.get("recording")
+    }
+    if not places:
+        return
+    keys = [key for key, _ in sorted(places)]
+    recordings = [rec for _, rec in sorted(places)]
+    found = await _all(
+        conn,
+        f"""SELECT w.key,replace(r.uid::text,'-','') AS recording,
+            {content.PROTECTION} AS protection,{content.HEADER_ONLY} AS header_only,
+            {content.KEY_SOURCE} AS key_source
+        FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
+        JOIN recording r ON r.uid=w.recording JOIN {store.KEYED_EVENT.format(w="w")}""",
+        {"keys": keys, "recordings": recordings},
+    )
+    by_place = {(one["key"], one["recording"]): one for one in found}
+    for row in rows:
+        one = by_place.get((row.get("key"), row.get("recording")))
+        if one is None:
+            continue
+        row["protection"] = one["protection"]
+        row["header_only"] = bool(one["header_only"])
+        if one["key_source"] is not None:
+            row["key_source"] = one["key_source"]
+        else:
+            row.pop("key_source", None)
+
+
 def _reception(row: Row, reading: Row | None) -> Row:
     if row["encrypted"]:
         state = "encrypted"
@@ -709,6 +740,14 @@ async def devices(request: Request) -> JSONResponse:
         await _batteries(conn, found)
         if found and await refresh.existing(conn, "viewer.name"):
             await _name(conn, [row["device"] for row in found])
+        recent_rows = [_reception(row, row if row["name"] is not None else None) for row in recent]
+        receptions = [
+            item
+            for entry in found
+            for item in (entry["last_heard"], entry["last_measured"], entry["also_heard"])
+            if item is not None
+        ] + recent_rows
+        await _protections(conn, receptions)
     if not rich and len(rows) > 60:
         following = found[-1]["device"]["id"]
     return JSONResponse(
@@ -718,7 +757,7 @@ async def devices(request: Request) -> JSONResponse:
             "next": following,
             "series": _series(points),
             "more_series": bool(points and points[-1]["series"] > 12),
-            "recent": [_reception(row, row if row["name"] is not None else None) for row in recent],
+            "recent": recent_rows,
         }
         | ({"choices": choices} if choices is not None else {})
     )

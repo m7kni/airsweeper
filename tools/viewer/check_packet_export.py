@@ -25,7 +25,7 @@ def _load(viewer: Viewer) -> None:
         "packet-export", "EX-Receiver-7", datetime(2026, 5, 1, tzinfo=UTC), 433_000_000
     )
     made.heard(
-        "ax25", 10, True, check="example",
+        "ax25", 10, True, check="example", snr_db=4,
         decoded={
             "type": "UI", "source": "EX01", "destination": "EX02", "path": ["EX03"],
             "frame_hex": "aabbccdd", "protection": "obfuscated",
@@ -37,14 +37,17 @@ def _load(viewer: Viewer) -> None:
         },
     )  # fmt: skip
     made.heard(
-        "ax25", 20, True, check="example",
+        "ax25", 20, True, check="example", snr_db=8,
         decoded={"type": "UI", "source": "EX04", "destination": "EX05", "frame_hex": "eeff0011"},
     )  # fmt: skip
     made.heard(
-        "ax25", 30, True, check="example",
+        "ax25", 30, True, check="example", snr_db=12,
         decoded={"type": "UI", "source": "EX06", "destination": "EX07", "frame_hex": SECRET.hex()},
     )  # fmt: skip
-    made.heard("ax25", 40, True, check="example", decoded={"type": "UI", "source": "EX-NO"})
+    made.heard(
+        "ax25", 40, True, check="example", snr_db=16,
+        decoded={"type": "UI", "source": "EX-NO"},
+    )  # fmt: skip
     with TemporaryDirectory() as folder:
         path = Path(folder) / "packet-export.db"
         with listen_store.run(path, {}) as (db, run):
@@ -144,6 +147,18 @@ def check(page: Page, viewer: Viewer) -> None:
     assert SECRET not in content
     card = page.locator("#exports article").filter(has_text="4 items as PCAPNG")
     expect(card.get_by_role("status")).to_contain_text("2 frames skipped")
+
+    for query, source in (
+        ("q=EX04", "EX04"),
+        ("id=EX02", "EX01"),
+        ("field.source=EX04", "EX04"),
+        ("snr_min=15", "EX-NO"),
+    ):
+        page.goto(f"{viewer.url}#/packets?type=ax25&{query}")
+        expect(table.locator("tbody tr")).to_have_count(1)
+        made = _export(page, viewer, False, "json")
+        rows = json.loads(made.path().read_text())["items"]
+        assert [row["fields"]["decoded"]["source"] for row in rows] == [source]
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:

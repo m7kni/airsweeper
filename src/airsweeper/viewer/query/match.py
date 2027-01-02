@@ -777,6 +777,9 @@ async def _compile_flat(
     if given.encrypted is not None:
         # Read the current item even when the search row predates its latest state.
         match.add(f"NOT {_CLEAR}" if given.encrypted else _CLEAR)
+    if given.protections:
+        tiers = ",".join(f"'{one}'" for one in given.protections)  # from a fixed list
+        match.add(f"({content.PROTECTION}) IN ({tiers})")
     if given.receivers:
         match.add(f"r.radio=ANY({match.value(list(given.receivers))})")
     if given.recordings:

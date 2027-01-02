@@ -45,6 +45,8 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     assert (meter["receptions"], meter["readings"], meter["last_measured"]) == (12, 0, None)
     assert not sealed["series"]
     assert {r["reading_state"] for r in sealed["recent"]} == {"encrypted"}
+    assert meter["last_heard"]["protection"] == "encrypted"
+    assert {r["protection"] for r in sealed["recent"]} == {"encrypted"}
     assert meter["last_heard"]["checked"] == "passed"
     assert meter["last_heard"]["unit"] is None
 
@@ -72,7 +74,10 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     [default] = found["devices"]
     assert (default["receptions"], default["readings"]) == (1, 1)
     assert default["last_measured"]["value"] == 7
+    assert default["last_heard"]["protection"] == "default_key"
+    assert default["last_measured"]["protection"] == "default_key"
     assert [r["reading_state"] for r in found["recent"]] == ["measured"]
+    assert [r["protection"] for r in found["recent"]] == ["default_key"]
     sparse = ask(browser, "devices", tab="sensors", device=devices.SPARSE)
     assert [
         (s["name"], s["unit"], [p["value"] for p in s["points"]]) for s in sparse["series"]

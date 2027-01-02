@@ -100,8 +100,46 @@ export const chip = (label, { auto, remove, href } = {}) =>
     href ? h("a", { href }, label) : label,
     remove && button("", remove, { cls: "tiny", icon: "x", aria: `Remove ${label}` }));
 
-export const badge = (label, { icon: picture, tone = "" } = {}) =>
-  h("span", { class: `badge ${tone}`.trim() }, picture && icon(picture), label);
+export const badge = (label, { icon: picture, tone = "", tip } = {}) =>
+  h("span", { class: `badge ${tone}`.trim(), "data-tip": tip }, picture && icon(picture), label);
+
+/** The tier names shared with the service and the export columns. */
+export const PROTECTION_LABELS = {
+  __proto__: null, clear: "Clear", default_key: "Default key", obfuscated: "De-whitened",
+  scrambled: "Scrambled", access_restricted: "Access restricted", encrypted: "Encrypted",
+};
+
+/** A badge for one protection tier. Clear stays implicit in lists and shows in the detail drawer. */
+export function protectionBadge(tier, { headerOnly = false, keySource, detail = false } = {}) {
+  if (!tier) return null;
+  if (tier === "clear" && !detail) return null;
+  const source = keySource && `${keySource === "published" ? "Published" : "Default"} key (${keySource})`;
+  if (tier === "clear") return badge(PROTECTION_LABELS.clear, { tone: "subtle" });
+  if (tier === "default_key") {
+    return badge(PROTECTION_LABELS.default_key, {
+      icon: "key", tone: "info", tip: source || "Factory-default or published key",
+    });
+  }
+  if (tier === "obfuscated") {
+    return badge(PROTECTION_LABELS.obfuscated, {
+      icon: "unlock", tone: "open", tip: "De-whitened or de-obfuscated; open over the air",
+    });
+  }
+  if (tier === "scrambled") {
+    return badge(PROTECTION_LABELS.scrambled, {
+      icon: "unlock", tone: "open", tip: "Weak voice scrambler; open over the air",
+    });
+  }
+  if (tier === "access_restricted") {
+    return badge(PROTECTION_LABELS.access_restricted, {
+      icon: "warn", tone: "caution", tip: "Access-restricted signalling (RAS)",
+    });
+  }
+  return badge(headerOnly ? "Encrypted · headers only" : PROTECTION_LABELS.encrypted, {
+    icon: "lock", tone: "locked",
+    tip: headerOnly ? "Encrypted body withheld; clear outer headers kept" : "Encrypted; payload withheld",
+  });
+}
 
 export const CHECKS = {
   __proto__: null, // the state comes from the server

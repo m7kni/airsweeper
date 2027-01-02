@@ -18,7 +18,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from airsweeper.viewer import ids
+from airsweeper.viewer import content, ids
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.message import GROUPS
@@ -349,6 +349,8 @@ _LISTS: dict[str, Callable[[Any, str], Any]] = {
     "collections": _text,
     "transcript_states": _one_of(TRANSCRIPT_STATES),
     "band_ranges": _records(Range),
+    "protections": _one_of(content.TIERS),
+    "exclude_protections": _one_of(content.TIERS),
 }
 _SINGLE: dict[str, Callable[[Any, str], Any]] = {
     "mode": _one_of(MODES),
@@ -400,6 +402,7 @@ class Filter:
     readings: tuple[Field, ...] = ()
     tags: tuple[str, ...] = ()
     has: tuple[str, ...] = ()
+    protections: tuple[str, ...] = ()
     start: datetime | None = None
     end: datetime | None = None  # left out itself
     snr_db: Range | None = None
@@ -424,6 +427,7 @@ class Filter:
     exclude_fields: tuple[Field, ...] = field(default=(), repr=False)
     exclude_readings: tuple[Field, ...] = field(default=(), repr=False)
     exclude_has: tuple[str, ...] = field(default=(), repr=False)
+    exclude_protections: tuple[str, ...] = field(default=(), repr=False)
     exclude_encrypted: bool | None = field(default=None, repr=False)
     collections: tuple[str, ...] = field(default=(), repr=False)
     transcript_states: tuple[str, ...] = field(default=(), repr=False)
