@@ -97,6 +97,9 @@ class Element extends EventTarget {
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
   }
+  hasAttribute(name) {
+    return this.attributes.has(name);
+  }
   getBoundingClientRect() {
     return { top: 0, bottom: 10, left: 0, right: 10 };
   }
@@ -966,6 +969,124 @@ test("transcript quality becomes compact pills with full detail", async () => {
     label: "Confidence n/a",
     detail: "Segment confidence not reported",
   });
+});
+
+test("seeking a timed word after the queue finishes reopens the displayed call at the word", async (t) => {
+  const first = { key: "a".repeat(64), rec: "1".repeat(32) };
+  const second = { key: "b".repeat(64), rec: "2".repeat(32) };
+  const made = new Map([
+    [first.key, { key: first.key, recording: first.rec, audio: "stored", t: "2025-01-01T00:00:00Z",
+      seconds: 4, speaker: { value: "EX-1" },
+      transcript: { state: "done", text: "first words", segments: [{ start: 0, end: 2, text: "first words" }] } }],
+    [second.key, { key: second.key, recording: second.rec, audio: "stored", t: "2025-01-01T00:00:05Z",
+      seconds: 4, speaker: { value: "EX-2" },
+      transcript: { state: "done", text: "first part second part", segments: [
+        { start: 0, end: 1, text: "first part" }, { start: 1, end: 3, text: "second part" }] } }],
+  ]);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    asked.push(url);
+    const path = new URL(url, "http://viewer.test").pathname;
+    const match = /^\/api\/v1\/items\/([^/]+)\/(.*)$/.exec(path);
+    assert.ok(match, `unexpected request: ${url}`);
+    const [, key, rest] = match;
+    if (rest === "conversation") return Response.json({ ...made.get(key), calls: [made.get(key)] });
+    if (rest === "audio/state") {
+      return Response.json({ original: { state: "available", bytes: 64 },
+        cleaned: { state: "not_made", message: "Cleaned sound is not available." } });
+    }
+    if (rest === "audio") return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } });
+    throw new Error(`unexpected request: ${url}`);
+  });
+
+  const box = h("div", { id: "player" });
+  const zone = h("div", { id: "zone" });
+  document.body.append(zone, box);
+  const make = document.createElement;
+  let audio;
+  t.mock.method(document, "createElement", (tag) => {
+    const node = make(tag);
+    if (tag === "canvas") {
+      node.width = 0;
+      node.height = 0;
+      node.clientWidth = 0;
+      node.clientHeight = 0;
+      node.getContext = () => ({ clearRect() {}, fillRect() {} });
+    }
+    if (tag === "audio") {
+      Object.assign(node, { paused: true, ended: false, currentTime: 0, duration: 4, error: null, readyState: 4,
+        volume: 1, muted: false, playbackRate: 1, defaultPlaybackRate: 1 });
+      node.pause = () => { node.paused = true; };
+      node.load = () => { node.paused = true; node.ended = false; node.currentTime = 0; };
+      node.play = () => { node.paused = false; return Promise.resolve(); };
+      audio = node;
+    }
+    return node;
+  });
+
+  const previousWindow = globalThis.window;
+  const previousAdd = globalThis.addEventListener;
+  const previousFrame = globalThis.requestAnimationFrame;
+  const previousCancel = globalThis.cancelAnimationFrame;
+  const previousObserver = globalThis.MutationObserver;
+  globalThis.window = { AudioContext: undefined };
+  globalThis.addEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  const listKey = "airsweeper-viewer-queue";
+  const placeKey = "airsweeper-viewer-place";
+  const oldList = sessionStorage.getItem(listKey);
+  const oldPlace = sessionStorage.getItem(placeKey);
+  sessionStorage.removeItem(listKey);
+  sessionStorage.removeItem(placeKey);
+  const until = async (check, message) => {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await settle();
+    }
+    assert.fail(message);
+  };
+  try {
+    const { default: player } = await load("core/player.js");
+    player.start(box);
+    document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail: { calls: [
+      { key: first.key, rec: first.rec, t: "2025-01-01T00:00:00Z", seconds: 4, who: "EX-1" },
+      { key: second.key, rec: second.rec, t: "2025-01-01T00:00:05Z", seconds: 4, who: "EX-2" },
+    ] } }));
+    await until(() => audio.dataset.source?.includes(first.key), "the first call did not load");
+    audio.ended = true;
+    audio.dispatchEvent(new Event("ended"));
+    await until(() => audio.dataset.source?.includes(second.key), "the second call did not load");
+    audio.ended = true;
+    audio.dispatchEvent(new Event("ended"));
+    await until(() => box.querySelectorAll("button").some((node) => node.textContent === "second part"),
+      "the second call's words did not appear");
+    const word = box.querySelectorAll("button").find((node) => node.textContent === "second part");
+    asked.length = 0;
+    word.dispatchEvent(new Event("click"));
+    await until(() => asked.some((url) => url.includes("/audio?")), "the seek did not load sound");
+    await settle();
+    assert.ok(audio.dataset.source.includes(second.key), `it played ${audio.dataset.source}, not the displayed call`);
+    assert.equal(audio.currentTime, 1, "it did not start at the requested word");
+  } finally {
+    sessionStorage.removeItem(listKey);
+    sessionStorage.removeItem(placeKey);
+    if (oldList !== null) sessionStorage.setItem(listKey, oldList);
+    if (oldPlace !== null) sessionStorage.setItem(placeKey, oldPlace);
+    box.remove();
+    zone.remove();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousAdd === undefined) delete globalThis.addEventListener;
+    else globalThis.addEventListener = previousAdd;
+    if (previousFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = previousFrame;
+    if (previousCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = previousCancel;
+    if (previousObserver === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = previousObserver;
+  }
 });
 
 test("every screen, section and action loads", async () => {

@@ -128,6 +128,24 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     expect(page.locator(".call-group h3").filter(has_text="Example Conventional")).to_contain_text(
         "1 loaded"
     )
+    # A saved grouping must not empty the individual Calls tab when returning to it.
+    group.select_option("talkgroup")
+    expect(page.locator(".call-group h3")).to_have_count(5)
+    switch = page.get_by_role("group", name="What to list")
+    press(switch.get_by_role("button", name="Calls"))
+    expect(count(page)).to_have_text("7 items")
+    expect(page.locator(".rows li.row")).to_have_count(7)
+    press(page.get_by_role("navigation", name="Main").get_by_role("link", name="Home"))
+    expect(page.get_by_role("heading", name="Home", level=1)).to_be_visible()
+    page.go_back()
+    settled(page)
+    expect(count(page)).to_have_text("7 items")
+    expect(page.locator(".rows li.row")).to_have_count(7)
+    expect(page.locator(".call-group")).to_have_count(0)
+    press(switch.get_by_role("button", name="Conversations"))
+    settled(page)
+    expect(count(page)).to_have_text("6 conversations")
+    group = page.get_by_role("combobox", name="Group by", exact=True)
     group.select_option("")
 
     # AC2: receiver, tag, favourite, access-code filters and the searchable channel picker.

@@ -885,8 +885,10 @@ function seekWord(start) {
   if (!current) return;
   place = start;
   if (loaded) audio.currentTime = start;
-  if (!wanted) toggle();
-  else if (loaded) drawPlace();
+  if (!wanted) {
+    ended = false;
+    toggle();
+  } else if (loaded) drawPlace();
 }
 
 function drawWords() {

@@ -523,7 +523,10 @@ function render(view, ctx) {
   let groupBy = settings.callsGroup || "";
   const grouped = groupedCalls(ctx.signal);
   grouped.watch(list.node);
-  grouped.set(groupBy);
+  // Grouping only applies to conversation cards. Individual call rows have no card class,
+  // so rebuilding them as groups would remove every row.
+  const grouping = () => (each || worklist ? "" : groupBy);
+  grouped.set(grouping());
   const submit = (event) => {
     event.preventDefault();
     open((now) => now);
@@ -621,7 +624,7 @@ function render(view, ctx) {
     on: { change: ({ target }) => {
       groupBy = target.value;
       saveSettings({ callsGroup: groupBy });
-      grouped.set(groupBy);
+      grouped.set(grouping());
     } },
   });
   const liveFollow = check("Live follow", {
@@ -671,7 +674,7 @@ function render(view, ctx) {
       resultsSection.classList.toggle("compact", Boolean(settings.compact));
       density.querySelector("input").checked = Boolean(settings.compact);
       liveFollow.querySelector("input").checked = Boolean(settings.liveFollow);
-      grouped.set(groupBy);
+      grouped.set(grouping());
       for (const one_ of people) one_.resume();
       list.resume();
       if (state === "asking") ask();
