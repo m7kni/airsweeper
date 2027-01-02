@@ -15,7 +15,8 @@ from airsweeper.taxonomy import Taxonomy
 from airsweeper.viewer.import_sweep import import_sweep
 from airsweeper.viewer.sweep_sources import signal_key
 from airsweeper.web import create_app
-from tests.test_signal_rivals import CENTRE, MEASURED, heard, taxonomy, visit
+from tests.test_signal_rivals import CENTRE, DECODED, LIKELY, MEASURED, heard, taxonomy, visit
+from tests.viewer.data.sweep import PAGER, SNAPSHOT, fill
 from tests.viewer.test_edits import World, world
 
 pytest_plugins = ["tests.test_listen_search"]
@@ -78,3 +79,92 @@ def test_observation_parity(
         assert detail["rivals"] == (["Invented A"] if old_row["disputed"] else [])
     assert any(row["detail"]["type"] is None for row in rows)
     assert sum(bool(row["detail"]["rivals"]) for row in rows) == 2
+
+
+def test_disputed_signal_rivals_named_on_list_and_history(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "survey")
+    folder.make()
+    tie_hz = CENTRE
+    visit_hz = CENTRE + 20_000
+    weak_hz = CENTRE + 40_000
+    superseded_hz = CENTRE + 60_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, heard(taxonomy, tie_hz, ("invented-a", MEASURED, 0.8)))
+        visit(catalogue, 1, heard(taxonomy, tie_hz, ("invented-b", MEASURED, 0.9)))
+        visit(
+            catalogue,
+            2,
+            heard(
+                taxonomy,
+                visit_hz,
+                ("invented-b", MEASURED, 0.9),
+                ("invented-a", MEASURED, 0.8),
+            ),
+        )
+        visit(catalogue, 3, heard(taxonomy, visit_hz, ("invented-c", LIKELY, 0.9)))
+        visit(catalogue, 4, heard(taxonomy, weak_hz, ("invented-a", DECODED, 0.9)))
+        visit(catalogue, 5, heard(taxonomy, weak_hz, ("invented-a", DECODED, 0.9)))
+        visit(catalogue, 6, heard(taxonomy, weak_hz, ("invented-b", MEASURED, 0.9)))
+        visit(
+            catalogue,
+            7,
+            heard(
+                taxonomy,
+                superseded_hz,
+                ("invented-a", MEASURED, 0.9),
+                ("invented-b", MEASURED, 0.8),
+            ),
+        )
+        visit(catalogue, 8, heard(taxonomy, superseded_hz, ("invented-a", DECODED, 0.9)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+
+    def history(signal: dict) -> dict:
+        return client.get(f"{base}/{signal['key']}").raise_for_status().json()["signal"]
+
+    tie = listed[tie_hz]
+    assert (tie["type"], tie["disputed"]) == ("Invented A", True)
+    assert tie.get("rivals") == ["Invented B"], (
+        "list must name the other type on a tie between visits"
+    )
+    assert history(tie).get("rivals") == ["Invented B"], (
+        "history header must name the other type on a tie between visits"
+    )
+
+    visit_signal = listed[visit_hz]
+    assert (visit_signal["type"], visit_signal["disputed"]) == ("Invented B", True)
+    assert visit_signal.get("rivals") == ["Invented A"], (
+        "list must name the rival from a disputed visit at the winning certainty"
+    )
+    assert history(visit_signal).get("rivals") == ["Invented A"], (
+        "history header must name the rival from a disputed visit at the winning certainty"
+    )
+
+    weak = listed[weak_hz]
+    assert (weak["type"], weak["disputed"]) == ("Invented A", False)
+    assert weak.get("rivals") == [], "a weaker visit must not add a rival to the merged name"
+    superseded = listed[superseded_hz]
+    assert (superseded["type"], superseded["disputed"]) == ("Invented A", False)
+    assert superseded.get("rivals") == [], (
+        "a disputed observation below the winning certainty must not add a rival"
+    )
+
+    fill(world.pg)
+    legacy_url = f"/api/v1/sweep/{SNAPSHOT}/signals/{PAGER}"
+    legacy = client.get(legacy_url).raise_for_status().json()["signal"]
+    assert legacy["disputed"] is False and legacy.get("rivals") == []
+    world.pg.execute(
+        """UPDATE viewer_derived.sweep_observation SET detail=detail || '{"certainty":"decoded"}'
+        WHERE sweep=%s AND signal=%s""",
+        (SNAPSHOT, PAGER),
+    )
+    legacy = client.get(legacy_url).raise_for_status().json()["signal"]
+    assert legacy["disputed"] is True
+    assert legacy.get("rivals") == ["EX pulse"], (
+        "an older snapshot must still name rivals at the winning rank"
+    )
