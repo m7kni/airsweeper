@@ -6,6 +6,8 @@ import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
 
+VERSION = 2
+
 
 def _checked(levels: np.ndarray, *, interleave: bool, crc: int, poly: int) -> bytes | None:
     seq = [1] * 9

@@ -194,9 +194,9 @@ def _cli_database(tmp_path, iq, mode):
         pytest.param("aprs", "7", 4, id="aprs-7-from-v4"),
         pytest.param("aprs", "7", 5, id="aprs-7-from-v5"),
         pytest.param("aprs", "7", 6, id="aprs-7-from-v6"),
-        pytest.param("dmr-data", "15", None, id="dmr-data-15"),
-        pytest.param("il2p", "4", None, id="il2p-4"),
-        pytest.param("fx25", "4", None, id="fx25-4"),
+        pytest.param("dmr-data", "16", None, id="dmr-data-16"),
+        pytest.param("il2p", "5", None, id="il2p-5"),
+        pytest.param("fx25", "5", None, id="fx25-5"),
         pytest.param("dstar-data", "5", None, id="dstar-data-5"),
     ],
 )
@@ -256,6 +256,85 @@ def test_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version, prior):
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT key FROM progress").fetchall() == [(current,)]
             assert db.execute("SELECT count(*) FROM positions").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(
+    "mode,version",
+    [
+        ("mpt", "8"),
+        ("p25-data", "6"),
+        ("nxdn-data", "7"),
+        ("dpmr-data", "2"),
+        ("edacs", "3"),
+        ("smartnet", "2"),
+        ("m17-data", "3"),
+    ],
+)
+def test_extended_reader_checkpoint_upgrade(tmp_path, monkeypatch, mode, version):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if mode == "mpt":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_mpt1327(np.random.default_rng(5), 1)
+    elif mode == "p25-data":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_p25_control(np.random.default_rng(4), 1)
+    elif mode == "nxdn-data":
+        from airsweeper.synth import narrow_voice
+
+        iq = narrow_voice.cac([bytes.fromhex("180001020000000000000084000000000000")], 2400)
+    elif mode == "dpmr-data":
+        from tests.test_listen_clear_signalling import _dpmr_boundaries_iq
+
+        iq = _dpmr_boundaries_iq()
+    elif mode == "edacs":
+        from airsweeper.synth import trunking
+
+        iq = trunking.make_edacs(np.random.default_rng(4), 1)
+    elif mode == "smartnet":
+        from airsweeper.synth import trunking
+
+        iq = resample_poly(trunking.make_smartnet(np.random.default_rng(4), 1), 4, 3)
+    else:
+        from airsweeper.synth.m17 import packet
+
+        iq = packet("checkpoint")
+    with monkeypatch.context() as old:
+        old.setattr(listen, "_reader_revision", lambda _: None, raising=False)
+        path = _cli_database(tmp_path, iq, mode)
+    with closing(sqlite3.connect(path)) as db, db:
+        (previous,) = db.execute("SELECT key FROM progress").fetchone()
+        assert db.execute("SELECT count(*) FROM messages WHERE passed=1").fetchone()[0]
+        db.execute("UPDATE messages SET version='old'")
+    _cli_database(tmp_path, None, mode)
+    with closing(sqlite3.connect(path)) as db:
+        (current,) = db.execute("SELECT key FROM progress").fetchone()
+        assert current != previous, "completed window kept the old reader checkpoint"
+        assert {str(row[0]) for row in db.execute("SELECT DISTINCT version FROM messages")} == {
+            version
+        }
+
+
+def test_changed_reader_checkpoint_revisions():
+    from airsweeper import listen_dmr, listen_mpt, listen_packet, listen_packet_fec
+    from airsweeper.listen import dpmr, edacs, fusion, m17, nxdn, p25, smartnet
+    from airsweeper.listen import dstar as dstar_reader
+
+    assert listen._reader_revision("p25-data") == p25.VERSION == 6
+    assert listen._reader_revision("p25-1") == 1
+    assert listen._reader_revision("nxdn-data") == nxdn.VERSION == 7
+    assert listen._reader_revision("dpmr-data") == dpmr.VERSION == 2
+    assert listen._reader_revision("edacs") == edacs.VERSION == 3
+    assert listen._reader_revision("smartnet") == smartnet.VERSION == 2
+    assert listen._reader_revision("m17-data") == m17.VERSION == 3
+    assert listen._reader_revision("mpt") == listen_mpt.VERSION == 8
+    assert listen._reader_revision("dmr-data") == listen_dmr.VERSION == 16
+    assert listen._reader_revision("fusion-data") == fusion.VERSION == 4
+    assert listen._reader_revision("dstar-data") == dstar_reader.VERSION == 5
+    assert listen._reader_revision("aprs") == listen_packet.VERSION == 7
+    assert listen._reader_revision("il2p") == listen_packet_fec.VERSION == 5
+    assert listen._reader_revision("fx25") == listen_packet_fec.VERSION == 5
 
 
 @pytest.mark.parametrize(

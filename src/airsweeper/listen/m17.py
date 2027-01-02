@@ -16,6 +16,8 @@ from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
 from airsweeper.listen_aprs import report as aprs_report
 
+VERSION = 3
+
 
 def _callsign(address: bytes) -> str:
     value = int.from_bytes(address)
@@ -155,6 +157,14 @@ def _packet(symbols: radio.Symbols, hit: radio.Hit) -> dict | None:
                 )
                 if packet.aprs and (report := aprs_report(packet.info, destination)) is not None:
                     fields["report"] = report
+                    if receiver := report.get("receiver"):
+                        recipient = {
+                            "scheme": "callsign",
+                            "role": "receiver",
+                            "value": receiver,
+                        }
+                        if recipient not in fields["parties"]:
+                            fields["parties"].append(recipient)
                     for key in (
                         "latitude",
                         "longitude",
@@ -281,7 +291,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "m17",
-            "decoder_version": "3",
+            "decoder_version": str(VERSION),
         }
         if "latitude" in fields:
             position = {

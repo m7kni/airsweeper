@@ -7,6 +7,8 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking as trunk
 
+VERSION = 2
+
 OSW_SYMBOLS = 84
 
 

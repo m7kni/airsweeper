@@ -233,6 +233,36 @@ def _reader_revision(mode: str) -> int | str | None:
         return f"dmr.{listen_dmr.VERSION}+ax25.{reader('ax25').VERSION}+dstar.{dstar_version}"
     if mode in ("dmr", "dmr-data"):
         return listen_dmr.VERSION
+    if mode == "p25-data":
+        from airsweeper.listen import p25
+
+        return p25.VERSION
+    if mode == "p25-1":
+        return 1  # Single-LDU2 encryption detection changed.
+    if mode == "nxdn-data":
+        from airsweeper.listen import nxdn
+
+        return nxdn.VERSION
+    if mode == "dpmr-data":
+        from airsweeper.listen import dpmr
+
+        return dpmr.VERSION
+    if mode == "edacs":
+        from airsweeper.listen import edacs
+
+        return edacs.VERSION
+    if mode == "smartnet":
+        from airsweeper.listen import smartnet
+
+        return smartnet.VERSION
+    if mode == "m17-data":
+        from airsweeper.listen.m17 import VERSION as m17_version
+
+        return m17_version
+    if mode == "mpt":
+        from airsweeper import listen_mpt
+
+        return listen_mpt.VERSION
     if mode == "tetra-bsch":
         from airsweeper.listen.tetra import VERSION
 

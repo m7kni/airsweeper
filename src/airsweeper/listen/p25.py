@@ -9,6 +9,8 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking
 
+VERSION = 6
+
 
 def _service(fields: dict) -> None:
     options = fields["service_options"]

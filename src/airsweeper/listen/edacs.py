@@ -7,6 +7,8 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking as trunk
 
+VERSION = 3
+
 
 def _standard(first: int, second: int) -> dict:
     """EDACS standard addressing (TSB-69.3). Extended addressing has a different layout."""
