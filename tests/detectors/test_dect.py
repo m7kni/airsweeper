@@ -6,10 +6,11 @@ import numpy as np
 import pytest
 
 from airsweeper.model import Certainty
+from airsweeper.synth import generators
 from airsweeper.synth.dect import RATE, beacons
-from airsweeper.synth.scene import resample
+from airsweeper.synth.scene import Placement, resample
 from airsweeper.trial import examine_iq
-from tests.harness import assert_named, evidence
+from tests.harness import analyse, assert_named, evidence
 
 
 @pytest.mark.parametrize("snr", [10, 20])
@@ -83,3 +84,28 @@ def test_only_short_fixed_part_sync_on_repeated_frames() -> None:
     pair = beacons(rng, seconds)
     pair[RATE // 50 :] = 0
     assert not found(pair)
+
+
+@pytest.mark.parametrize("start", [0.25, 1.2], ids=["after-first-block", "after-one-second"])
+def test_delayed_beacon_train_is_found(start: float) -> None:
+    hz = 1_881_792_000
+    seconds = start + 0.35
+    observations = analyse(
+        [Placement(generators()["dect"], hz, 24, start, 0.35)],
+        hz,
+        seconds,
+        rate_hz=RATE,
+    )
+    matches = [o for o in observations if o.named.type == "dect"]
+    assert matches, "delayed DECT beacon train was not named"
+    (base,) = matches
+    assert base.named.certainty == Certainty.MEASURED
+    spans = base.candidate.spans
+    assert len(spans) >= 3
+    assert spans[0].start >= start
+    assert spans[-1].stop <= seconds
+    hit = evidence(base, "dect")
+    assert hit and hit.facts == {"beacons": len(spans)}
+    assert not any(
+        o.named.type == "ook-device" and not o.inside for o in observations
+    ), "delayed DECT fragments named as on-off keying"

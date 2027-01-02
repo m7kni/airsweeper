@@ -69,3 +69,25 @@ def test_adverse_controls() -> None:
     assert not _hits(hz, prefix=fixed + bytes(48))  # longer than a primary burst
     assert not _hits(2_404_000_000)
     assert not _hits(0)
+
+
+def test_delayed_bursts_are_found() -> None:
+    hz = 2_402_000_000
+    start = 2.2
+    seconds = 3.0
+    observations = analyse(
+        [Placement(generators()["ble-adv"], hz, 24, start, 0.7)],
+        hz,
+        seconds,
+        rate_hz=3_200_000,
+        detectors=["ble-adv"],
+    )
+    hits = [hit for o in observations if (hit := evidence(o, "ble-adv"))]
+    assert hits, "delayed BLE advertising bursts were not found"
+    (hit,) = hits
+    assert hit.certainty == Certainty.MEASURED
+    assert hit.facts == {"channel": 37}
+    assert hit.candidate
+    spans = hit.candidate.spans
+    assert spans and all(s.start >= start for s in spans)
+    assert spans[-1].stop <= seconds
