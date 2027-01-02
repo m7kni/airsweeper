@@ -8,9 +8,14 @@ from uuid import UUID
 import psycopg
 
 from airsweeper import __version__
+from airsweeper.analyse import SHORTEST_LIMIT_S
 from airsweeper.channel import WIDEST_HZ
 from airsweeper.detectors import detectors
+from airsweeper.detectors.satellite import InmarsatC
 from airsweeper.model import Candidate, Span
+
+# Allow for setup before the examiner starts its timer against SHORTEST_LIMIT_S.
+_SETUP_ALLOWANCE_S = 5.0
 
 
 def _fault(reason: str) -> str:
@@ -25,6 +30,22 @@ def _fault(reason: str) -> str:
     return "other"
 
 
+def _recovered(db: sqlite3.Connection, recording: int, detector: InmarsatC) -> bool:
+    """Whether slice recovery is known to have run: eligible, whole and before the deadline."""
+    row = db.execute(
+        """SELECT r.centre_hz,r.rate_hz,r.usable_hz,r.seconds,r.dropped,a.took_s
+        FROM recording r JOIN analysis a ON a.recording=r.id WHERE r.id=?""",
+        (recording,),
+    ).fetchone()
+    if row is None:
+        return False
+    # Gapped recordings only search their longest section, which may be skipped,
+    # and a run near the time limit may have been cut short.
+    if row["dropped"] not in (None, 0) or row["took_s"] >= SHORTEST_LIMIT_S - _SETUP_ALLOWANCE_S:
+        return False
+    return detector.recovers(row["seconds"], row["centre_hz"], row["usable_hz"], row["rate_hz"])
+
+
 def _asked(db: sqlite3.Connection, recording: int) -> set[str]:
     """Infer zero-finding runs only for this analyser version's built-in detectors."""
     # The catalogue has no per-invocation log. Replay the examiner's eligibility
@@ -32,6 +53,9 @@ def _asked(db: sqlite3.Connection, recording: int) -> set[str]:
     builtins = [d for d in detectors() if not d.needs]
     asked = {d.name for d in builtins if d.scope == "slice"}
     channels = [d for d in builtins if d.scope == "channel"]
+    recovery = next((d for d in builtins if isinstance(d, InmarsatC)), None)
+    if recovery is not None and _recovered(db, recording, recovery):
+        asked.add(recovery.name)
     for row in db.execute(
         """SELECT id,low_hz,high_hz,centre_hz,snr_db,peak_db,duty,spans,found
         FROM observation WHERE recording=? AND examined=1 AND teeth IS NULL
