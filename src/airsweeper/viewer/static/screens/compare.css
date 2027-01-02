@@ -1,0 +1,24 @@
+.packet-diff { display: grid; gap: 12px; }
+.packet-diff h2 { font-size: 16px; margin: 10px 0 6px; }
+.diff-deltas { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; }
+.diff-deltas > div { min-width: 0; }
+.diff-deltas dt { color: var(--ink-2); font-size: 12px; }
+.diff-deltas dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.packet-diff tr.is-changed { background: var(--wash); }
+.packet-diff tr.is-changed th { font-weight: 600; }
+.hex-diff-grid { overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.hex-diff-table td { vertical-align: top; white-space: nowrap; }
+.hex-diff-table th { white-space: nowrap; }
+.hex-diff-byte { display: inline-block; min-width: 2.1em; padding: 1px 2px; border-radius: 3px; text-align: center; }
+.hex-diff-byte.is-diff { background: light-dark(#d6551426, #e7662438); font-weight: 700; }
+.hex-diff-byte.is-gap { color: var(--ink-2); }
+.hex-offset { color: var(--ink-2); }
+.hex-xor .xor-byte { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; }
+.hex-xor .xor-hex { line-height: 1.2; }
+.hex-xor .xor-bits { font-size: 9px; line-height: 1; letter-spacing: 0; }
+.hex-xor mark.xor-bit { background: var(--s2); color: #fff; padding: 0; border-radius: 2px; }
+.burst-summary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.burst-summary .burst-best { font-weight: 600; }
+.burst-group > td { padding: 0; }
+.burst-group details.burst > summary { padding: 10px 12px; cursor: pointer; }
+.burst-children { margin: 0; }

@@ -53,6 +53,12 @@ _COLUMNS: LiteralString = f"""e.checked::text AS checked,{_ENCRYPTED} AS encrypt
     {_PROTECTION} AS protection,{_HEADER_ONLY} AS header_only,{content.KEY_SOURCE} AS key_source,
     e.kind::text AS kind,e.fields,r.path,NULL AS mp3,r.radio AS receiver,e.freq_hz,e.snr_db,
     (SELECT name FROM protocol WHERE id=e.protocol_id) AS type,
+    CASE WHEN {_ENCRYPTED} THEN NULL ELSE encode(sha256(e.raw),'hex') END AS raw_hash,
+    (SELECT q.scheme||'::'||q.value FROM event_party x JOIN party q ON q.id=x.party_id
+        WHERE x.event_id=e.id
+        ORDER BY CASE x.role WHEN 'device' THEN 0 WHEN 'sender' THEN 1 WHEN 'source' THEN 2
+            WHEN 'address-0' THEN 3 WHEN 'address-1' THEN 4 WHEN 'address-2' THEN 5 ELSE 9 END,
+            q.scheme,q.value LIMIT 1) AS primary_party,
     coalesce((SELECT json_agg(json_build_object('name',m.name,'value',m.value,'unit',m.unit)
         ORDER BY m.name) FROM measurement m WHERE m.event_id=e.id),'[]'::json) AS measurements"""
 _WHERE: LiteralString = """e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
@@ -214,6 +220,7 @@ def _packet(row: Row) -> Row:
         "path": hops, "path_hidden": path_hidden, "payload_check": payload,
         "freq_hz": row.get("freq_hz"), "snr_db": snr if snr is not None and math.isfinite(snr) else None,
         "receiver": shown("radio", row.get("receiver")), "decoded_summary": summary,
+        "primary_party": row.get("primary_party"), "raw_hash": row.get("raw_hash"),
         "summary": protocol_summary(item, mode, include_readings=True),
     }  # fmt: skip
     if key_source is not None:

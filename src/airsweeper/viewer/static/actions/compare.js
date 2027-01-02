@@ -38,15 +38,27 @@ function describe(side) {
   const pin = pins[side];
   if (!pin) return `${side}: empty`;
   const label = h("span", {}, `${side}: ${pin.key.slice(0, 10)}`);
-  get(`/recordings/${encodeURIComponent(pin.rec)}/overlay-source`, { key: pin.key }).then(({ item, start }) => {
-    label.textContent = `${side}: ${full(Date.parse(start) + item.second * 1000)} · ${mhz(item.freq_hz)}`;
+  get(`/items/${encodeURIComponent(pin.key)}`, { recording: pin.rec }).then((found) => {
+    const heard = Array.isArray(found.heard) ? found.heard : [];
+    const t = heard.find((part) => part.name === "t")?.value;
+    const hz = Number(heard.find((part) => part.name === "freq_hz")?.value);
+    const when = t && !Number.isNaN(Date.parse(t)) ? `${full(Date.parse(t))} · ` : "";
+    label.textContent = `${side}: ${when}${Number.isFinite(hz) ? mhz(hz) : pin.key.slice(0, 10)}`;
   }).catch(() => label.append(" (details unavailable)"));
   return label;
 }
 
+/** Open a comparison directly, with A and B in the order given. */
+export function openPair(a, b, tab) {
+  keep(["A", a], ["B", b]);
+  go(link("compare", {
+    filters: { key: a.key, recording: a.rec, other: b.key, second: b.rec },
+    tab,
+  }));
+}
+
 function compare() {
-  const { A, B } = pins;
-  go(link("compare", { filters: { key: A.key, recording: A.rec, other: B.key, second: B.rec } }));
+  openPair(pins.A, pins.B);
 }
 
 /** Show the current tab's comparison pins without affecting the open comparison. */

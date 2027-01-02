@@ -53,18 +53,24 @@ export function region(ctx, { label = (name, value) => `${name}: ${value}`, load
   const body = h("div");
   let run;
   let filled = false;
+  let last;
   const draw = (...nodes) => redraw(() => body.replaceChildren(...nodes.flat(Infinity).filter(Boolean)));
 
   async function answer(signal) {
     try {
       const data = await load(signal);
       if (signal.aborted) return null;
-      if (!data?.state) return { ok: true, node: show(data) };
+      if (!data?.state) {
+        last = data;
+        return { ok: true, node: show(data) };
+      }
+      last = undefined;
       const { state, ...words } = data;
       const off = [button("Check again", reload, { cls: "main" }), anchor("Search saved items", link("search"))];
       return { node: message(state, { actions: state === "off" ? off : [], ...words }) };
     } catch (error) {
       if (signal.aborted) return null;
+      last = undefined;
       const known = error.retry !== undefined; // an ApiError, whose sentence is meant for the reader
       if (!known) console.error(error);
       const actions = error.retry ? [button("Try again", reload, { cls: "main" })] : [];
@@ -84,5 +90,9 @@ export function region(ctx, { label = (name, value) => `${name}: ${value}`, load
     draw(found.node);
   }
 
-  return { node: h("div", {}, chosen(ctx.address, label, ctx.go, removeTogether), body), reload };
+  return {
+    node: h("div", {}, chosen(ctx.address, label, ctx.go, removeTogether), body),
+    reload,
+    redraw() { if (last) draw(show(last)); },
+  };
 }

@@ -454,6 +454,8 @@ _PACKET = obj(
     freq_hz=I,
     snr_db=nullable(N),
     receiver=nullable(S),
+    primary_party=nullable(S),
+    raw_hash=nullable(S | {"description": "SHA-256 of clear frame bytes, for grouping repeats."}),
     decoded_summary={
         "type": "object",
         "additionalProperties": either(S, N),

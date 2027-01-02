@@ -16,12 +16,13 @@ A stored place, such as the path of a file, never leaves the server.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import struct
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -1277,6 +1278,590 @@ def _payload(item: _Item, parts: Iterable[Part]) -> list[Part]:
     return [*_part("checked", "Payload check", checked, says=says[checked], find=find), *parts]
 
 
+SEQUENCE_WINDOW_SECONDS = 60
+SEQUENCE_LIMIT = 100
+_SEQUENCE_ROLE = {
+    "device": 0,
+    "sender": 1,
+    "source": 2,
+    "address-0": 3,
+    "address-1": 4,
+    "address-2": 5,
+}
+# Each entry names one correlation field, its readable label and the fields that give the
+# position, packet count, final index and device that scopes it. The first field with a scalar
+# value wins.
+_SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "field": "packet_id",
+        "label": "Packet ID",
+        "position": (),
+        "count": (),
+        "final": (),
+        "device": ("source", "device", "address"),
+        "position_label": "Hop",
+        "hop": True,
+    },
+    {
+        "field": "fcnt",
+        "label": "Frame counter",
+        "position": ("fcnt",),
+        "count": (),
+        "final": (),
+        "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
+        "position_label": "Frame counter",
+        "same_value": False,
+    },
+    {
+        "field": "frame_counter",
+        "label": "Frame counter",
+        "position": ("frame_counter",),
+        "count": (),
+        "final": (),
+        "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
+        "position_label": "Frame counter",
+        "same_value": False,
+    },
+    {
+        "field": "counter",
+        "label": "Counter",
+        "position": ("counter",),
+        "count": (),
+        "final": (),
+        "device": ("source", "device", "address", "adva", "sender", "device_address", "dev_addr"),
+        "position_label": "Counter",
+        "same_value": False,
+    },
+    {
+        "field": "message_reference_number",
+        "label": "Message reference",
+        "position": ("packet_sequence_number", "packet_number", "sequence", "block"),
+        "positions": ("packet_numbers",),
+        "count": ("number_of_packets", "blocks"),
+        "final": (),
+        "start": 0,
+        "assembled": True,
+        "device": (),
+        "position_label": "Block",
+    },
+    {
+        "field": "message_id",
+        "label": "Message ID",
+        "position": ("part", "packet_number", "packet_sequence_number", "sequence"),
+        "positions": ("packet_numbers",),
+        "count": ("number_of_packets",),
+        "final": ("last",),
+        "start": 1,
+        "device": (),
+        "position_label": "Part",
+    },
+    {
+        "field": "msg_id",
+        "label": "Message ID",
+        "position": ("part", "segment", "block", "sequence"),
+        "positions": (),
+        "count": ("blocks", "total", "parts", "number_of_packets"),
+        "final": (),
+        "start": 1,
+        "device": (),
+        "position_label": "Block",
+    },
+)
+# First valid position index for zero-based sequence protocols. Count fields end at
+# start + count - 1, whereas final-index fields already name the last valid position.
+_SEQUENCE_START: dict[tuple[str, str], int] = {
+    ("inmarsat-c", "message_reference_number"): 0,
+    ("orbcomm", "message_id"): 0,
+}
+_COUNTER_FIELDS = frozenset({"fcnt", "frame_counter", "counter"})
+# Counter widths per protocol. A drop is read as rollover only when the modular step is less
+# than half the range; a larger drop, or a counter of unknown width, is a reset, not a gap.
+_COUNTER_MODULUS: dict[tuple[str, str], int] = {
+    ("orbcomm", "frame_counter"): 1 << 4,
+    ("ble-adv", "frame_counter"): 1 << 8,
+    ("ieee802154", "frame_counter"): 1 << 32,
+    ("e9ca", "counter"): 1 << 8,
+    ("wize-ld1200", "counter"): 1 << 16,
+    ("lorawan", "fcnt"): 1 << 32,
+}
+# Protocol fields that name one concurrent counter stream when no device identity is present.
+_SEQUENCE_STREAMS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("orbcomm", "frame_counter"): ("satellite", "gateway", "channel_hz"),
+}
+
+
+def _scalar(value: Any) -> Any:
+    """A scalar decoder value, or None when it is absent or structured."""
+    if value is None or isinstance(value, bool | dict | list):
+        return None
+    if isinstance(value, str) and not value:
+        return None
+    return value
+
+
+def _field_scalar(fields: Any, name: str) -> Any:
+    if not isinstance(fields, dict):
+        return None
+    found = _scalar(fields.get(name))
+    if found is not None:
+        return found
+    for inner in ("decoded", "facts"):
+        level = fields.get(inner)
+        if isinstance(level, dict) and (found := _scalar(level.get(name))) is not None:
+            return found
+    return None
+
+
+def _field_ints(fields: Any, name: str) -> list[int] | None:
+    if not isinstance(fields, dict):
+        return None
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        value = level.get(name)
+        if (
+            isinstance(value, list)
+            and value
+            and all(isinstance(one, int) and not isinstance(one, bool) for one in value)
+        ):
+            return value
+    return None
+
+
+def _item_scalar(item: _Item, name: str) -> Any:
+    for _, level in item.levels:
+        if (found := _scalar(level.get(name))) is not None and item.hidden((name,), found) is None:
+            return found
+    return None
+
+
+def _party_name(scheme: str, value: str) -> str:
+    return f"{scheme}::{value}"
+
+
+def _primary_party_row(rows: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    ordered = sorted(
+        rows,
+        key=lambda one: (
+            _SEQUENCE_ROLE.get(str(one.get("role") or ""), 9),
+            str(one.get("scheme") or ""),
+            str(one.get("value") or ""),
+        ),
+    )
+    return ordered[0] if ordered else None
+
+
+def _party_from_row(one: dict[str, Any] | None) -> str | None:
+    if one is None:
+        return None
+    scheme, value = str(one.get("scheme") or ""), str(one.get("value") or "")
+    return _party_name(scheme, value) if scheme or value else None
+
+
+def _primary_party(rows: Iterable[dict[str, Any]]) -> str | None:
+    return _party_from_row(_primary_party_row(rows))
+
+
+def _device_key(spec: dict[str, Any], get: Any, party: str | None) -> str:
+    for name in spec["device"]:
+        if (found := _scalar(get(name))) is not None:
+            return f"{name}={found}"
+    return f"party={party}" if party else ""
+
+
+def _stream_key(protocol: str, spec: dict[str, Any], get: Any, freq_hz: Any) -> str:
+    parts = [
+        f"{name}={found}"
+        for name in _SEQUENCE_STREAMS.get((protocol, spec["field"]), ())
+        if (found := _scalar(get(name))) is not None
+    ]
+    if freq_hz is not None:
+        parts.append(f"freq_hz={freq_hz}")
+    return " ".join(parts)
+
+
+def _scope_key(
+    protocol: str, spec: dict[str, Any], get: Any, party: str | None, freq_hz: Any
+) -> str:
+    device = _device_key(spec, get, party)
+    return device or _stream_key(protocol, spec, get, freq_hz)
+
+
+def _scalar_text(value: Any) -> str:
+    return "true" if value is True else "false" if value is False else str(value)
+
+
+def _field_text_sql(name: str) -> str:
+    """SQL text for the first scalar value of a decoder field, as _field_scalar reads it."""
+    levels = (
+        (f"e.fields->'{name}'", f"e.fields->>'{name}'"),
+        (f"e.fields->'decoded'->'{name}'", f"e.fields->'decoded'->>'{name}'"),
+        (f"e.fields->'facts'->'{name}'", f"e.fields->'facts'->>'{name}'"),
+    )
+    branches = " ".join(
+        f"WHEN jsonb_typeof({json}) NOT IN ('object','array','boolean')"
+        f" AND NULLIF({text},'') IS NOT NULL THEN {text}"
+        for json, text in levels
+    )
+    return f"(CASE {branches} ELSE NULL END)"
+
+
+def _party_rank_sql(alias: str) -> str:
+    whens = " ".join(f"WHEN '{role}' THEN {rank}" for role, rank in _SEQUENCE_ROLE.items())
+    return f"CASE {alias}.role {whens} ELSE 9 END"
+
+
+def _party_primary_sql(scheme: str, value: str, values: dict[str, Any]) -> str:
+    values["scope_party_scheme"] = scheme
+    values["scope_party_value"] = value
+    return f"""EXISTS (
+        SELECT 1 FROM event_party x JOIN party q ON q.id=x.party_id
+        WHERE x.event_id=e.id AND q.scheme=%(scope_party_scheme)s
+            AND q.value=%(scope_party_value)s
+            AND NOT EXISTS (
+                SELECT 1 FROM event_party y JOIN party z ON z.id=y.party_id
+                WHERE y.event_id=e.id
+                    AND ROW({_party_rank_sql("y")},z.scheme,z.value)
+                        < ROW({_party_rank_sql("x")},q.scheme,q.value)
+            )
+    )"""
+
+
+def _no_primary_party_sql() -> str:
+    return f"""NOT EXISTS (
+        SELECT 1 FROM event_party x JOIN party q ON q.id=x.party_id
+        WHERE x.event_id=e.id AND (q.scheme <> '' OR q.value <> '')
+            AND NOT EXISTS (
+                SELECT 1 FROM event_party y JOIN party z ON z.id=y.party_id
+                WHERE y.event_id=e.id AND z.scheme='' AND z.value=''
+                    AND ROW({_party_rank_sql("y")},z.scheme,z.value)
+                        < ROW({_party_rank_sql("x")},q.scheme,q.value)
+            )
+    )"""
+
+
+def _scope_sql(
+    protocol: str,
+    spec: dict[str, Any],
+    get: Any,
+    party_row: dict[str, Any] | None,
+    freq_hz: Any,
+) -> tuple[str, dict[str, Any]]:
+    """SQL that keeps only candidates with the same sequence scope as the current item."""
+    values: dict[str, Any] = {}
+    absent: list[str] = []
+    for name in spec["device"]:
+        if (found := _scalar(get(name))) is not None:
+            values["scope_device"] = _scalar_text(found)
+            parts = [f"{_field_text_sql(one)} IS NULL" for one in absent]
+            parts.append(f"{_field_text_sql(name)} = %(scope_device)s")
+            return " AND ".join(parts), values
+        absent.append(name)
+    party = _party_from_row(party_row)
+    if party is not None and party_row is not None:
+        parts = [f"{_field_text_sql(one)} IS NULL" for one in spec["device"]]
+        parts.append(
+            _party_primary_sql(
+                str(party_row.get("scheme") or ""), str(party_row.get("value") or ""), values
+            )
+        )
+        return " AND ".join(parts), values
+    stream_names = _SEQUENCE_STREAMS.get((protocol, spec["field"]), ())
+    if not any(_scalar(get(name)) is not None for name in stream_names) and freq_hz is None:
+        return "", {}
+    stream_parts: list[str] = []
+    for name in stream_names:
+        found = _scalar(get(name))
+        if found is None:
+            stream_parts.append(f"{_field_text_sql(name)} IS NULL")
+        else:
+            key = f"scope_stream_{len(values)}"
+            values[key] = _scalar_text(found)
+            stream_parts.append(f"{_field_text_sql(name)} = %({key})s")
+    if freq_hz is not None:
+        values["scope_freq_hz"] = freq_hz
+        stream_parts.append("e.freq_hz = %(scope_freq_hz)s")
+    else:
+        stream_parts.append("e.freq_hz IS NULL")
+    parts = [f"{_field_text_sql(one)} IS NULL" for one in spec["device"]]
+    parts.append(_no_primary_party_sql())
+    parts.extend(stream_parts)
+    return " AND ".join(parts), values
+
+
+def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
+    def whole(name: str) -> int | None:
+        value = _scalar(get(name))
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    if spec.get("hop"):
+        start, limit = whole("hop_start"), whole("hop_limit")
+        if start is not None and limit is not None and start >= limit:
+            return start - limit + 1
+        return whole("hop")
+    for name in spec["position"]:
+        if (value := whole(name)) is not None:
+            return value
+    return None
+
+
+def _sequence_covered(
+    spec: dict[str, Any], rows: list[dict[str, Any]], entries: list[dict[str, Any]]
+) -> tuple[list[int], bool]:
+    """Sorted positions covered by the rows, and whether every positioned row gave an explicit list."""
+    covered: set[int] = set()
+    any_listed = False
+    unlisted_position = False
+    for row, entry in zip(rows, entries, strict=True):
+        found: list[int] | None = None
+        for name in spec.get("positions", ()):
+            if (found := _field_ints(row["fields"], name)) is not None:
+                break
+        if found is not None:
+            any_listed = True
+            covered.update(found)
+        elif entry["position"] is not None:
+            unlisted_position = True
+            covered.add(entry["position"])
+    return sorted(covered), any_listed and not unlisted_position
+
+
+def _sequence_start(spec: dict[str, Any], protocol: str, positions: list[int]) -> int | None:
+    if "start" not in spec:
+        return None
+    start = _SEQUENCE_START.get((protocol, spec["field"]), spec["start"])
+    if 0 in positions:
+        return 0
+    return start
+
+
+def _sequence_end(
+    spec: dict[str, Any], protocol: str, get: Any, positions: list[int]
+) -> int | None:
+    """Last valid position index for this sequence, respecting zero-based counts."""
+    start = _sequence_start(spec, protocol, positions)
+    if start is None:
+        return None
+    for name in spec["final"]:
+        value = _scalar(get(name))
+        if isinstance(value, int) and not isinstance(value, bool) and value >= start:
+            return value
+    for name in spec["count"]:
+        value = _scalar(get(name))
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return start + value - 1
+    return None
+
+
+def _same_scalar(a: Any, b: Any) -> bool:
+    return a == b or str(a) == str(b)
+
+
+def _increasing_gaps(positions: list[int]) -> list[dict[str, Any]]:
+    gaps: list[dict[str, Any]] = []
+    for previous, following in itertools.pairwise(positions):
+        if 1 < following - previous <= 100:
+            gaps.append(
+                {
+                    "after": previous,
+                    "before": following,
+                    "missing": list(range(previous + 1, following)),
+                }
+            )
+    return gaps
+
+
+def _sequence_gaps(
+    spec: dict[str, Any],
+    protocol: str,
+    entries: list[dict[str, Any]],
+    covered: list[int],
+    *,
+    listed: bool,
+) -> list[dict[str, Any]]:
+    if spec["field"] not in _COUNTER_FIELDS:
+        gaps: list[dict[str, Any]] = []
+        start = _sequence_start(spec, protocol, covered)
+        if (
+            start is not None
+            and covered
+            and (not spec.get("assembled") or listed)
+            and 0 < covered[0] - start <= 100
+        ):
+            gaps.append(
+                {
+                    "after": None,
+                    "before": covered[0],
+                    "missing": list(range(start, covered[0])),
+                }
+            )
+        gaps.extend(_increasing_gaps(covered))
+        return gaps
+    positions = [one["position"] for one in entries if one["position"] is not None]
+    modulus = _COUNTER_MODULUS.get((protocol, spec["field"]))
+    gaps: list[dict[str, Any]] = []
+    for previous, following in itertools.pairwise(positions):
+        if following > previous:
+            step = following - previous
+            if not 1 < step <= 100:
+                continue
+            missing = list(range(previous + 1, following))
+        elif following < previous and modulus is not None:
+            step = following + modulus - previous
+            # Half the range or more is a reset, not a wrap through missing counters.
+            if step * 2 >= modulus or not 1 < step <= 100:
+                continue
+            missing = [(previous + offset) % modulus for offset in range(1, step)]
+        else:
+            continue
+        gaps.append({"after": previous, "before": following, "missing": missing})
+    return gaps
+
+
+async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any] | None:
+    """Bounded frames that share this item's correlation or sequence field."""
+    spec = next(
+        (one for one in _SEQUENCE_SPECS if (value := _item_scalar(item, one["field"])) is not None),
+        None,
+    )
+    if spec is None:
+        return None
+    value = _item_scalar(item, spec["field"])
+    row = item.row
+    current = {"id": row["id"], "key": row["key"], "recording": row["recording"]}
+    current_party_row = _primary_party_row(item.more["parties"])
+    current_party = _party_from_row(current_party_row)
+
+    def current_get(name: str) -> Any:
+        return _item_scalar(item, name)
+
+    current_scope = _scope_key(row["protocol"], spec, current_get, current_party, row["freq_hz"])
+    scope_sql, scope_values = _scope_sql(
+        row["protocol"], spec, current_get, current_party_row, row["freq_hz"]
+    )
+    start = row["t"] - timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
+    end = row["t"] + timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
+    text = _scalar_text(value)
+    same_value = spec.get("same_value", True)
+    if same_value:
+        matching = """AND (e.id=%(id)s OR e.fields->>%(field)s=%(text)s
+            OR e.fields->'decoded'->>%(field)s=%(text)s
+            OR e.fields->'facts'->>%(field)s=%(text)s)"""
+    else:
+        matching = """AND (e.fields->>%(field)s IS NOT NULL
+            OR e.fields->'decoded'->>%(field)s IS NOT NULL
+            OR e.fields->'facts'->>%(field)s IS NOT NULL)"""
+    scope_clause = f"AND {scope_sql}" if scope_sql else ""
+    batch = await _all(
+        conn,
+        f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.freq_hz,e.snr_db,e.fields
+        FROM event e JOIN recording r ON r.id=e.recording_id
+        LEFT JOIN protocol p ON p.id=e.protocol_id
+        WHERE p.name IS NOT DISTINCT FROM %(protocol)s
+            AND e.t>=%(start)s AND e.t<=%(end)s
+            {matching}
+            {scope_clause}
+        ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid,e.id
+        LIMIT %(limit)s""",
+        {
+            "protocol": row["protocol"],
+            "start": start,
+            "end": end,
+            "id": row["id"],
+            "field": spec["field"],
+            "text": text,
+            "t": row["t"],
+            "limit": SEQUENCE_LIMIT + 1,
+            **scope_values,
+        },
+    )
+    truncated = len(batch) > SEQUENCE_LIMIT
+    if truncated:
+        batch = batch[:SEQUENCE_LIMIT]
+    ids = [one["id"] for one in batch]
+    # Device fields scope the stream, and when they are absent the scope can still fall
+    # back to the current item's party (for example X3D msg_id with a device party).
+    load_parties = bool(spec["device"]) or current_party is not None
+    party_rows = (
+        await _all(
+            conn,
+            """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
+            JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
+            {"ids": ids},
+        )
+        if ids and current_scope and load_parties
+        else []
+    )
+    parties: dict[int, list[dict[str, Any]]] = {}
+    for one in party_rows:
+        parties.setdefault(one["event_id"], []).append(one)
+    rows: list[dict[str, Any]] = []
+    for one in batch:
+        fields = one["fields"]
+        found = _field_scalar(fields, spec["field"])
+        is_current = one["id"] == current["id"]
+        if same_value:
+            if found is None:
+                if not is_current:
+                    continue
+                found = value
+            elif not _same_scalar(found, value) and not is_current:
+                continue
+        party = _primary_party(parties.get(one["id"], ()))
+        if (
+            current_scope
+            and _scope_key(
+                row["protocol"],
+                spec,
+                lambda name, fields=fields: _field_scalar(fields, name),
+                party,
+                one["freq_hz"],
+            )
+            != current_scope
+        ):
+            continue
+        rows.append(one)
+    ordered = sorted(rows, key=lambda row: (row["t"], row["key"]))
+    entries: list[dict[str, Any]] = []
+    for one in ordered:
+        fields = one["fields"]
+        snr = one["snr_db"]
+        entries.append(
+            {
+                "key": one["key"],
+                "recording": one["recording"].hex,
+                "t": stamp(one["t"]),
+                "snr_db": float(snr) if snr is not None and math.isfinite(snr) else None,
+                "position": _sequence_position(
+                    spec, lambda name, fields=fields: _field_scalar(fields, name)
+                ),
+                "current": one["id"] == current["id"],
+            }
+        )
+    if len(entries) < 2:
+        return None
+    covered, listed = _sequence_covered(spec, ordered, entries)
+    gaps = _sequence_gaps(spec, row["protocol"], entries, covered, listed=listed)
+    end = _sequence_end(
+        spec, row["protocol"], lambda name: _field_scalar(item.row["fields"], name), covered
+    )
+    if end is not None and covered and covered[-1] < end:
+        after = covered[-1]
+        missing = list(range(after + 1, min(end, after + 100) + 1))
+        if missing:
+            gaps.append({"after": after, "before": None, "missing": missing})
+    return {
+        "field": spec["field"],
+        "label": spec["label"],
+        "value": value,
+        "position_label": spec["position_label"],
+        "window_seconds": SEQUENCE_WINDOW_SECONDS,
+        "truncated": truncated,
+        "entries": entries,
+        "gaps": gaps,
+    }
+
+
 async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str, Any]:
     """The whole reply for one item that is there."""
     item = await _read(conn, key, recording)
@@ -1322,6 +1907,7 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
         "spans": spans,
+        "sequence": await related_sequence(conn, item),
     }  # fmt: skip
     if row.get("key_source") is not None:
         reply["key_source"] = row["key_source"]

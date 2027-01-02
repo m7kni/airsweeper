@@ -3,3 +3,8 @@
 .packet-filters .fld input[type="datetime-local"] { inline-size: min(18em, 100%); }
 .packet-filters > button { margin-top: 20px; }
 .packet-encrypted { display: block; margin-top: 2px; }
+.burst-group > td { padding: 0; }
+.burst-group details.burst > summary { padding: 10px 12px; cursor: pointer; list-style-position: inside; }
+.burst-children { margin: 0; }
+.burst-summary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.burst-summary .burst-best { font-weight: 600; }
