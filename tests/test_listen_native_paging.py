@@ -385,6 +385,57 @@ def test_flex_native_instruction_and_hex_vectors(tmp_path, monkeypatch):
     assert by_type["INS"]["frame_hex"] and by_type["HEX"]["frame_hex"]
 
 
+def _short_numeric(digits):
+    vector = 2 << 4
+    for offset, digit in zip((9, 13, 17), digits, strict=True):
+        vector |= digit << offset
+    return paging._flex_sum(vector)
+
+
+def test_flex_erased_address_short_vectors_are_not_checked():
+    biw = paging._flex_sum(2 << 10)
+    vectors = (
+        _short_numeric((3, 2, 1)),
+        paging._flex_sum(1 << 4 | 42 << 10 | 3 << 17),
+    )
+    for vector in vectors:
+        words: list[int | None] = [0] * 88
+        words[0], words[1], words[2] = biw, None, vector
+        [item] = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+        assert item["_reason"] == "check_failed"
+        assert not {"type", "text", "flags"} & item.keys()
+
+
+def test_flex_checked_address_short_numeric_succeeds():
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = _short_numeric((3, 2, 1))
+    [item] = list(listen_paging._flex_pages(words, {"routing": "02.017.A"}))
+    assert (item["address"], item["type"], item["text"], item["flags"]) == (
+        "0000000005",
+        "NUM",
+        "321",
+        "K",
+    )
+    assert "_reason" not in item
+
+
+def test_flex_erased_address_short_numeric_audio_is_partial(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    # Damage the third address word past BCH repair while its numeric vector stays intact.
+    output = _with_partials(_flex(0x78F3, damage=3, errors=3), "flex")
+    passed = [row for _, row in output if row["passed"]]
+    assert [(row["decoded"]["address"], row["decoded"]["text"]) for row in passed] == [
+        ("0000000037", "PHASE0 TAIL"),
+        ("0000000038", "1234"),
+    ]
+    [partial] = [row for _, row in output if not row["passed"]]
+    assert partial["partial_decode"]["reason"] == "check_failed"
+    assert partial["check"] is None
+
+
 def test_flex_native_truncated_phase_keeps_early_page(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)

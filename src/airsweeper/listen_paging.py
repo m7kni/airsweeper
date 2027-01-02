@@ -613,6 +613,9 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
         kind = vector >> 4 & 7
         if kind == 0:  # secure payload: never read it
             continue
+        if address_info is None:
+            yield dict(item, _reason="check_failed")
+            continue
         if kind == 1:
             instruction_type = (vector >> 7) & 7
             target = (vector >> 10) & 0x7F
@@ -658,9 +661,6 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             )
             continue
         if kind not in (3, 4, 5, 6, 7):
-            continue
-        if address_info is None:
-            yield dict(item, _reason="check_failed")
             continue
         if kind in (3, 4, 7):
             start, count = vector >> 7 & 127, 1 + (vector >> 14 & 7)
