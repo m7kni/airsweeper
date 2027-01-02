@@ -15,7 +15,6 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
-from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -674,6 +673,18 @@ class Work:
         return self.staged or self.path
 
 
+_MEASURED_CERTAINTIES = frozenset({"measured", "uncertain", "unknown", "likely"})
+
+
+def _decoded_frame(kind: str, item: dict) -> bool:
+    """Whether one reader event is a verified frame rather than a measurement."""
+    return (
+        kind != "observations"
+        and "partial_decode" not in item
+        and item.get("certainty") not in _MEASURED_CERTAINTIES
+    )
+
+
 class PacketOverlap:
     """Match checked packets one-to-one in consecutive cuts of one request."""
 
@@ -693,7 +704,7 @@ class PacketOverlap:
         from airsweeper.listen_metadata import packet_identity
 
         current = defaultdict(list)
-        for _, item in reports:
+        for kind, item in reports:
             if not item.get("passed"):
                 continue
             mode = item.get("mode", self.mode)
@@ -703,30 +714,35 @@ class PacketOverlap:
                 else identities.get(id(item))
             )
             if key is not None:
-                current[key].append(item)
+                current[key].append((kind, item))
 
         before, end = self.bounds
         if self.row is not None and before < first <= end:
             # Sort only the two active cuts. The linear merge examines each
             # onset once and never matches two events from the same cut.
-            at = itemgetter("sample_offset")
+
+            def offset(entry):
+                return entry[1]["sample_offset"]
+
             for key in self.previous.keys() & current.keys():
-                earlier = iter(sorted(self.previous[key], key=at))
+                earlier = iter(sorted(self.previous[key], key=offset))
                 prior = next(earlier, None)
-                for item in sorted(current[key], key=at):
-                    sample = at(item)
+                for entry in sorted(current[key], key=offset):
+                    sample = offset(entry)
                     if sample >= end + self.tolerance:
                         break
-                    while prior is not None and sample - at(prior) >= self.tolerance:
+                    while prior is not None and sample - offset(prior) >= self.tolerance:
                         prior = next(earlier, None)
                     if prior is None:
                         break
-                    if abs(sample - at(prior)) < self.tolerance:
+                    if abs(sample - offset(prior)) < self.tolerance:
                         if retain:
                             # As with stored observation conflicts, the later cut owns the row.
-                            prior["_packet_copy"] = True
+                            prior[1]["_packet_copy"] = True
                         self.row.frames -= 1
                         self.row.checked_words -= int(self.counted)
+                        if _decoded_frame(*prior) and _decoded_frame(*entry):
+                            self.row.good_frames -= 1
                         prior = next(earlier, None)
         self.bounds, self.row, self.counted = (first, stop), row, counted
         self.previous = current
@@ -741,6 +757,7 @@ class Result:
     certainty: Certainty = Certainty.UNKNOWN
     checked_words: int = 0
     frames: int = 0
+    good_frames: int = 0
     failures: int | None = None
     protocol: str = ""
     output: list[events.Event] = field(default_factory=list)
@@ -761,7 +778,7 @@ class Result:
         if evidence.certainty > self.certainty or not self.protocol:
             self.protocol = evidence.type
             self.certainty = evidence.certainty
-            self.checked_words = self.frames = 0
+            self.checked_words = self.frames = self.good_frames = 0
         if evidence.type == self.protocol and evidence.certainty == self.certainty:
             for attribute in ("checked_words", "frames"):
                 value = evidence.facts.get(attribute)
@@ -1372,11 +1389,11 @@ def _scan(
                 result.state = "found"
                 result.protocol = name[7:]
                 result.frames += len(out)
+                decoded = any(kind != "observations" for kind, _ in out)
+                result.good_frames += len(out) if decoded else 0
                 result.certainty = max(
                     result.certainty,
-                    Certainty.DECODED
-                    if any(kind != "observations" for kind, _ in out)
-                    else Certainty.MEASURED,
+                    Certainty.DECODED if decoded else Certainty.MEASURED,
                 )
                 result.attempts = [
                     (a, b, c, "found" if a <= first_sample < b else state)
@@ -1914,17 +1931,19 @@ def _scan(
                             else name.removeprefix("packet-")
                         )
                         row.frames += len(accepted) if name == SENSOR else found
-                        row.certainty = (
-                            Certainty.MEASURED
-                            if row.protocol in events.ANALOGUE
-                            or isinstance(packet_history, ClockJoin)
-                            or all(
-                                k == "observations" or "partial_decode" in item for k, item in out
-                            )
-                            else Certainty.DECODED
+                        measured = row.protocol in events.ANALOGUE
+                        decoded_frames = (
+                            0
+                            if measured
+                            else sum(1 for kind, item in accepted if _decoded_frame(kind, item))
                         )
-                        if row.protocol in CLEAR_BROADCAST_RATES:
-                            row.certainty = Certainty.MEASURED
+                        row.good_frames += decoded_frames
+                        row.certainty = max(
+                            row.certainty,
+                            Certainty.MEASURED
+                            if measured or not decoded_frames
+                            else Certainty.DECODED,
+                        )
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz
@@ -2090,7 +2109,7 @@ def _scan(
                 good[name] += (
                     sum(1 for _, r in row.output if r.get("passed") and r.get("check"))
                     if work.retain
-                    else (row.frames if row.certainty == Certainty.DECODED else 0)
+                    else row.good_frames
                 )
             elif row.certainty == Certainty.DECODED:
                 good[name] += row.checked_words or sum(

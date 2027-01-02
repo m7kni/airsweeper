@@ -372,7 +372,8 @@ def test_listen_control_nxdn_seam_deduplicates_jittered_encrypted_frame(monkeypa
     enc_b = {**enc_a, "destination": 24}
     calls = 0
 
-    def fake_frames(bank, *, site_history=None, base_sample=0, owned=None):
+    # #1643 AC3: control.read forwards the partials flag to nxdn.frames.
+    def fake_frames(bank, *, site_history=None, base_sample=0, owned=None, partials=False):
         nonlocal calls
         calls += 1
         if calls == 1:

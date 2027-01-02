@@ -85,9 +85,9 @@ def test_expanded_decoder_checkpoint_revisions():
     from airsweeper import listen, listen_dgps, listen_space, listen_timebeacons
 
     assert listen._reader_revision("iridium") == listen_space.BAND_VERSION == 6
-    assert listen._reader_revision("dgps") == listen_dgps.VERSION == 2
+    assert listen._reader_revision("dgps") == listen_dgps.VERSION == 3
     for mode in ("msf60", "dcf77", "tdf162"):
-        assert listen._reader_revision(mode) == listen_timebeacons.VERSION == 2
+        assert listen._reader_revision(mode) == listen_timebeacons.VERSION == 3
     for mode in (
         "orbcomm",
         "inmarsat-c",
@@ -185,6 +185,7 @@ def test_timebeacon_dgps_frames(baud):
             "parties": [{"scheme": "dgps", "role": "sender", "value": "0"}],
             "frame_hex": f"661800{((1234 << 11) | (seq << 8) | (1 << 3) | 6):06x}aaaaaa",
             "symbol_rate": baud,
+            "certainty": "decoded",
         }
         for seq in (7, 0, 1)
     ]

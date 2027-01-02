@@ -1032,8 +1032,10 @@ def test_strong_and_weak_inmarsat_c_readings_give_the_same_fields():
     frame = (
         _bulletin() + _announcement(count=2) + _message(7, 0, b"HELLO ") + _message(7, 1, b"WORLD")
     ).ljust(640, b"\0")
-    strong = list(listen_space.signalling(frame, "inmarsat-c"))
-    weak = [row for _, _, row in listen_inmarsat.read(_iq(2, frame), RATE)]
+    samples = _iq(2, frame)
+    certainty = listen_inmarsat._certainty(None, len(samples) / RATE)
+    strong = list(listen_space.signalling(frame, "inmarsat-c", certainty=certainty))
+    weak = [row for _, _, row in listen_inmarsat.read(samples, RATE)]
     assert len(strong) == len(weak) == 3
     for expected, actual in zip(strong, weak, strict=True):
         for key in ("timing", "time_window_s", "duration_s"):
@@ -1047,8 +1049,10 @@ def test_strong_and_weak_inmarsat_c_readings_give_the_same_fields():
 def test_strong_and_weak_inmarsat_c_join_across_frames():
     first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
     second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
-    strong = list(listen_space.signalling(first + second, "inmarsat-c"))
-    weak = [row for _, _, row in listen_inmarsat.read(_iq_frames(2, [first, second]), RATE)]
+    samples = _iq_frames(2, [first, second])
+    certainty = listen_inmarsat._certainty(None, len(samples) / RATE)
+    strong = list(listen_space.signalling(first + second, "inmarsat-c", certainty=certainty))
+    weak = [row for _, _, row in listen_inmarsat.read(samples, RATE)]
     strong_messages = [row for row in strong if row["variant"] == "message"]
     weak_messages = [row for row in weak if row["variant"] == "message"]
     assert len(strong_messages) == len(weak_messages) == 1

@@ -408,19 +408,19 @@ MODE_NOTES = {
     "dfm": Detail(
         "DFM weather radiosonde",
         "Built-in FM discriminator; external Hamming check",
-        "Weather fields and checked positions",
+        "Weather fields, checked positions and `frame_hex` when supplied",
         "Synthetic or stand-in",
     ),
     "rs41": Detail(
         "RS41 weather radiosonde",
         "Built-in FM discriminator; external block CRC",
-        "Weather fields and checked positions",
+        "Weather fields, checked positions and `frame_hex`",
         "Synthetic or stand-in",
     ),
     "m10": Detail(
         "Meteomodem radiosonde",
         "Built-in FM discriminator; external Meteomodem checksum",
-        "Weather fields and checked positions",
+        "Weather fields, checked positions and `frame_hex` when supplied",
         "Synthetic or stand-in",
     ),
     "lrpt": Detail(

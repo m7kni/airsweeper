@@ -327,12 +327,12 @@ def _orbcomm_packet(packet):
     return fields
 
 
-def signalling(data, mode):
+def signalling(data, mode, *, certainty: str = "measured"):
     """Decode checked ORBCOMM STX packets and Inmarsat-C STD-C frames."""
     if mode == "inmarsat-c":
         from airsweeper.listen_inmarsat import StdcParser
 
-        parser = StdcParser()
+        parser = StdcParser(certainty)
         for start in range(0, len(data) - 640 + 1, 640):
             yield from parser.parse_frame(data[start : start + 640])
         yield from parser.flush()
@@ -406,7 +406,7 @@ def _aero(iq, rate, mode=listen_aero.MODE):
         yield 0.0, "Aero signal unit CRC-16", fields
 
 
-def _satdump_inmarsat(iq, rate):
+def _satdump_inmarsat(iq, rate, context=None):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         source = work / "input.c64"
@@ -432,7 +432,10 @@ def _satdump_inmarsat(iq, rate):
             work,
         )
         data = _one(work, ".frm").read_bytes()
-        for item in signalling(data, "inmarsat-c"):
+        from airsweeper.listen_inmarsat import _certainty as inmarsat_certainty
+
+        certainty = inmarsat_certainty(context, len(iq) / rate)
+        for item in signalling(data, "inmarsat-c", certainty=certainty):
             yield (
                 0.0,
                 "Fletcher-16",
@@ -444,14 +447,14 @@ def _satdump_inmarsat(iq, rate):
             )
 
 
-def _inmarsat(iq, rate):
+def _inmarsat(iq, rate, context=None):
     from contextlib import closing
 
     from airsweeper import listen_inmarsat
 
     error = None
     if decoder_programs.find("satdump"):
-        with closing(_satdump_inmarsat(iq, rate)) as rows:
+        with closing(_satdump_inmarsat(iq, rate, context)) as rows:
             try:
                 first = next(rows, None)
             except ReaderError as exc:
@@ -461,7 +464,7 @@ def _inmarsat(iq, rate):
                     yield first
                     yield from rows
                     return
-    rows = listen_inmarsat.read(iq, rate)
+    rows = listen_inmarsat.read(iq, rate, context=context)
     if (first := next(rows, None)) is not None:
         yield first
         yield from rows
@@ -479,6 +482,7 @@ def read(
     norad=None,
     output=None,
     use_picture_environment=True,
+    context=None,
 ):
     if mode == "iridium":
         yield from _iridium(iq, rate, centre, band_width)
@@ -487,7 +491,7 @@ def read(
         yield from _aero(iq, rate, mode)
         return
     if mode == "inmarsat-c":
-        yield from _inmarsat(iq, rate)
+        yield from _inmarsat(iq, rate, context)
         return
     with TemporaryDirectory() as tmp:
         work = Path(tmp)

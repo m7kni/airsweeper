@@ -200,10 +200,10 @@ during a sweep only. It has no listen mode or harvest channel reader.
 
 | Signal | `listen` mode | Harvest reader | Work and checks | Outside programs | Default image | Saves | Reader evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| DFM weather radiosonde | `dfm` (48 kS/s) | `packet-dfm` | Built-in FM discriminator; external Hamming check | `dfm09mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
-| Meteomodem radiosonde | `m10` (48 kS/s) | `packet-m10` | Built-in FM discriminator; external Meteomodem checksum | `m10mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
-| Meteomodem radiosonde | `m20` (48 kS/s) | `packet-m20` | Built-in FM discriminator; external Meteomodem checksum | `m20mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
-| RS41 weather radiosonde | `rs41` (48 kS/s) | `packet-rs41` | Built-in FM discriminator; external block CRC | `rs41mod` | Yes | Weather fields and checked positions | Synthetic or stand-in |
+| DFM weather radiosonde | `dfm` (48 kS/s) | `packet-dfm` | Built-in FM discriminator; external Hamming check | `dfm09mod` | Yes | Weather fields, checked positions and `frame_hex` when supplied | Synthetic or stand-in |
+| Meteomodem radiosonde | `m10` (48 kS/s) | `packet-m10` | Built-in FM discriminator; external Meteomodem checksum | `m10mod` | Yes | Weather fields, checked positions and `frame_hex` when supplied | Synthetic or stand-in |
+| Meteomodem radiosonde | `m20` (48 kS/s) | `packet-m20` | Built-in FM discriminator; external Meteomodem checksum | `m20mod` | Yes | Weather fields, checked positions and `frame_hex` when supplied | Synthetic or stand-in |
+| RS41 weather radiosonde | `rs41` (48 kS/s) | `packet-rs41` | Built-in FM discriminator; external block CRC | `rs41mod` | Yes | Weather fields, checked positions and `frame_hex` | Synthetic or stand-in |
 
 ### Space
 

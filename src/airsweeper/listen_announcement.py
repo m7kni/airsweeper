@@ -70,7 +70,14 @@ def _fields_for_public_word(burst: PublicBurst, word: bytes, restricted: bool) -
         # Final standard data preamble (CSBKO 61, FID 0), data follows, reserved bits clear.
         if word[:2] != b"\xbd\x00" or word[2] not in (0x80, 0xC0) or word[3] < 1:
             return None
-        return dict(data, type="data preamble", group=bool(word[2] & 64), blocks=word[3])
+        return dict(
+            data,
+            type="data preamble",
+            group=bool(word[2] & 64),
+            blocks=word[3],
+            bytes=list(word),
+            bytes_hex=word.hex(),
+        )
     # Narrow subset: full unconfirmed or confirmed packet header, ordinary IP SAP.
     fmt = word[0] & 15
     blocks = word[8] & 127
@@ -91,6 +98,8 @@ def _fields_for_public_word(burst: PublicBurst, word: bytes, restricted: bool) -
         blocks=blocks,
         packet_format=fmt,
         sap=4,
+        bytes=list(word),
+        bytes_hex=word.hex(),
     )
 
 

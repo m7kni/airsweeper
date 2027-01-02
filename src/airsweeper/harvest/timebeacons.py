@@ -41,15 +41,20 @@ class ClockJoin(LongPacketJoin):
 
         def run():
             iq = np.concatenate((self.prefix, extended)) if prefix else extended
+            from airsweeper.detectors.base import Context
+
+            context = Context(meta.centre_hz, meta.rate_hz, meta.seconds)
             raw = []
             for left, right in pairwise((0, *breaks, length)):
                 # Do not inspect a segment with no onset owned by this cut.
                 if right <= prefix + self.owned or left >= prefix + size:
                     continue
-                for delay, check, fields in listen_fields.packets(iq[left:right], rate, mode):
+                for delay, check, fields in listen_fields.packets(
+                    iq[left:right], rate, mode, context=context
+                ):
                     at = left + round(delay * rate) - prefix
                     if self.owned <= at < size:
-                        raw.append((at / rate, check, {**fields, "certainty": "measured"}))
+                        raw.append((at / rate, check, fields))
             return packet_events(meta, channel, decoder, retain, raw), None
 
         guard = hashlib.sha256(memoryview(self.prefix).cast("B")).hexdigest() if prefix else None

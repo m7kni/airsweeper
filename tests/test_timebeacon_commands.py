@@ -78,7 +78,7 @@ def _readback(filename, meta, mode, values, starts):
     for _, _, _, utc, fields, raw in rows:
         item = json.loads(fields)
         data = item["decoded"]
-        assert data["certainty"] == "measured"
+        assert data["certainty"] == "decoded"
         if mode == "dgps":
             assert raw is not None and bytes.fromhex(data["frame_hex"]) == raw
             expected_fields = {
@@ -187,5 +187,5 @@ def test_timebeacon_commands(tmp_path, capsys, mode, gap):
     with closing(sqlite3.connect(harvest_db)) as db:
         assert db.execute("SELECT DISTINCT version FROM work").fetchall() == [(expected_version,)]
         assert db.execute("SELECT DISTINCT certainty FROM harvest WHERE frames > 0").fetchall() == (
-            [("measured",)] if values else []
+            [("decoded",)] if values else []
         )

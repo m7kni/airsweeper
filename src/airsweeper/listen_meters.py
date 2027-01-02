@@ -17,10 +17,11 @@ from scipy import signal
 from airsweeper import listen_knx, listen_sun
 from airsweeper.detectors import srd, telemetry
 from airsweeper.framing import crc8, crc16
+from airsweeper.listen_noise import label
 from airsweeper.listen_srd import bursts, frames
 
 NAME = "listen_meters"
-VERSION = 7
+VERSION = 8
 MODES = ("mbus-2400", "mbus-n-b", "wmbus", "knx-rf", "wize-ld1200", "zigbee-subghz")
 
 _WIZE_CONTROL = {
@@ -887,13 +888,23 @@ def _wize(iq, rate):
     yield from sorted(found)
 
 
-def read(iq, rate, mode, *, dpt=None):
+def read(iq, rate, mode, *, dpt=None, context=None):
     if mode not in MODES:
         raise ValueError("unknown meter")
     if mode == "wize-ld1200":
+        # The LDPC code, CRC-8 and fixed frame layout are counted
+        # conservatively as 48 effective bits over every sample phase.
+        certainty = label(
+            context,
+            seconds=len(iq) / rate,
+            bits=48.0,
+            trials_per_second=1_000_000.0,
+        )
         for delay, b in _wize(iq, rate):
             fields = parse_wize_frame(b)
             if fields is not None:
+                if not fields.get("protected") and not fields.get("encrypted"):
+                    fields["certainty"] = certainty
                 yield delay, "LDPC and CRC-8", fields
         return
     if mode == "zigbee-subghz":

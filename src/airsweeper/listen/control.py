@@ -6,7 +6,12 @@ from airsweeper.listen import Batch, dpmr, edacs, nxdn, p25, smartnet
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
-from airsweeper.listen_metadata import PacketOnsets, packet_identity, packet_tolerance
+from airsweeper.listen_metadata import (
+    PacketOnsets,
+    packet_identity,
+    packet_tolerance,
+    partial_event,
+)
 from airsweeper.listen_store import POSITION_CHECKS
 
 
@@ -19,6 +24,7 @@ def read(
     extended: bool | None = None,
     receive_channels: range = range(0x1DF),
     transmit_channels: range | None = None,
+    partials: bool = False,
 ) -> Batch:
     reader, check = {
         "dpmr-data": (dpmr.frames, "paired CCH Hamming and CRC7"),
@@ -45,7 +51,13 @@ def read(
         owned = range(start, stop)
         edge = PacketOnsets(margin) if margin else None
         if mode == "nxdn-data":
-            rows = nxdn.frames(bank, site_history=site_history, base_sample=base, owned=owned)
+            rows = nxdn.frames(
+                bank,
+                site_history=site_history,
+                base_sample=base,
+                owned=owned,
+                partials=partials,
+            )
         elif mode == "dpmr-data":
             rows = dpmr.frames(
                 bank,
@@ -60,6 +72,8 @@ def read(
             rows = smartnet.frames(
                 bank, receive_channels=receive_channels, transmit_channels=transmit_channels
             )
+        elif mode == "p25-data":
+            rows = p25.frames(bank, partials=partials)
         else:
             rows = reader(bank)
         for delay, fields in rows:
@@ -79,6 +93,25 @@ def read(
                     continue
                 if stop - sample <= margin:
                     edge.add(key, sample)
+            if "partial_decode" in fields:
+                row = {
+                    "utc": (
+                        cut.start.astimezone(UTC) + timedelta(seconds=sample / RATE)
+                    ).isoformat(),
+                    "frequency_hz": hz,
+                    "sample_offset": cut.first + round(sample * cut.rate / RATE),
+                    "mode": mode,
+                    "decoder": mode,
+                    "decoder_version": {
+                        "p25-data": str(p25.VERSION),
+                        "nxdn-data": str(nxdn.VERSION),
+                    }.get(mode, "1"),
+                    "passed": fields["passed"],
+                    "partial_decode": fields["partial_decode"],
+                    "decoded": fields["decoded"],
+                }
+                batch.messages.append(partial_event(row))
+                continue
             kind, variant = fields["type"], fields.get("variant")
             verdict = check
             if mode == "nxdn-data" and variant == "cac":
