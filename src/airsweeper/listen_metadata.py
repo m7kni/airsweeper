@@ -97,6 +97,10 @@ def _parties(data, protocol, kind):
             yield from party("destination", family + "-radio", "receiver")
     elif mode in ("pocsag", "flex"):
         yield from party("address", mode, "receiver")
+    elif mode == "ermes":
+        for value in data.get("addresses", ()):
+            if type(value) is int and value >= 0:
+                yield {"scheme": "ermes", "role": "receiver", "value": str(value)}
     elif mode == "ysf" and kind == "positions":
         # A checked source callsign and radio ID name the same sender in
         # different schemes. Keep both; owner ranking prefers the callsign.

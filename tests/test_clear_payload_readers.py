@@ -958,6 +958,74 @@ def test_ermes_checked_address_and_message_framing():
     assert "messages" not in row_empty
 
 
+def _ermes_text_words(text, category):
+    if category == 2:
+        bits = "".join(f"{ord(char):07b}" for char in text)
+    else:
+        table = "0123456789/ U-.%"
+        bits = "".join(f"{table.index(char):04b}" for char in text)
+    assert len(bits) % 18 == 0
+    return [int(bits[i : i + 18], 2) for i in range(0, len(bits), 18)]
+
+
+def test_ermes_numeric_and_alphanumeric_text_and_parties(tmp_path):
+    from airsweeper import listen_metadata, listen_store
+
+    numeric, alpha = 0x12345, 0x0BEEF
+    numeric_header = ((numeric << 4) | 8) << 14 | 1 << 9 | 1 << 4  # numeric category, alert 0
+    alpha_header = ((alpha << 4) | 8) << 14 | 2 << 9 | 2 << 4
+    messages = [
+        [numeric_header >> 18, numeric_header & 0x3FFFF, *_ermes_text_words("123456789", 1)],
+        [alpha_header >> 18, alpha_header & 0x3FFFF, *_ermes_text_words("INVENTED PAGE TEXT", 2)],
+    ]
+    iq = _ermes_batch(0, addresses=[numeric, alpha], messages=messages)
+    read = import_module("airsweeper.listen_ermes").read
+    [(_, check, row)] = read(iq, 50_000, "ermes")
+    assert [message["text"] for message in row["messages"]] == [
+        "123456789",
+        "INVENTED PAGE TEXT",
+    ]
+    assert row["text"] == "123456789 INVENTED PAGE TEXT"
+    checked = listen_metadata.normalise(
+        {"decoded": row, "passed": True, "check": check, "mode": "ermes"}, "ermes", "messages"
+    )
+    assert {(party["scheme"], party["role"], party["value"]) for party in checked["parties"]} == {
+        ("ermes", "receiver", str(numeric)),
+        ("ermes", "receiver", str(alpha)),
+    }
+    with listen_store.run(tmp_path / "listen.db", {}) as (db, run), db:
+        listen_store.insert(
+            db,
+            run,
+            tmp_path,
+            [
+                (
+                    "messages",
+                    {
+                        "mode": "ermes",
+                        "decoder": "listen_ermes",
+                        "decoder_version": 4,
+                        "utc": "2026-01-01T00:00:00Z",
+                        "frequency_hz": 433_000_000,
+                        "sample_offset": 0,
+                        "passed": True,
+                        "check": check,
+                        "decoded": row,
+                    },
+                )
+            ],
+            {"path": "invented", "uid": "invented"},
+        )
+        text, fields = db.execute("SELECT text,fields FROM messages").fetchone()
+    assert text == "123456789 INVENTED PAGE TEXT"
+    stored = json.loads(fields)
+    assert stored["decoded"]["text"] == text
+    assert {(party["role"], party["value"]) for party in stored["parties"]} == {
+        ("receiver", str(numeric)),
+        ("receiver", str(alpha)),
+    }
+
+
 @pytest.mark.parametrize(
     ("word", "keeps_addresses"), [(5, False), (12, True)], ids=["address", "message"]
 )

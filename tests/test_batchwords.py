@@ -80,7 +80,10 @@ def test_harvest_batch_pages(tmp_path, case):
         assert [(p["decoded"]["address"], p["decoded"]["text"]) for p in results] == [
             (p[1], p[-1]) for p in PAGES
         ]
-        assert all(raw is None for _, raw in pages)
+        assert all(
+            raw is not None and bytes.fromhex(p["decoded"]["frame_hex"]) == raw
+            for p, (_, raw) in zip(results, pages, strict=True)
+        )
         if case == "batch":
             assert all(p["decoder_version"] == build(f"packet-{MODE}") for p in results)
     else:
