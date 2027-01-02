@@ -372,6 +372,43 @@ def test_rds_extended_public_groups() -> None:
     ]
 
 
+def test_oda_assignment_claiming_8a_suppresses_legacy_tmc() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    # 3A announces 8A as an RT+ (AID 4BD7) ODA group; the following 8A group has
+    # the shape of a legacy TMC alert and must not be published as one.
+    groups = [
+        (0xFACE, 0x3010, 0x0000, 0x4BD7),
+        (0xFACE, 0x8009, 0x0282, 0x2142),
+    ]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    assert fields["oda"] == [{"group": "8A", "aid": "4BD7", "message": 0}]
+    assert "tmc_alerts" not in fields
+    assert "tmc_system" not in fields
+
+
+def test_legacy_8a_tmc_decodes_without_oda_claim() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    groups = [(0xFACE, 0x8009, 0x0282, 0x2142)]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    assert "oda" not in fields
+    assert fields["tmc_alerts"] == [
+        {
+            "duration": 1,
+            "diversion": False,
+            "direction": "+",
+            "extent": 0,
+            "event_codes": [0x282],
+            "location": 0x2142,
+        }
+    ]
+
+
 def test_rds2_streams_decode_type_c_groups(monkeypatch) -> None:
     from airsweeper.detectors.broadcast import rds2_streams
     from airsweeper.synth import broadcast as synth_broadcast

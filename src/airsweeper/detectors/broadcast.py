@@ -40,6 +40,7 @@ CHECK_POLYNOMIAL = 0x5B9
 OFFSETS = (0x0FC, 0x198, 0x168, 0x1B4)  # A, B, C, D
 OFFSET_C2 = 0x350
 MONO_BAND_HZ = (64_000_000, 108_000_000)
+_TMC_AIDS = (0xCD46, 0xCD47)
 
 
 def _checks() -> NDArray[np.int64]:
@@ -237,7 +238,7 @@ class _Public:
             self.oda[code] = d
             self.oda_rows.append({"group": _group_name(code), "aid": f"{d:04X}", "message": c})
             result["oda"] = list(self.oda_rows)
-            if d in (0xCD46, 0xCD47):  # RDS-TMC system group
+            if d in _TMC_AIDS:  # RDS-TMC system group
                 variant = c >> 14 & 3
                 if variant == 0:
                     ltn = c >> 6 & 0x3F
@@ -261,6 +262,11 @@ class _Public:
                 local = datetime.fromisoformat(stamp).astimezone(timezone(timedelta(minutes=lto)))
                 result["ct_local"] = local.isoformat()
         elif kind == 16 and c is not None and d is not None:  # 8A TMC user group
+            # A checked 3A ODA assignment claiming 8A for another application
+            # takes precedence over the legacy TMC meaning of the group.
+            aid = self.oda.get(kind)
+            if aid is not None and aid not in _TMC_AIDS:
+                return
             x = b & 31
             if x == 0:
                 return
