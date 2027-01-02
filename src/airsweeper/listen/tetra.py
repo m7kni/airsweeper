@@ -17,7 +17,7 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen_dmr_data import lip_motion
 
-VERSION = 12
+VERSION = 13
 
 _ALL_STATIONS = (1 << 24) - 1
 
@@ -1572,7 +1572,7 @@ def _sysinfo(bits: np.ndarray, cell: dict) -> dict:
     return info
 
 
-def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
+def blocks(iq: IQ, *, partials: bool = False) -> Iterator[tuple[int, dict]]:
     """Time is the start of the 120-bit block, before the sync training sequence."""
     # One channel per invocation. A continuation is due one frame later.
     # Drop stale cells even when the next window has no sync or fragments.
@@ -1604,6 +1604,37 @@ def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
             bits = np.asarray(row, dtype=np.uint8)
             sample = base + round((int(place) - 60 * radio.SPS) * RATE / radio.RATE)
             if not radio._checks(bits):
+                if partials:
+                    try:
+                        fields = _sync(bits)
+                    except IndexError, KeyError, TypeError, ValueError:
+                        fields = {}
+                    if fields:
+                        raw = np.packbits(bits[:120]).tobytes()
+                        fields = {
+                            "type": "sync",
+                            "variant": "bsch",
+                            "frame": fields.get("frame"),
+                            "multiframe": fields.get("multiframe"),
+                            "mcc": fields.get("mcc"),
+                            "mnc": fields.get("mnc"),
+                            "frame_hex": raw.hex(),
+                            "bytes": list(raw),
+                            "bytes_hex": raw.hex(),
+                            "frame_bits": 120,
+                        }
+                        yield (
+                            sample,
+                            {
+                                "passed": False,
+                                "partial_decode": {
+                                    "reason": "check_failed",
+                                    "corrected": 0,
+                                    "fields": list(fields),
+                                },
+                                "decoded": fields,
+                            },
+                        )
                 continue
             # A lone CRC cannot establish an isolated hit. Bound the distance to
             # the transmitted codeword after puncturing (clause 8.2).
@@ -1659,9 +1690,23 @@ def blocks(iq: IQ) -> Iterator[tuple[int, dict]]:
                     yield at, info
 
 
-def read(iq: IQ, cut: Cut, hz: int) -> Batch:
+def read(iq: IQ, cut: Cut, hz: int, *, partials: bool = False) -> Batch:
     batch = Batch()
-    for sample, fields in blocks(iq):
+    for sample, fields in blocks(iq, partials=partials):
+        if "partial_decode" in fields:
+            row = {
+                "utc": (cut.start.astimezone(UTC) + timedelta(seconds=sample / RATE)).isoformat(),
+                "frequency_hz": hz,
+                "sample_offset": cut.first + round(sample * cut.rate / RATE),
+                "decoder": "tetra-bsch",
+                "decoder_version": str(VERSION),
+                "mode": "tetra",
+                "passed": fields["passed"],
+                "partial_decode": fields["partial_decode"],
+                "decoded": fields["decoded"],
+            }
+            batch.messages.append(row)
+            continue
         row = {
             "utc": (cut.start.astimezone(UTC) + timedelta(seconds=sample / RATE)).isoformat(),
             "frequency_hz": hz,

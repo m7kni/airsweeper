@@ -66,7 +66,7 @@ def test_paging_export(tmp_path, monkeypatch, mode, capsys):
     assert any((item["decoded"].get("text") or "").startswith(paging.TEXT) for item in items)
     output = capsys.readouterr()
     for item in items:
-        assert item["decoder"] == "listen_paging" and item["decoder_version"] == 7
+        assert item["decoder"] == "listen_paging" and item["decoder_version"] == 8
         fields = item["decoded"]
         assert fields["time_basis"] == ("frame" if mode == "flex" else "address")
         assert 0 < item["sample_offset"] < iq.size and 0 < fields["time_window_s"] <= 1

@@ -126,6 +126,21 @@ PACKET_LEAD_DIVISOR = 20
 BEACON_CONTEXT = {"msf60": (61, 121), "dcf77": (61, 121), "tdf162": (61, 121), "dgps": (41, 61)}
 BEACON_SEAM_S = 0.035  # Much shorter than any two successive beacon frames.
 _PACKET_EDGES = frozenset({"e9ca", "knx-rf", "zigbee-subghz", "lorawan", "vdl2", "uat"})
+# Readers that accept the recording Context for a recording-level noise bound.
+CONTEXT_MODES = frozenset(
+    {
+        "ble-adv",
+        "ieee802154",
+        "dect",
+        "ermes",
+        "wize-ld1200",
+        "msf60",
+        "dcf77",
+        "tdf162",
+        "dgps",
+        "inmarsat-c",
+    }
+)
 
 
 def packets_with_checks(iq, rate, mode, **context):
@@ -144,24 +159,29 @@ def packets_with_checks(iq, rate, mode, **context):
 def packets(iq, rate, mode, **context):
     family, _ = LISTEN_DEVICES[mode]
     module = import_module("airsweeper.listen_" + family)
+    recording = context.get("context")
     if mode == "ble-adv":
         # Whitening depends on the tuned RF channel, not the baseband samples.
         bound = SimpleNamespace(
             NAME=module.NAME,
             VERSION=module.VERSION,
-            read=partial(module.read, centre_hz=context.get("hz")),
+            read=partial(module.read, centre_hz=context.get("hz"), context=recording),
         )
-        yield from _windows(iq, rate, mode, family, bound)
+        yield from _windows(iq, rate, mode, family, bound, context=recording)
         return
     # Mode S keeps address evidence and CPR halves across its own bounded windows.
     if family in ("amateur", "sondes", "space", "modes"):
-        options = context if family == "amateur" else {}
+        options = (
+            {k: v for k, v in context.items() if k != "context"} if family == "amateur" else {}
+        )
         if mode in ("lrpt", "hrpt") and context.get("work"):
             options = {"output": context["work"]}
         if mode == "iridium" and context.get("hz"):
             options = {"centre": context["hz"]}
             if "band_width" in context:
                 options["band_width"] = context["band_width"]
+        if mode == "inmarsat-c" and recording is not None:
+            options = {"context": recording}
     elif mode == "nav-ident":
         options = {"centre_hz": context.get("hz")}
     elif family in _SIGNALLING:
@@ -169,18 +189,28 @@ def packets(iq, rate, mode, **context):
     elif mode == "mains-energy":
         # The reader owns its bounded demodulation windows but charges the
         # original recording, not the window, for a decoded result.
-        options = {"context": context.get("mains_context")}
+        options = {"context": context.get("mains_context") or recording}
     elif mode == "enocean" and context.get("eep_context") is not None:
         options = {"eep_context": context["eep_context"]}
     else:
-        yield from _windows(iq, rate, mode, family, module, partials=context.get("partials", False))
+        yield from _windows(
+            iq,
+            rate,
+            mode,
+            family,
+            module,
+            partials=context.get("partials", False),
+            context=recording,
+        )
         return
     version = module.BAND_VERSION if "band_width" in options else module.VERSION
     for delay, check, data in module.read(iq, rate, mode, **options):
         yield delay, check, data, module.NAME, version
 
 
-def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials=False):
+def _windows(
+    iq, rate, mode, family, module, *, counts=None, soft=None, partials=False, context=None
+):
     # Bound working memory on long captures. Assign a frame to the window
     # containing its onset, including when it ends in the next window.
     step = rate * (8 if family in PACKET_LOOKAHEAD else 1)
@@ -214,6 +244,8 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials
                 options["soft"] = soft
             if partials and mode == "sensor-rtl433":
                 options["partials"] = True
+            if context is not None and mode in CONTEXT_MODES:
+                options["context"] = context
             rows = module.read(part, rate, mode, **options)
         stop = min(pos + step, len(iq))
         edge = PacketOnsets(margin) if margin else None
@@ -224,7 +256,6 @@ def _windows(iq, rate, mode, family, module, *, counts=None, soft=None, partials
                     if at - last <= BEACON_SEAM_S * rate:
                         continue
                     last = at
-                    data = {**data, "certainty": "measured"}
                 elif (
                     check
                     and edge is not None

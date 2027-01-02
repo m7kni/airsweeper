@@ -1912,14 +1912,15 @@ def _scan(
                         row.certainty = (
                             Certainty.MEASURED
                             if row.protocol in events.ANALOGUE
-                            or isinstance(packet_history, ClockJoin)
                             or all(
-                                k == "observations" or "partial_decode" in item for k, item in out
+                                k == "observations"
+                                or "partial_decode" in item
+                                or item.get("certainty")
+                                in ("measured", "uncertain", "unknown", "likely")
+                                for k, item in out
                             )
                             else Certainty.DECODED
                         )
-                        if row.protocol in CLEAR_BROADCAST_RATES:
-                            row.certainty = Certainty.MEASURED
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz

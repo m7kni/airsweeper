@@ -9,7 +9,7 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking
 
-VERSION = 7
+VERSION = 8
 
 
 def _service(fields: dict) -> None:
@@ -340,7 +340,7 @@ def _pdu(symbols: radio.Symbols, hit: radio.Hit, nac: int) -> dict | None:
     }
 
 
-def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
+def frames(bank: radio.Bank, *, partials: bool = False) -> Iterator[tuple[float, dict]]:
     yield from _tdma(bank)
     reading = radio.read_p25(bank, allow_single=True)
     if not reading:
@@ -379,6 +379,24 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
                 break
             bits = trunking.trellis_decode(levels[at])
             if radio.crc16(bits[:80]) ^ 65535 != radio.number(bits[80:]):
+                if partials:
+                    raw = np.packbits(bits).tobytes()
+                    fields = _fields(raw)
+                    fields.pop("parties", None)
+                    if not fields.get("protected") and not fields.get("encrypted"):
+                        fields.update(bytes=list(raw), bytes_hex=raw.hex())
+                        yield (
+                            (hit.at + first * radio.P25.sps) / radio.P25.rate,
+                            {
+                                "passed": False,
+                                "partial_decode": {
+                                    "reason": "check_failed",
+                                    "corrected": 0,
+                                    "fields": list(fields),
+                                },
+                                "decoded": fields,
+                            },
+                        )
                 continue
             fields = _fields(np.packbits(bits).tobytes())
             fields.update(nac=nac, duid=unit, block_index=index)

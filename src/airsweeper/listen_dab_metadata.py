@@ -15,7 +15,7 @@ from scipy.signal import resample_poly
 from airsweeper import dab_fic
 
 NAME = "dab-metadata"
-VERSION = 2
+VERSION = 3
 RATE = dab_fic.RATE
 SEARCH_SECONDS = 10
 _COMMON = b" !\"#%&'()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -103,7 +103,10 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
     if len(ensembles) != 1:
         return {}
     (eid,) = ensembles
-    fields: dict[str, object] = {"eid": int.from_bytes(eid, "big")}
+    fields: dict[str, object] = {
+        "eid": int.from_bytes(eid, "big"),
+        "frame_hex": b"".join(blocks).hex(),
+    }
     if eid in names and len(names[eid]) == 1:
         (fields["ensemble_label"],) = names[eid]
     if services:

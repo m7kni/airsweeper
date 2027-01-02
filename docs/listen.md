@@ -363,11 +363,22 @@ sync, slot code and BPTC(196,96) product code with zero bit errors, carry either
 bits or Motorola’s restricted-access mark (`R(2)=1`, stored as `access_restricted`), and match an
 adjacent repeat, preamble countdown or following header on the same slot and colour.
 
-Only announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
-and `access_restricted` where set) are kept. Radio addresses, raw check bytes and the data blocks
-that follow are never unpacked, and no party, link, position, measurement or alert comes from such
-a row. Checked bursts always take precedence over partial rows. `listen_dmr.announcement_candidates`
-runs this check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
+Announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
+and `access_restricted` where set) are kept, with the clear block bytes in `bytes` and
+`bytes_hex` inside the isolated partial row. Radio addresses and the data blocks that follow are
+never unpacked, and no party, link, position, measurement or alert comes from such a row. Checked
+bursts always take precedence over partial rows. `listen_dmr.announcement_candidates` runs this
+check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
+
+Private data reads also keep failed AX.25, rtl_433, paging and trunked DMR, TETRA, P25 and NXDN
+blocks as isolated `partial_decode` rows. Their `decoded` payload may include clear `text`,
+`readings`, `callsigns`, `bytes` and `*_hex` fields, but never becomes a checked message, text
+index, party, position or measurement. A nested `frame_hex` is rejected; only the top-level
+`decoded.frame_hex` of the partial row may hold the clear frame for replay.
+
+Verified BLE, 802.15.4, DECT, ERMES, Wize, MSF/DCF77/TDF162 and DGPS frames carry `certainty=decoded`
+when the recording-level noise bound stays below one false pass in a million. A short or noisy
+recording that cannot meet the bound keeps `certainty=measured`.
 
 ### Use your own access words
 

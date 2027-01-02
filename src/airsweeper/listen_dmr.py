@@ -19,7 +19,7 @@ from airsweeper import listen_dmr_data as applications
 from airsweeper.detectors import fourfsk as radio
 
 NAME = "dmr-data"
-VERSION = 16
+VERSION = 17
 RATE = 48_000
 SPS = 10  # 4800 symbols/s
 DATA_LOOKAHEAD = 8.25  # At most 127 blocks, each up to 64 ms from the last, plus the burst tail.
@@ -1386,6 +1386,8 @@ def read(
     data_after=None,
     data_owned=0.0,
     partial_announcements=True,
+    partials=None,
+    partial_blocks=None,
 ):
     """Return sync-timed rows and CRC totals. Optional guards belong only to packet data.
 
@@ -1395,8 +1397,11 @@ def read(
     The channel's frequency lets the keyring's entries with a range be tried."""
     if mode not in ("dmr", NAME) or rate <= 0:
         raise ValueError("expected DMR mode and positive sample rate")
-    from airsweeper.listen_announcement import PublicBurst, partials
+    from airsweeper.listen_announcement import PublicBurst
+    from airsweeper.listen_announcement import partials as announcement_partials
 
+    want_partials = partial_announcements if partials is None else partials
+    want_blocks = (partials is True) if partial_blocks is None else partial_blocks
     rows = _Rows()
     good = bad = 0
     packets = []
@@ -1499,7 +1504,7 @@ def read(
                     idle.setdefault(key[1], []).append(t)
                 continue
             if kind == 6 and t < data_owned:
-                if partial_announcements:
+                if want_partials:
                     checked = _checked(dibits, kind, access and access.value)
                     retry = (
                         _nominal_clear(levels, key[1] << 4 | kind, dibits)
@@ -1578,7 +1583,7 @@ def read(
                     zero = _zero_error(dibits)
                     if zero is not None and zero[:2] != b"\xbd\x00":
                         raw = zero
-                if partial_announcements and kind in (3, 6) and (not after_edge or raw is not None):
+                if want_partials and kind in (3, 6) and (not after_edge or raw is not None):
                     announcement_bursts.append(
                         PublicBurst(
                             round(t * RATE),
@@ -1593,6 +1598,33 @@ def read(
                     )
                 if raw is None:
                     bad += not repaired
+                    if want_blocks and kind in _MASKS and kind not in (3, 6):
+                        reads = _reads(dibits)
+                        if reads:
+                            fallback = np.packbits(reads[0][3:]).tobytes()
+                            fields = _fields(fallback, kind)
+                            fields.pop("parties", None)
+                            if not fields.get("protected") and not fields.get("encrypted"):
+                                fields.update(
+                                    frame_hex=fallback.hex(),
+                                    bytes=list(fallback),
+                                    bytes_hex=fallback.hex(),
+                                )
+                                rows.append(
+                                    (
+                                        t,
+                                        None,
+                                        {
+                                            "passed": False,
+                                            "partial_decode": {
+                                                "reason": "check_failed",
+                                                "corrected": 0,
+                                                "fields": list(fields),
+                                            },
+                                            "decoded": fields,
+                                        },
+                                    )
+                                )
                     continue
                 good += 1
                 standard = _crc_passes(raw[:10], raw, kind)
@@ -1691,6 +1723,8 @@ def read(
                 payload_state="incomplete", payload_reason=f"reader error: {type(error).__name__}"
             )
     for _, _, fields in rows:
+        if "partial_decode" in fields:
+            continue
         for key in ("slot", "source", "destination", "group"):
             fields.setdefault(key, None)
         parties = []
@@ -1714,11 +1748,13 @@ def read(
                     {"scheme": "dmr-group", "role": "group", "value": str(active["destination"])}
                 )
         fields["parties"] = parties
-    if partial_announcements and announcement_bursts:
+    if want_partials and announcement_bursts:
         # Keep unverified announcements out of checked projections and the packet assembler.
         words = {colour: entry.value for colour, entry in bound.items()}
         owned_sample = round(data_owned * RATE)
-        for candidate in partials(announcement_bursts, words=words, owned=owned_sample):
+        for candidate in announcement_partials(
+            announcement_bursts, words=words, owned=owned_sample
+        ):
             delay = max(data_owned, candidate.pop("sample_offset") / RATE)
             rows.append((delay, None, candidate))
     if privacy is not None:

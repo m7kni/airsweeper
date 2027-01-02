@@ -12,6 +12,7 @@ cropinghigh/inmarsatc cda1242e79981d71cd8608e971c8dbc691942b10,
 inmarsatc_decoder.cpp (public whitening sequence).
 """
 
+import math
 from functools import cache
 from math import ceil, gcd
 from typing import Any
@@ -469,7 +470,8 @@ def _egc_area(service: int, address: bytes) -> tuple[dict, str, dict]:
 class StdcParser:
     """Parse one checked 640-byte STD-C frame at a time, retaining EGC assemblies."""
 
-    def __init__(self):
+    def __init__(self, certainty: str = "measured"):
+        self.certainty = certainty
         self.egc: dict[tuple[int, int], dict[str, Any]] = {}
         self.satellite: int | None = None
         self.les_id: int | None = None
@@ -482,6 +484,7 @@ class StdcParser:
             "descriptor": f"0x{packet[0]:02X}",
             "header_size": header_size,
             "frame_hex": packet.hex(),
+            "certainty": self.certainty,
         }
         if self.satellite is not None:
             row["satellite"] = self.satellite
@@ -522,6 +525,7 @@ class StdcParser:
             "presentation": assembly["presentation"],
             "address_hex": assembly["address"].hex(),
             "frame_hex": b"".join(raw).hex(),
+            "certainty": self.certainty,
         }
         if incomplete:
             row.update(
@@ -960,14 +964,21 @@ def _frame(soft):
     return octets.tobytes()
 
 
-def read(iq, rate):
+def _certainty(context, seconds: float) -> str:
+    duration = max(0.0, context.seconds if context is not None else seconds)
+    trials = max(4.0, ceil(duration / 24.0) * 10.0)
+    bits = 8.0 + 16.0 - math.log2(10_000 / 65_536)
+    return "decoded" if math.log2(trials) - bits < math.log2(1e-6) else "measured"
+
+
+def read(iq, rate, context=None):
     """Yield timed, checksum-verified STD-C packets from complete frames."""
     if not 4800 <= rate <= 96000 or iq.ndim != 1:
         return
     step = _STEP_S * rate
     margin = _MARGIN_S * rate
     frame_samples = ceil(_FRAME_S * rate)
-    parser = StdcParser()
+    parser = StdcParser(_certainty(context, len(iq) / rate))
     for begin in range(0, len(iq) - frame_samples + 1, step):
         start = max(0, begin - margin)
         end = min(len(iq), begin + step + frame_samples + margin)

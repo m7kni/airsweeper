@@ -9,7 +9,8 @@ iBeacon) are decoded. Encrypted Advertising Data (AD type 0x31) and encrypted
 sensor payloads keep their clear outer fields and are never decoded or kept as
 raw ciphertext.
 
-CRC-checked advertisements stay measured without a recording-level noise bound.
+A recording-level noise bound promotes a verified advertisement to decoded only
+when the whole recording's false-pass probability stays below one in a million.
 """
 
 import contextlib
@@ -22,9 +23,10 @@ from scipy import ndimage
 
 from airsweeper.channel import _to_rate
 from airsweeper.detectors.ble_adv import _CHANNELS, _PREFIX, _RATE, _matches
+from airsweeper.listen_noise import label
 
 NAME = "ble-adv"
-VERSION = 3
+VERSION = 4
 MODES = ("ble-adv",)
 RATE = 4_000_000
 _MAX_BIAS_RAD = 0.75
@@ -1035,7 +1037,7 @@ def _edges(iq):
                 yield a, b
 
 
-def read(iq, rate, mode, *, centre_hz):
+def read(iq, rate, mode, *, centre_hz, context=None):
     """Read checked, undirected advertisements on the specified primary RF channel."""
     channel = next((ch for ch, hz in _CHANNELS.items() if centre_hz == hz), None)
     if channel is None or mode not in MODES or rate < _RATE:
@@ -1045,6 +1047,15 @@ def read(iq, rate, mode, *, centre_hz):
     if not edges:
         return
     wave = _to_rate(wave, rate, RATE)
+    # 40 preamble/access-address bits and the 24-bit CRC. Charge a trial at
+    # every half sample (8 MHz) over the whole recording; the union bound must
+    # stay below 1e-6.
+    certainty = label(
+        context,
+        seconds=len(wave) / RATE,
+        bits=64.0,
+        trials_per_second=8_000_000.0,
+    )
     for left, right in edges:
         edge = left * (RATE // _RATE)
         stop = min(len(wave), right * (RATE // _RATE) + 64)
@@ -1075,5 +1086,7 @@ def read(iq, rate, mode, *, centre_hz):
                 continue
             row = _advertisement(*packet, channel)
             if row is not None:
+                if not row.get("encrypted"):
+                    row["certainty"] = certainty
                 yield first / RATE, "BLE CRC-24", row
                 break

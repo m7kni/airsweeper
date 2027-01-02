@@ -8,7 +8,8 @@ and Address Partition Terminator (0x24E188E4, coset syndrome 0x9BB at distance
 and Message Delimiter (0x3579FBBB, same coset 0x9BB, distance 14 from APT),
 and the 36-bit fixed message header.
 
-Checked batches stay measured without a recording-level noise bound.
+A recording-level noise bound promotes a checked batch to decoded only when
+the whole recording's false-pass probability stays below one in a million.
 """
 
 from itertools import combinations
@@ -17,10 +18,11 @@ import numpy as np
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.paging import Ermes, _Frequency
+from airsweeper.listen_noise import label
 from airsweeper.model import Candidate, Span
 
 NAME = "ermes"
-VERSION = 4
+VERSION = 5
 MODES = ("ermes",)
 RATE = 50_000
 _BAUD = Ermes.BAUD
@@ -231,12 +233,20 @@ def _parse_message_partition(bits) -> tuple[int, int, list[dict], int]:
     return blocks, delimiters, messages, corrected
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, context=None):
     """Read checked ERMES system information and address/message framing."""
     if mode not in MODES or rate < 16_000:
         raise ValueError("expected ERMES at 16 kS/s or more")
     x = np.asarray(iq, dtype=np.complex64)
     seconds = len(x) / rate
+    # The batch BCH checks, fixed message header and delimiters are counted
+    # conservatively as 48 effective bits over the whole recording.
+    certainty = label(
+        context,
+        seconds=seconds,
+        bits=48.0,
+        trials_per_second=50_000.0,
+    )
     if seconds < 75 / _BAUD:
         return
     subject = Channel(Candidate(-1, -6500, 6500, 0, 0, 0, 0, ()), rate, x, (Span(0, seconds),), 0)
@@ -296,4 +306,5 @@ def read(iq, rate, mode):
                     text = " ".join(m["text"] for m in messages if m.get("text")).strip()
                     if text:
                         row["text"] = text
+        row["certainty"] = certainty
         yield (hit.at - symbol / 2) / rate, "ERMES BCH(30,18)", row

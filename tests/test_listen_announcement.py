@@ -91,13 +91,19 @@ def test_repeated_public_preamble_stays_failed(reserved):
     }
     if reserved == MARKED:
         expected_decoded["access_restricted"] = True
-    assert row == {
-        "sample_offset": row["sample_offset"],
-        "passed": False,
-        "certainty": "measured",
-        "partial_decode": {"reason": "check_failed", "corrected": 0},
-        "decoded": expected_decoded,
+    assert row.keys() == {
+        "sample_offset",
+        "passed",
+        "certainty",
+        "partial_decode",
+        "decoded",
     }
+    assert row["passed"] is False and row["certainty"] == "measured"
+    assert row["partial_decode"] == {"reason": "check_failed", "corrected": 0}
+    assert bytes(row["decoded"]["bytes"]).hex() == row["decoded"]["bytes_hex"]
+    assert {
+        k: v for k, v in row["decoded"].items() if k not in ("bytes", "bytes_hex")
+    } == expected_decoded
     checked_pair = _scene(
         tx.dmr_data(3, info, tx.BS_DATA, reserved),
         tx.dmr_data(3, _preamble(1), tx.BS_DATA),
@@ -110,7 +116,9 @@ def test_restricted_preamble_and_confirmed_header_pair():
     hdr = tx.dmr_data(6, _hex_bits(RESTRICTED_HEADER), tx.BS_DATA, MARKED)
     iq = _scene(pre, pre, hdr)
     rows = _analyse(iq)
-    assert [row["decoded"] for row in rows] == [
+    assert [
+        {k: v for k, v in row["decoded"].items() if k not in ("bytes", "bytes_hex")} for row in rows
+    ] == [
         {
             "type": "data preamble",
             "blocks": 1,
@@ -130,6 +138,7 @@ def test_restricted_preamble_and_confirmed_header_pair():
             "access_restricted": True,
         },
     ]
+    assert all(bytes(row["decoded"]["bytes"]).hex() == row["decoded"]["bytes_hex"] for row in rows)
     assert all(row["passed"] is False for row in rows)
     assert all("frame_hex" not in row["decoded"] for row in rows)
     assert all(
@@ -576,7 +585,7 @@ def test_matching_header_requires_order_count_group_and_same_announcement():
     header = _burst(_header(fmt=2, blocks=2), 6, 3880)
     rows = partials([header, first])
     assert [row["decoded"]["type"] for row in rows] == ["data preamble", "packet header"]
-    assert rows[1]["decoded"] == {
+    assert {k: v for k, v in rows[1]["decoded"].items() if k not in ("bytes", "bytes_hex")} == {
         "type": "packet header",
         "blocks": 2,
         "group": False,
@@ -585,6 +594,7 @@ def test_matching_header_requires_order_count_group_and_same_announcement():
         "packet_format": 2,
         "sap": 4,
     }
+    assert bytes(rows[1]["decoded"]["bytes"]).hex() == rows[1]["decoded"]["bytes_hex"]
     assert all(listen_metadata.partial_event(row)["passed"] is False for row in rows)
     assert not partials([header, replace(first, sample=6760)])
     # A preamble with blocks=5 cannot match a header with blocks=2 (neither 1 nor 2+1).
@@ -607,6 +617,8 @@ def test_exact_header_repeat_never_projects_the_frame():
         "colour",
         "packet_format",
         "sap",
+        "bytes",
+        "bytes_hex",
     }
 
 

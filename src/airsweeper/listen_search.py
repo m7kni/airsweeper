@@ -251,6 +251,19 @@ def _rows(db, table, query=None):
         ):
             doc["passed"] = None
             fields.pop("passed", None)
+        if table == "observations" and doc.get("raw") is None:
+            raw = fields.get("frame_hex")
+            if raw is None and isinstance(fields.get("decoded"), dict):
+                raw = fields["decoded"].get("frame_hex")
+            if raw is None and isinstance(fields.get("facts"), dict):
+                raw = fields["facts"].get("frame_hex")
+            if (
+                isinstance(raw, str)
+                and raw
+                and len(raw) % 2 == 0
+                and all(ch in "0123456789abcdefABCDEF" for ch in raw)
+            ):
+                doc["raw"] = raw.lower()
         body = json.dumps(doc, sort_keys=True, allow_nan=False)
         detail = json.dumps(fields, sort_keys=True, allow_nan=False)
         # The escape also matches a literal backslash-u0000, so clean the values, not the JSON.

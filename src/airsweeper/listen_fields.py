@@ -9,6 +9,7 @@ from collections.abc import Iterator
 import numpy as np
 from scipy import signal
 
+from airsweeper.listen_devices import CONTEXT_MODES
 from airsweeper.listen_mpt import mpt, mpt_word
 from airsweeper.listen_readers import MEASUREMENT_READERS, PACKET_READERS, reader
 
@@ -236,12 +237,17 @@ def packets(
     partials=False,
     eep_context=None,
     dpt=None,
+    context=None,
 ):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {}
+    if context is not None and mode in CONTEXT_MODES:
+        options["context"] = context
+    if mode == "ble-adv" and centre is not None:
+        options["centre_hz"] = centre
     if mode == "iridium":
         if centre is not None:
             options["centre"] = centre
@@ -273,6 +279,7 @@ def packets_with_checks(
     partials=False,
     eep_context=None,
     dpt=None,
+    context=None,
 ):
     """Return visible rows and independent check totals, or None when unavailable."""
     module = reader(mode)
@@ -286,10 +293,13 @@ def packets_with_checks(
             partials=partials,
             eep_context=eep_context,
             dpt=dpt,
+            context=context,
         ), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
+    if context is not None and mode in CONTEXT_MODES:
+        options["context"] = context
     if mode == "iridium":
         if centre is not None:
             options["centre"] = centre
