@@ -1415,8 +1415,15 @@ def test_channel_name_edits_reconcile_protocol_aliases(world: World, client: Tes
         return search, detail["channel_name"], timeline[key]["channel_name"]
 
     change(client, "name", "Example Legacy NXDN", subject=alias)
+    assert [
+        (row["id"], row["name"])
+        for row in client.get("/api/v1/edits/names").json()["names"]
+        if row["id"].startswith("channel:")
+    ] == [(canonical, "Example Legacy NXDN")]
     change(client, "name", "Example Other", subject=untouched)
-    adopted = change(client, "name", "Example Canonical NXDN", subject=canonical)
+    adopted = change(
+        client, "name", "Example Canonical NXDN", subject=canonical, was="Example Legacy NXDN"
+    )
     assert names() == [
         (canonical, "Example Canonical NXDN"),
         (untouched, "Example Other"),
@@ -1526,6 +1533,69 @@ def test_channel_name_undo_respects_protocol_aliases(world: World, client: TestC
     turn(cleared_canonical, "undo")
     assert names() == [(canonical, "Example Newer")]
     assert shown() == "Example Newer"
+
+
+def test_channel_name_guard_uses_logical_alias_slot(world: World, client: TestClient) -> None:
+    made = Recording("ex-alias-guard", "EX-Receiver-1", calls.SIX, 452_000_000)
+    made.add(
+        "calls",
+        "nxdn96",
+        10,
+        2,
+        slot=1,
+        code="CC 1",
+        talkgroup="EX-NG1",
+        group=True,
+        source="EX-ND1",
+        seconds=4,
+        status="audio",
+        file="ex-nd1.mp3",
+    )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    key = keys(world)["ex-nd1.mp3"]
+    alias = "channel:nxdn96:452025000"
+    canonical = "channel:nxdn:452025000"
+
+    def names() -> list[tuple[str, str]]:
+        return world.pg.execute(
+            "SELECT identity,name FROM viewer.name WHERE identity LIKE 'channel:%' ORDER BY identity"
+        ).fetchall()
+
+    def shown() -> str | None:
+        return {row["key"]: row for row in in_search(client)}[key]["channel_name"]
+
+    world.run(
+        lambda conn: store.save(conn, store.Edit("name", "Other Window", alias), [None], None)
+    )
+    assert names() == [(alias, "Other Window")]
+    stale = change(client, "name", "Mine", subject=canonical, was=None, status=409)["error"]
+    assert (stale["code"], stale["current"]) == ("changed_meanwhile", "Other Window")
+    assert names() == [(alias, "Other Window")]
+    assert shown() == "Other Window"
+    assert [
+        (row["id"], row["name"])
+        for row in client.get("/api/v1/edits/names").json()["names"]
+        if row["id"].startswith("channel:")
+    ] == [(canonical, "Other Window")]
+
+    change(client, "name", "Adopted", subject=canonical, was="Other Window")
+    assert names() == [(canonical, "Adopted")]
+    assert shown() == "Adopted"
+
+    change(client, "name", None, subject=canonical, was="Adopted")
+    assert names() == []
+    world.run(lambda conn: store.save(conn, store.Edit("name", "Alias Owner", alias), [None], None))
+    _open_name(world, canonical, "Suggested")
+    candidate = world.pg.execute(
+        "SELECT id::text FROM viewer.name_candidate WHERE subject=%s", (canonical,)
+    ).fetchone()[0]
+    reply = client.post(f"/api/v1/edits/suggestions/{candidate}", json={"action": "accept"})
+    assert reply.status_code == 409, reply.text
+    assert reply.json()["error"]["code"] == "changed_meanwhile"
+    assert names() == [(alias, "Alias Owner")]
+    assert shown() == "Alias Owner"
 
 
 def test_channel_directory_returns_observed_tunings(world: World, client: TestClient) -> None:

@@ -332,17 +332,9 @@ async def _write_channel_name(
     if not expect:
         return {}
     was = expect[None]
-    row = await (
-        await conn.execute(
-            """SELECT value FROM viewer.edit WHERE kind='name' AND subject=%s
-            AND source=%s AND item IS NULL""",
-            (edit.subject, edit.source),
-        )
-    ).fetchone()
-    exact = row[0] if row else None
-    if exact != edit.value and exact != was:
-        return {None: Left(LATER, exact)}
     current = await _current_channel_name(conn, aliases)
+    if current != was:
+        return {None: Left(LATER, current)}
     before = None if current is None else Jsonb(current)
     after = None if edit.value is None else Jsonb(edit.value)
     result = "unchanged" if current == edit.value else "done"
