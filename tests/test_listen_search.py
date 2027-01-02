@@ -771,7 +771,11 @@ def test_radio_near_misses_stay_out_of_projections(postgres, tmp_path, monkeypat
             [partial] = [event for event in events if "partial_decode" in event[1]]
             listen_store.write(db, run, tmp_path, [partial])
         [(text, raw)] = db.execute("SELECT count(text),count(raw) FROM messages").fetchall()
-        assert (text, raw) == (0, 0)
+        # #1643 AC3: only the AX.25 clear frame_hex is kept in raw; text stays out.
+        assert (text, raw) == (0, 1)
+        assert [
+            row[0] for row in db.execute("SELECT protocol FROM messages WHERE raw IS NOT NULL")
+        ] == ["ax25"]
     assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
     rows = pg.execute("""SELECT checked::text,kind::text,fields->'partial_decode'->>'reason',
         fields->>'certainty' FROM radio.event ORDER BY checked::text""").fetchall()

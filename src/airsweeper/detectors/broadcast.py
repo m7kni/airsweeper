@@ -423,8 +423,9 @@ def metadata(
         result["radiotext"] = _letters(letters)
     if public is not None:
         public.finish(result)
-    # Checked RDS data words in wire order, for replay beside the parsed fields.
-    result["frame_hex"] = b"".join(value.to_bytes(2, "big") for _, value in sorted(found)).hex()
+    if result:
+        # Checked RDS data words in wire order, for replay beside the parsed fields.
+        result["frame_hex"] = b"".join(value.to_bytes(2, "big") for _, value in sorted(found)).hex()
     return result
 
 

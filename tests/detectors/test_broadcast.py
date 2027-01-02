@@ -87,16 +87,25 @@ def test_rds_checked_metadata():
         "ms": True,
         "station": "TEST FM1",
         "di": 0,
+        # #1643 AC2: checked clear RDS data words stay with the parsed fields.
+        "frame_hex": (
+            "face0148e0cd5445face214054455354face0149e0cd5354face214131205241face014ae0cd"
+            "2046face214244494f54face014be0cd4d31face214345585420face0148e0cd5445face21444f"
+            "4e2041face0149e0cd5354face214549525357face014ae0cd2046face214645455045face014b"
+            "e0cd4d31face214752202020"
+        ),
     }
     # A new PI, an AF list length followed by one VHF channel, then 2B with a text change.
     groups = [0xABCD, 0, 0xE101, 0, 0xABCD, 0x2800, 0xABCD, 0x4142, 0xABCD, 0x2811, 0xABCD, 0x4344]
-    assert metadata(good + list(enumerate(groups, 64)), include_text=True) == {
+    found = good + list(enumerate(groups, 64))
+    assert metadata(found, include_text=True) == {
         "pi": "ABCD",
         "pty": 0,
         "af_khz": [87600],
         "tp": False,
         "ta": False,
         "ms": False,
+        "frame_hex": "".join(f"{value:04x}" for _, value in sorted(found)),
     }
 
 
@@ -165,7 +174,8 @@ def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
     allowed = selected in (("rds",), ("wfm",))
     expected = "TEST1 RADIOTEXT ON AIRSWEEPER" if allowed else None
     assert data.get("radiotext") == expected
-    assert "frame_hex" not in data
+    # #1643 AC2: checked clear RDS frames retain frame_hex regardless of text opt-in.
+    assert data["frame_hex"] and bytes.fromhex(data["frame_hex"])
     if not allowed:
         assert "radiotext" not in json.dumps(row).lower()
     path = tmp_path / "private.db"
@@ -175,7 +185,11 @@ def test_rds_reader_content(tmp_path, monkeypatch, caplog, capsys, selected):
         text, fields, raw = db.execute(
             "SELECT text,fields,raw FROM messages WHERE passed=1"
         ).fetchone()
-        assert raw is None and text == expected and json.loads(fields)["decoded"] == data
+        assert (
+            raw == bytes.fromhex(data["frame_hex"])
+            and text == expected
+            and json.loads(fields)["decoded"] == data
+        )
         assert db.execute("SELECT count(*) FROM search WHERE search MATCH 'RADIOTEXT'").fetchone()[
             0
         ] == int(allowed)

@@ -52,4 +52,8 @@ def test_type_c_control(tmp_path, baud):
     assert reg["registration"] == "response" and reg["cause"] == 1
     assert reg["radio"] == clear["radio"] == command["radio"] == group["radio"] == 21
     assert reg["talkgroup"] == group["talkgroup"] == 23
-    assert not read(True)
+    # #1643 AC3: damaged words stay isolated partial_decode rows, never checked.
+    damaged = read(True)
+    assert damaged and all("partial_decode" in row for row in damaged)
+    assert all(row["passed"] is False and row.get("check") is None for row in damaged)
+    assert all("frame_hex" in row["decoded"] for row in damaged)
