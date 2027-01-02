@@ -476,6 +476,7 @@ async def _uses(
     *,
     grouped: bool = False,
     direct: bool = False,
+    dedupe: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Count each public identity once per role and kind, across its network parties."""
     whole, rest, values = _hours(given.start, given.end)
@@ -485,7 +486,7 @@ async def _uses(
         rest = """(%(_start)s::timestamptz IS NULL OR x.t>=%(_start)s)
             AND (%(_end)s::timestamptz IS NULL OR x.t<%(_end)s)"""
     discount = ""
-    if grouped:
+    if grouped or dedupe:
         targets = "SELECT event_id FROM event_party WHERE party_id=ANY(%(_parties)s)"
         readings = await tunings.readings(conn, targets, None)
         discount = f"""UNION ALL SELECT n.public_id,x.role,g.kind,1-count(DISTINCT g.id) FROM ({readings}) g
@@ -778,7 +779,14 @@ async def identities(conn: AsyncConnection, given: Filter, most: int = 20) -> di
         direct = False
     behind, state = await _behind(conn, summaries.PARTIES)
     uses = (
-        await _uses(conn, included, given, grouped=grouped and not behind, direct=direct or behind)
+        await _uses(
+            conn,
+            included,
+            given,
+            grouped=grouped and not behind,
+            direct=direct or behind,
+            dedupe=scoped and not behind,
+        )
         if included
         else {}
     )

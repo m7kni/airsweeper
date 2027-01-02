@@ -16,6 +16,7 @@ from airsweeper.viewer import migrate
 from airsweeper.viewer.edits import backup
 from airsweeper.viewer.refresh import identities as step
 from tests.viewer import data
+from tests.viewer.test_calls import group
 from tests.viewer.test_edits import World, change, world
 from tests.viewer.test_refresh import catch_up, faint, frames_for_many, get, load, remove, undo
 
@@ -766,6 +767,54 @@ def test_disjoint_scoped_identity_filters_count_zero(world: World) -> None:
     count = client.get("/api/v1/search/count", params={"filter": json.dumps(given)})
     assert count.status_code == 200, count.text
     assert count.json() == {"count": 0, "state": "exact", "after": None}
+
+
+def test_scoped_identity_usage_deduplicates_tuning_copies(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-copies",
+        "EX-Receiver-1",
+        datetime(2025, 10, 26, 5, tzinfo=UTC),
+        data.TRUNKED,
+    )
+    decoded = {
+        "type": "call",
+        "talkgroup": "EX-TG1",
+        "source": "EX-Handset",
+        "group": True,
+        "system": 72,
+        "colour": 4,
+    }
+    for offset, snr in ((0, 9), (400, 21), (900, 12)):
+        made.add(
+            "calls",
+            "dmr",
+            1,
+            4,
+            source="EX-Handset",
+            seconds=3,
+            status="ok",
+            file=f"ex-scoped-copy-{offset}.mp3",
+            frequency_hz=data.TRUNKED + offset,
+            snr_db=snr,
+            decoded=decoded,
+        )
+    load(world, made)
+    group(world)
+    catch_up(world)
+    client = world.browser()
+    scoped = "dmr-group:sys%3A72:EX-TG1"
+    given = {"identities": [{"id": scoped}], "routine": True}
+    params = {"filter": json.dumps(given)}
+    reply = client.get("/api/v1/search", params=params)
+    assert reply.status_code == 200, reply.text
+    assert len(reply.json()["items"]) == 1
+    count = client.get("/api/v1/search/count", params=params)
+    assert count.status_code == 200, count.text
+    assert count.json()["count"] == 1
+    listing = client.get("/api/v1/search/identities", params=params)
+    assert listing.status_code == 200, listing.text
+    [identity] = listing.json()["identities"]
+    assert [use["events"] for use in identity["uses"]] == [1]
 
 
 def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
