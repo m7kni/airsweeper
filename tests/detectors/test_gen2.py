@@ -22,7 +22,7 @@ from airsweeper.synth import generators
 from airsweeper.synth.base import IQ, Generator
 from airsweeper.synth.gen2 import pie, query, query_train
 from airsweeper.synth.scene import Placement, mix, write_scene
-from airsweeper.trial import examine_iq, one
+from airsweeper.trial import analyse, examine_iq, one
 from airsweeper.web import create_app
 
 _CENTRE = 433_000_000
@@ -282,3 +282,45 @@ def test_wide_sideband_checks_share_short_reads_in_common_airtime():
     subject = SliceSubject(survey, (reader, left, right), source)
     assert set(_sidebands(subject, reader, 0)) == {1, 2}
     assert source.read.call_count == 3
+
+
+_READER_CENTRE = 866_535_465
+
+
+def test_reader_capture_has_no_am_voice() -> None:
+    scene = [Placement(generators()["rfid-uhf"], _READER_CENTRE, 20.0)]
+    seen = analyse(
+        scene,
+        _READER_CENTRE,
+        2.0,
+        1,
+        rate_hz=2_400_000,
+        detectors=["rfid-gen2", "am-voice"],
+    )
+    am = [
+        o
+        for o in seen
+        if o.named.type == "am-voice"
+        or any(f.evidence and f.evidence.type == "am-voice" for f in o.findings)
+    ]
+    assert not am, "reader capture named AM voice"
+
+
+def test_reader_capture_hides_own_sidebands_and_keeps_independent_signal() -> None:
+    independent = _READER_CENTRE + 290_000
+    scene = [
+        Placement(generators()["rfid-uhf"], _READER_CENTRE, 20.0),
+        Placement(generators()["ook-device"], independent, 22.0),
+    ]
+    seen = analyse(scene, _READER_CENTRE, 2.0, 1, rate_hz=2_400_000)
+    visible = [o for o in seen if not o.inside]
+    reader = [o for o in visible if o.named.type == "rfid-uhf"]
+    other = [o for o in visible if o.named.type == "ook-device"]
+    assert len(reader) == 1 and abs(reader[0].candidate.centre_hz - _READER_CENTRE) < 6_000
+    assert len(other) == 1 and abs(other[0].candidate.centre_hz - independent) < 6_000
+    extras = [
+        (o.named.type, o.candidate.centre_hz - _READER_CENTRE)
+        for o in visible
+        if id(o) not in {id(reader[0]), id(other[0])}
+    ]
+    assert not extras, f"reader left own pieces visible: {extras}"
