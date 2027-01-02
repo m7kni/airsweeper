@@ -16,7 +16,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
 
 NAME = "listen_space"
-VERSION = 5
+VERSION = 6
 BAND_VERSION = 6  # Standalone Iridium reads the band and expanded IMS/ISY/IRA messages.
 MODES = ("orbcomm", "inmarsat-c", listen_aero.MODE, "iridium", "sat-telemetry", "lrpt", "hrpt")
 
@@ -387,17 +387,12 @@ def _aero(iq, rate):
         source = work / listen_aero.INPUT
         iq.astype("<c8", copy=False).tofile(source)
         _run(_satdump_pipeline_args(listen_aero.PIPELINE, source, work, ()), work)
-        count = listen_aero.count_output(work)
-    if count:
-        yield (
-            0.0,
-            "Aero signal unit CRC-16",
-            {
-                "signal_units": count,
-                "timing": "window",
-                "time_window_s": duration,
-            },
-        )
+        rows = [
+            dict(fields, timing="window", time_window_s=duration)
+            for fields in listen_aero.parse_output(work)
+        ]
+    for fields in rows:
+        yield 0.0, "Aero signal unit CRC-16", fields
 
 
 def _satdump_inmarsat(iq, rate):

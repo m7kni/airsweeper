@@ -105,7 +105,21 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         logical_channel message_reference_number sub_address number_of_packets last_count les
         station_start station_count stations services_start satellite_name les_name"""
     ),
-    "inmarsat-aero-1200": _names("signal_units"),
+    "inmarsat-aero-1200": _names(
+        """variant packet_type packet_name direction mode registration label block_id ack more
+        application latitude longitude altitude_m position_format revision_number
+        initial_seq_no_of_a2_31_partial initial_seq_no_of_a2_32_33_partial
+        initial_seq_no_of_a2_34_partial initial_seq_no_of_a2_31_complete
+        initial_seq_no_of_a2_32_33_complete initial_seq_no_of_a2_34_complete
+        has_eirp_table_complete has_eirp_table_partial has_spot_beam_series aes_id ges_id
+        q_no ref_no seq_no no_of_bytes_in_last_su protected"""
+    ),
+    "dumphfdl": _names(
+        """variant direction mode registration label block_id ack more application
+        latitude longitude altitude_m position_format lpdu_type lpdu_type_id hfnpdu arinc622
+        miam ohma flight_id message_number message_number_seq reassembly sublabel mfi icao
+        assigned_ac_id reason protected"""
+    ),
     "iridium": _names(
         """variant sv_id beam_id slot iri_time sv_blocking acqu_subband acqu_channels ra_int ra_ts
         ra_bc_sb ra_pos_x ra_pos_y ra_pos_z geocentric_radius_km burst_frequency_hz group block

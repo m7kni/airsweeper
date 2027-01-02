@@ -56,6 +56,8 @@ _PROTECTED_FIELDS = frozenset(
     length control access ci header_hex extended_link manufacturer_code device device_manufacturer
     device_version device_medium wize_version network_id counter l6_app
     latitude longitude altitude_m speed_kmh course_deg position_format fix_time
+    packet_type packet_name aes_id ges_id q_no ref_no seq_no no_of_bytes_in_last_su
+    direction registration label block_id ack more incomplete
     """.split()  # noqa: SIM905 - easier to read
 )
 
