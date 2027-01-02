@@ -299,6 +299,69 @@ class Left:
     current: Any
 
 
+def _channel_name_aliases(subject: str) -> list[str]:
+    """Every stored spelling of a channel name subject, canonical first."""
+    # Imported here because match reads refresh, which reads this store.
+    from airsweeper.viewer.query.match import name_aliases
+
+    return name_aliases(subject)
+
+
+async def _current_channel_name(conn: AsyncConnection, aliases: list[str]) -> Any:
+    """The name readers show for a channel, across every protocol spelling of its tuning."""
+    row = await (
+        await conn.execute(
+            """SELECT n.name FROM viewer.name n WHERE n.identity=ANY(%s)
+            ORDER BY n.at DESC,n.identity DESC LIMIT 1""",
+            (aliases,),
+        )
+    ).fetchone()
+    return row[0] if row else None
+
+
+async def _write_channel_name(
+    conn: AsyncConnection,
+    seq: int,
+    edit: Edit,
+    expect: Mapping[int | None, Any],
+    aliases: list[str],
+) -> dict[int | None, Left]:
+    """Write one logical channel name, removing every other protocol spelling of the tuning."""
+    if any(item is not None for item in expect):
+        raise Problem("bad_items", "This kind of change does not fit what it is made on.")
+    if not expect:
+        return {}
+    was = expect[None]
+    current = await _current_channel_name(conn, aliases)
+    if current != was:
+        return {None: Left(LATER, current)}
+    before = None if current is None else Jsonb(current)
+    after = None if edit.value is None else Jsonb(edit.value)
+    result = "unchanged" if current == edit.value else "done"
+    await conn.execute(
+        """INSERT INTO viewer.change(change_set,kind,subject,source,item,before,after,result)
+        VALUES (%(set)s,'name',%(subject)s,%(source)s,NULL,%(before)s::jsonb,
+            %(after)s::jsonb,%(result)s)
+        ON CONFLICT DO NOTHING""",
+        {
+            "set": seq,
+            "subject": aliases[0],
+            "source": edit.source,
+            "before": before,
+            "after": after,
+            "result": result,
+        },
+    )
+    await conn.execute("DELETE FROM viewer.edit WHERE kind='name' AND subject=ANY(%s)", (aliases,))
+    if edit.value is not None:
+        await conn.execute(
+            """INSERT INTO viewer.edit(kind,subject,source,item,value)
+            VALUES ('name',%s,%s,NULL,%s)""",
+            (edit.subject, edit.source, after),
+        )
+    return {}
+
+
 async def write(
     conn: AsyncConnection,
     seq: int,
@@ -321,6 +384,10 @@ async def write(
         exists = await conn.execute("SELECT 1 FROM viewer.tag WHERE id::text=%s", (edit.subject,))
         if not await exists.fetchone():
             return {item: Left("The tag was merged or deleted.", None) for item in expect}
+    if edit.kind == "name":
+        aliases = _channel_name_aliases(edit.subject)
+        if len(aliases) > 1:
+            return await _write_channel_name(conn, seq, edit, expect, aliases)
     values = {
         "set": seq,
         "kind": edit.kind,
@@ -498,6 +565,34 @@ async def turn(
     ).fetchall()
     if not rows:
         return 0, after
+    # Channel names share one logical slot across protocol spellings. History records that
+    # canonical slot, while a value may still live under the spelling that was written.
+    channel: dict[int, tuple[list[str], str, Any]] = {}
+    channel_free: dict[int, bool] = {}
+    name_ids = [row[0] for row in rows if row[1] == "name"]
+    if name_ids:
+        changes = await conn.execute(
+            f"""SELECT id,subject,source,{found} FROM viewer.change
+            WHERE id=ANY(%s)""",
+            (name_ids,),
+        )
+        async for number, subject, source, expected in changes:
+            aliases = _channel_name_aliases(subject)
+            if len(aliases) > 1:
+                channel[number] = (aliases, source, expected)
+        for number, (aliases, source, expected) in channel.items():
+            if await _current_channel_name(conn, aliases) != expected:
+                channel_free[number] = False
+                continue
+            later_exists = await (
+                await conn.execute(
+                    """SELECT EXISTS(SELECT FROM viewer.change l WHERE l.kind='name'
+                    AND l.subject=ANY(%s) AND l.source=%s AND l.item IS NULL
+                    AND l.id>%s AND l.result='done')""",
+                    (aliases, source, number),
+                )
+            ).fetchone()
+            channel_free[number] = not (later_exists and later_exists[0])
     # Where each item must be for the change to count: a redone link needs its target. An undone
     # link needs nothing, because it puts the item back on the list.
     needs: dict[int, Place] = {}
@@ -508,7 +603,15 @@ async def turn(
             needs[number] = (key, recording)
     there = await _there(conn, set(needs.values()))
     gone = [number for number, place in needs.items() if place not in there]
-    later = [row[0] for row in rows if not row[-1] and row[0] not in set(gone)]
+    gone_set = set(gone)
+    later = []
+    for row in rows:
+        number = row[0]
+        if number in gone_set:
+            continue
+        free_slot = channel_free.get(number, row[-1])
+        if not free_slot:
+            later.append(number)
     # A definition absent during a tag change got no later slot write. Consult
     # the shared change log under the same lock, not today's dictionary: a
     # newly created tag may have the retired name but not its exclusions.
@@ -535,7 +638,8 @@ async def turn(
             ]
     held = {*gone, *later, *stale}
     free = [row[0] for row in rows if row[0] not in held]
-    values = {"free": free, "new": new}
+    plain_free = [number for number in free if number not in channel]
+    values = {"free": plain_free, "new": new}
     await conn.execute(
         f"""DELETE FROM viewer.edit e USING viewer.change c WHERE c.id=ANY(%(free)s)
         AND c.{left} IS NULL AND e.kind=c.kind AND e.subject=c.subject AND e.source=c.source
@@ -550,9 +654,25 @@ async def turn(
         SET value=excluded.value,at=excluded.at""",
         values,
     )
+    left_values = {row[0]: row[4] for row in rows}
+    for number in free:
+        if number not in channel:
+            continue
+        aliases, source, _ = channel[number]
+        await conn.execute(
+            "DELETE FROM viewer.edit WHERE kind='name' AND subject=ANY(%s)", (aliases,)
+        )
+        left_value = left_values[number]
+        if left_value is not None:
+            await conn.execute(
+                """INSERT INTO viewer.edit(kind,subject,source,item,value)
+                VALUES ('name',%s,%s,NULL,%s)""",
+                (aliases[0], source, Jsonb(left_value)),
+            )
     await _move(conn, seq, free, left)
     await conn.execute(
-        "UPDATE viewer.change SET result=%(new)s,problem=NULL WHERE id=ANY(%(free)s)", values
+        "UPDATE viewer.change SET result=%(new)s,problem=NULL WHERE id=ANY(%(free)s)",
+        {"free": free, "new": new},
     )
     for problem, numbers in (
         (GONE, gone),

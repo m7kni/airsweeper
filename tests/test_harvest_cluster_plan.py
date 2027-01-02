@@ -85,7 +85,7 @@ def test_remote_scan_uses_staged_samples(scan, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("baud", [512, 1200, 2400])
-def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
+def test_batch_discovery_plans_for_any_pocsag(tmp_path, capsys, baud):
     folder = Folder(tmp_path / "scan")
     folder.make()
     burst = invented_iq(invented_words(), baud=baud)
@@ -104,16 +104,13 @@ def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
             entry.rsplit(":", 1)[-1] for entry in json.loads(capsys.readouterr().out)["channels"]
         }
         assert "packet-pocsag" in names
-        assert (f"packet-{MODE}" in names) is (baud == 512), (
-            "batch discovery must follow detected baud"
-        )
-    if baud == 512:
-        with closing(Catalogue(folder.catalogue)) as db, db.db:
-            db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
-        assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
-        channels = json.loads(capsys.readouterr().out)["channels"]
-        assert any(row.endswith(":packet-pocsag") for row in channels)
-        assert not any(row.endswith(f":packet-{MODE}") for row in channels)
+        assert f"packet-{MODE}" in names, "pocsag planning must include the batch reader"
+    with closing(Catalogue(folder.catalogue)) as db, db.db:
+        db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
+    assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
+    channels = json.loads(capsys.readouterr().out)["channels"]
+    assert any(row.endswith(":packet-pocsag") for row in channels)
+    assert any(row.endswith(f":packet-{MODE}") for row in channels)
 
 
 def test_default_plan_seals_pager_messages(tmp_path):

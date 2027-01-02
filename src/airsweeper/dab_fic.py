@@ -222,6 +222,116 @@ def transmitters(data: bytes) -> Iterator[dict[str, int | float]]:
         data = data[6:]
 
 
+def services(data: bytes, *, long_sid: bool = False) -> Iterator[dict[str, object]]:
+    """FIG 0/2: per-service component list and conditional access identifier."""
+    width = 4 if long_sid else 2
+    pos = 0
+    while pos + width + 1 <= len(data):
+        sid = int.from_bytes(data[pos : pos + width], "big")
+        pos += width
+        ca_id = data[pos] >> 4 & 7
+        count = data[pos] & 15
+        pos += 1
+        components = []
+        for _ in range(count):
+            if pos + 2 > len(data):
+                return
+            first, second = data[pos], data[pos + 1]
+            pos += 2
+            transport = first >> 6 & 3
+            primary = bool(second & 2)
+            ca = bool(second & 1)
+            component: dict[str, object] = {
+                "transport": transport,
+                "primary": primary,
+                "ca": ca,
+            }
+            if transport in (0, 1):
+                component["type"] = first & 0x3F
+                component["subchannel_id"] = second >> 2
+            elif transport == 3:
+                component["scid"] = ((first & 0x3F) << 6) | (second >> 2)
+            else:
+                continue
+            components.append(component)
+        yield {
+            "service_id": sid,
+            "data_service": long_sid,
+            "ca_id": ca_id,
+            "components": components,
+        }
+
+
+def country_lto(data: bytes) -> dict[str, object] | None:
+    """FIG 0/9: ensemble ECC, local time offset and international table."""
+    if len(data) < 3:
+        return None
+    extended = bool(data[0] & 0x80)
+    half_hours = data[0] & 0x1F
+    lto = -half_hours if data[0] & 0x20 else half_hours
+    result: dict[str, object] = {
+        "ecc": data[1],
+        "lto_half_hours": lto,
+        "international_table": data[2],
+    }
+    if extended:
+        service_ecc = []
+        pos = 3
+        while pos + 2 <= len(data):
+            count = data[pos] >> 6
+            ecc = data[pos + 1]
+            pos += 2
+            for _ in range(count):
+                if pos + 2 > len(data):
+                    break
+                service_ecc.append(
+                    {"service_id": int.from_bytes(data[pos : pos + 2], "big"), "ecc": ecc}
+                )
+                pos += 2
+        if service_ecc:
+            result["service_ecc"] = service_ecc
+    return result
+
+
+def user_applications(data: bytes, *, long_sid: bool = False) -> Iterator[dict[str, object]]:
+    """FIG 0/13: user application type and bounded signalling data per service component."""
+    width = 4 if long_sid else 2
+    pos = 0
+    while pos + width + 1 <= len(data):
+        sid = int.from_bytes(data[pos : pos + width], "big")
+        pos += width
+        component = data[pos] >> 4
+        count = data[pos] & 15
+        pos += 1
+        applications = []
+        for _ in range(count):
+            if pos + 2 > len(data):
+                return
+            app_type = (data[pos] << 3) | (data[pos + 1] >> 5)
+            size = data[pos + 1] & 0x1F
+            pos += 2
+            if pos + size > len(data):
+                return
+            applications.append({"type": app_type, "data": data[pos : pos + size].hex()})
+            pos += size
+        yield {"service_id": sid, "component": component, "applications": applications}
+
+
+def announcements(data: bytes) -> Iterator[dict[str, object]]:
+    """FIG 0/18: announcement support flags and cluster list per service."""
+    pos = 0
+    while pos + 5 <= len(data):
+        sid = int.from_bytes(data[pos : pos + 2], "big")
+        flags = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        count = data[pos + 4] & 0x1F
+        pos += 5
+        if pos + count > len(data):
+            return
+        clusters = list(data[pos : pos + count])
+        pos += count
+        yield {"service_id": sid, "flags": flags, "clusters": clusters}
+
+
 def checked_blocks(iq: NDArray[np.complex64]) -> Iterator[bytes]:
     """Yield only FIBs with a passing CRC from one Mode I frame at RATE."""
     steps = _symbols(iq)

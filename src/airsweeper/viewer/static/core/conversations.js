@@ -6,6 +6,7 @@ import { count, mhz, seconds } from "./format.js";
 import { chip } from "./parts.js";
 import { reasons } from "./results.js";
 import { itemRow } from "./rows.js";
+import { possible } from "./suggestions.js";
 import { date, time } from "./time.js";
 
 const calls = (n) => `${count(n)} ${n === 1 ? "call" : "calls"}`;
@@ -51,6 +52,8 @@ export const conversations = (filtered) => ({
       sub: [
         row.to && h("b", {}, called(row.to)),
         row.freq_hz !== null && h("span", { class: "freq" }, mhz(row.freq_hz)),
+        row.channel_name && h("span", { class: "channel-name" }, row.channel_name),
+        row.suggestion && h("span", { class: "tag suggestion" }, possible(row.suggestion.label)),
         row.title,
         filtered && row.calls > 1 ? `${count(row.matching)} of ${calls(row.calls)} ${row.matching === 1 ? "matches" : "match"}` : calls(row.calls),
         row.seconds > 0 && seconds(row.seconds),

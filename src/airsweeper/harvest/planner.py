@@ -114,7 +114,7 @@ def _observations(reader, saved, *, step=lambda _: None):
 def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detectors_only=False):
     known = load()
     choices = {}
-    for number, (kind, hz, width, inside, protocols, batch512) in enumerate(findings, 1):
+    for number, (kind, hz, width, inside, protocols, _batch512) in enumerate(findings, 1):
         label = f"observation {number}"
         if inside:
             note(f"{label} inside a wider signal")
@@ -140,9 +140,6 @@ def _channels(meta, findings, mapping, selected, extra, note, rules=(), *, detec
             ):
                 continue
             if not readers.matches_model(name, protocols):
-                continue
-            if name == "packet-pocsag-512-batch" and not batch512:
-                note(f"{label} lacks a detected 512 baud batch")
                 continue
             if selected and name not in selected:
                 note(f"{label} filtered out {name}")

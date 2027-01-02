@@ -363,7 +363,6 @@ def test_analogue_rates(tmp_path: Path) -> None:
     from unittest.mock import patch
 
     import numpy as np
-    import pytest
 
     from airsweeper import listen
     from airsweeper.harvest import events, parse
@@ -381,11 +380,10 @@ def test_analogue_rates(tmp_path: Path) -> None:
             assert not list(events.voice(meta, channel, mode, tmp_path, name))
             cut, _, iq, selected = decode.call_args.args
             assert cut.rate == meta.rate_hz and cut.first == 0
-            assert selected == mode and iq.dtype == np.complex64 and iq.size == 48_000 // 5
-            with pytest.raises(ValueError, match="metadata only"):
-                list(events.voice(meta, channel, "broadcast-fm", tmp_path, name))
-    with pytest.raises(ValueError):
-        parse([f"{CENTRE}:180000:listen-broadcast-fm"])
+            assert selected == mode and iq.dtype == np.complex64
+            assert iq.size == (48_000 if mode == "broadcast-fm" else 48_000 // 5)
+    (request,) = parse([f"{CENTRE}:180000:listen-broadcast-fm"])
+    assert request.decoder == "listen-broadcast-fm"
 
 
 def test_retained_call_identity(tmp_path: Path) -> None:
@@ -1402,7 +1400,7 @@ def test_listen_reader_coverage() -> None:
             with pytest.raises(ValueError, match="beacon readers require one tuned channel"):
                 parse([f"{ACTIVE}:2001:{reader}"])
     assert set(listen.MODES) <= AUDIO
-    assert "broadcast-fm" not in AUDIO
+    assert "broadcast-fm" in AUDIO
 
 
 def test_old_build_cannot_select_replaced_capture(tmp_path: Path, capsys) -> None:
@@ -2443,3 +2441,39 @@ def test_spilled_windows_release_descriptors_while_samples_are_live(tmp_path, mo
     assert len(held) == 150
     for frame, _ in held:
         np.testing.assert_array_equal(frame[2].iq, frames[0][2].iq)
+
+
+def test_real_broadcast_fm_audio_harvest(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    import numpy as np
+
+    from airsweeper.synth import generators
+    from airsweeper.synth.scene import write_scene
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs the real FFmpeg MP3 encoder")
+    rng = np.random.default_rng(2)
+    x = generators()["wfm"].make(rng, 2.0)
+    write_scene(tmp_path, "broadcast", x, CENTRE, 480000)
+    args = [
+        "harvest",
+        "--retain",
+        "--data",
+        str(tmp_path),
+        "--channel",
+        f"{CENTRE}:200000:listen-broadcast-fm",
+        str(tmp_path / "broadcast.sigmf-meta"),
+    ]
+    assert main(args) == 0
+    with closing(sqlite3.connect(tmp_path / "harvest.db")) as db:
+        [(mp3, fields)] = db.execute("select mp3, fields from calls").fetchall()
+        assert "broadcast-fm" in fields
+        audio = subprocess.run(
+            ["ffmpeg", "-v", "error", "-xerror", "-i", mp3, "-f", "s16le", "-"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        assert len(audio.stdout) > 8000

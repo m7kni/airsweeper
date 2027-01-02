@@ -54,4 +54,5 @@ def test_rds_details(tmp_path, monkeypatch, mode):
                 assert {"station", "radiotext"} <= names
                 assert any(party["scheme"] == "rds-pi" for party in detail["identities"])
             else:
-                assert not names.intersection({"station", "radiotext"})
+                assert "station" in names
+                assert "radiotext" not in names

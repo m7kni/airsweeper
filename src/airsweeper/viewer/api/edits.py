@@ -18,6 +18,7 @@ from airsweeper.viewer.edits import bulk, items, store
 from airsweeper.viewer.edits.tags import manage
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query import match
 
 
 async def tags(request: Request) -> JSONResponse:
@@ -57,13 +58,13 @@ async def save_tag(request: Request) -> JSONResponse:
 
 
 async def names(request: Request) -> JSONResponse:
-    """List names with the public identities they describe."""
+    """List names with the public identities they describe.
+
+    Channel spellings are returned under one canonical identity with the name readers show.
+    """
     async with tables(request.app.state.db.read()) as conn:
-        rows = await conn.execute(
-            "SELECT identity,name FROM viewer.name ORDER BY lower(name),identity"
-        )
         found = []
-        async for identity, name in rows:
+        for identity, name in (await match.names(conn)).items():
             try:
                 who = ids.Identity.parse(identity)
             except Problem:
@@ -77,6 +78,7 @@ async def names(request: Request) -> JSONResponse:
                     "name": name,
                 }
             )
+        found.sort(key=lambda one: (one["name"].lower(), one["id"]))
         return JSONResponse({"names": found})
 
 

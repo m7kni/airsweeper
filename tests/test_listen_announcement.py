@@ -179,6 +179,7 @@ def test_partial_announcements_in_read_and_storage(tmp_path):
 
     from airsweeper import listen_store
     from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
 
     pre = tx.dmr_data(3, _hex_bits(RESTRICTED_PREAMBLE), tx.BS_DATA, MARKED)
     hdr = tx.dmr_data(6, _hex_bits(RESTRICTED_HEADER), tx.BS_DATA, MARKED)
@@ -193,7 +194,7 @@ def test_partial_announcements_in_read_and_storage(tmp_path):
     assert all(check is None for _, check, _ in rows)
     assert [data["decoded"]["type"] for _, _, data in rows] == ["data preamble", "packet header"]
 
-    meta = SimpleNamespace(rate_hz=tx.RATE, start="2000-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", tx.RATE, 440_000_000, 0, "2000-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=1)], candidate=SimpleNamespace(centre_hz=440_000_000)
     )

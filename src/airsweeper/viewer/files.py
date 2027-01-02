@@ -49,13 +49,13 @@ MOST_CLEANS = 4  # different calls being cleaned or waiting for it. One runs at 
 ANALOGUE = frozenset(
     (
         *("airband-am", "military-am", "am", "nfm", "amateur-fm", "repeater-fm", "marine-fm"),
-        *("business-fm", "short-fm", "usb", "lsb"),
+        *("business-fm", "short-fm", "usb", "lsb", "broadcast-fm"),
     )
 )
 DIGITAL = frozenset(
     ("dmr", "dpmr", "nxdn48", "nxdn96", "p25", "p25p2", "fusion", "dstar", "m17", "x2")
 )
-# A type that is not listed never returns audio. That covers broadcast FM and every new type.
+# A type that is not listed never returns audio. Broadcast FM is opt-in in harvest.
 AUDIBLE = ANALOGUE | DIGITAL
 
 # What a mount reports when the other side has gone, instead of waiting.

@@ -21,7 +21,7 @@ from airsweeper.listen_readers import ReaderError
 from airsweeper.model import Candidate, Span
 
 NAME = "listen_paging"
-VERSION = 6
+VERSION = 7
 MODES = ("pocsag", "flex")
 
 TOLERANCE = 0.011
@@ -333,8 +333,10 @@ def _body(parts, function):
 def _pocsag(pcm, clock_map):
     """Only a checked address and its contiguous checked message words form a page."""
 
-    def uncertain(item, output, reason):
+    def uncertain(item, output, reason, words):
         item.update(certainty="uncertain", text=None, type=None, _reason=reason)
+        if words:
+            item["words"] = [f"{word:08x}" if isinstance(word, int) else word for word in words]
         output.append(item)
 
     pages = defaultdict(list)
@@ -343,13 +345,16 @@ def _pocsag(pcm, clock_map):
         current = None
         last = None
         body = []
+        page_words = []
         for at, ((exact, valid, _), words) in _batches(pcm, speed):
             counts[speed][0] += valid if exact >= 3 else 0
             counts[speed][1] += len(words) - (valid if exact >= 3 else 0)
             if current is not None and (exact < 3 or abs(at - last - Pocsag.BATCH) > 1):
                 reason = "check_failed" if abs(at - last - Pocsag.BATCH) <= 1 else "truncated"
-                uncertain(current, pages[speed], reason)
+                uncertain(current, pages[speed], reason, page_words)
                 current = None
+                body = []
+                page_words = []
             last = at
             if exact < 3:
                 continue
@@ -359,13 +364,16 @@ def _pocsag(pcm, clock_map):
                 # within two in 529/2048. Never use the latter as a boundary.
                 if checked is None or (checked[1] == 2 and not checked[0] >> 31):
                     if current is not None:
-                        uncertain(current, pages[speed], "check_failed")
+                        uncertain(current, pages[speed], "check_failed", [*page_words, None])
                         current = None
+                        body = []
+                        page_words = []
                     continue
                 word, errors = checked
                 if word >> 31:
                     if current is not None:
                         body.append((word >> 11) & 0xFFFFF)
+                        page_words.append(word)
                         current["corrected_bits"] += errors
                         current["corrected_words"] += int(bool(errors))
                     continue
@@ -376,8 +384,13 @@ def _pocsag(pcm, clock_map):
                     current["type"] = (
                         ("Alpha" if current["function"] else "Numeric") if body else None
                     )
+                    page_words.append(word)
+                    if page_words:
+                        current["frame_hex"] = "".join(f"{w:08x}" for w in page_words)
                     pages[speed].append(current)
                 current = None
+                body = []
+                page_words = []
                 if slot not in idle:
                     t = (at + slot * 32) / speed
                     current = {
@@ -390,8 +403,9 @@ def _pocsag(pcm, clock_map):
                         "corrected_bits": errors,
                     }
                     body = []
+                    page_words = [word]
         if current is not None:
-            uncertain(current, pages[speed], "truncated")
+            uncertain(current, pages[speed], "truncated", page_words)
     return pages, counts
 
 
@@ -408,22 +422,46 @@ class _FlexFrequency(_Frequency):
         self.sum = np.r_[0.0, np.cumsum(pcm, dtype=np.float64) * (MAX_DEVIATION_HZ / 24_000)]
 
 
-def _flex_words(bits):
-    """Deinterleave each block independently and preserve unchecked slots as erasures."""
-    rows = bits.reshape(_FLEX_BLOCKS, 32, 8).transpose(0, 2, 1).reshape(-1, 32)
+def _flex_words(bits, carrier=None):
+    """Deinterleave complete blocks independently; silent blocks are missing, not fill."""
+    blocks = min(_FLEX_BLOCKS, len(bits) // _FLEX_BLOCK)
+    values: list[int | None] = [None] * 88
+    errors = [0] * 88
+    if not blocks:
+        return values, errors, 0
+    if carrier is None:
+        # Word-level callers have no soft signal: treat a trailing run of
+        # constant blocks as silence rather than carrier fill.
+        block_bits = bits[: blocks * _FLEX_BLOCK].reshape(blocks, _FLEX_BLOCK)
+        constant = np.all(block_bits == block_bits[:, :1], axis=1)
+        live = blocks
+        while live and constant[live - 1]:
+            live -= 1
+        live_blocks = [index < live for index in range(blocks)]
+        available = live * 8
+    else:
+        live = next((index for index, flag in enumerate(carrier[:blocks]) if not flag), blocks)
+        live_blocks = [index < live for index in range(blocks)]
+        available = live * 8
+    rows = bits[: blocks * _FLEX_BLOCK].reshape(blocks, 32, 8).transpose(0, 2, 1).reshape(-1, 32)
     fixed, good = _repair(rows)
-    values = (fixed[:, :21] @ _FLEX_WEIGHTS).tolist()
-    errors = np.count_nonzero(fixed != rows, axis=1).tolist()
-    for i in np.flatnonzero(~good):
-        raw = int.from_bytes(np.packbits(rows[i]).tobytes())
-        checked = _checked(raw, allow_fill=True)
-        if checked is None:
-            values[i] = None
-            errors[i] = 0
-        else:
-            word, errors[i] = checked
-            values[i] = int(f"{word >> 11:021b}"[::-1], 2)
-    return values, errors
+    word_values = (fixed[:, :21] @ _FLEX_WEIGHTS).tolist()
+    word_errors = np.count_nonzero(fixed != rows, axis=1).tolist()
+    for block, live in enumerate(live_blocks):
+        if not live:
+            continue
+        start = block * 8
+        for index in range(start, start + 8):
+            if good[index]:
+                values[index] = word_values[index]
+                errors[index] = word_errors[index]
+                continue
+            raw = int.from_bytes(np.packbits(rows[index]).tobytes())
+            checked = _checked(raw, allow_fill=True)
+            if checked is not None:
+                word, errors[index] = checked
+                values[index] = int(f"{word >> 11:021b}"[::-1], 2)
+    return values, errors, available
 
 
 def _flex_phases(soft, baud, levels):
@@ -431,12 +469,28 @@ def _flex_phases(soft, baud, levels):
     sign = (soft > 0).astype("u1")
     inner = (abs(soft) < 2 / 3).astype("u1")
     if baud == 1600:
-        streams = (("A", sign), ("C", inner)) if levels == 4 else (("A", sign),)
+        streams = (("A", sign, soft), ("C", inner, soft)) if levels == 4 else (("A", sign, soft),)
     elif levels == 2:
-        streams = zip("AC", (sign[::2], sign[1::2]), strict=True)
+        streams = (
+            ("A", sign[::2], soft[::2]),
+            ("C", sign[1::2], soft[1::2]),
+        )
     else:
-        streams = zip("ABCD", (sign[::2], inner[::2], sign[1::2], inner[1::2]), strict=True)
-    return {name: _flex_words(bits) for name, bits in streams}
+        streams = (
+            ("A", sign[::2], soft[::2]),
+            ("B", inner[::2], soft[::2]),
+            ("C", sign[1::2], soft[1::2]),
+            ("D", inner[1::2], soft[1::2]),
+        )
+    phases = {}
+    for name, bits, symbols in streams:
+        blocks = min(_FLEX_BLOCKS, len(bits) // _FLEX_BLOCK)
+        carrier = []
+        for index in range(blocks):
+            block = symbols[index * _FLEX_BLOCK : (index + 1) * _FLEX_BLOCK]
+            carrier.append(bool(np.count_nonzero(np.abs(block) >= 0.2) >= len(block) // 2))
+        phases[name] = _flex_words(bits, carrier)
+    return phases
 
 
 def _flex_sum(word):
@@ -460,8 +514,80 @@ def _flex_text(words, width, skip):
     return "".join(chars)
 
 
-def _flex_pages(values, frame: dict):
-    """Read independently addressed vectors. Invalid pointers never name payload words."""
+def _flex_pack(words) -> str:
+    return "".join(f"{word:06x}" for word in words)
+
+
+def _flex_address(first, second=None):
+    """Return capcode and service from a checked short or two-word long address."""
+    if first is None:
+        return None
+    if 0x008001 <= first <= 0x1E0000:
+        return first - 0x8000, "S"
+    if second is None:
+        return None
+    if 1 <= first <= 0x008000 and 2064383 <= second <= 2097150:
+        return first + (2097151 - second) * 32768 + 2068480, "L"
+    if 1 <= first <= 0x008000 and 1966081 <= second <= 2031616:
+        return first + (second - 1933312) * 32768 + 2068480, "L"
+    if 2064383 <= first <= 2097150 and 1966081 <= second <= 2031616:
+        return (first - 2064383) + (second - 1867776) * 32768 + 2068479, "L"
+    return None
+
+
+def _flex_missing_reason(indices, available):
+    return "truncated" if any(index >= available for index in indices) else "check_failed"
+
+
+def _flex_chars(words, skip=0):
+    bits = []
+    for word in words:
+        if word is None:
+            return None
+        bits.extend((word >> i) & 1 for i in range(21))
+    chars = []
+    for start in range(skip, len(bits) - 6, 7):
+        value = sum(bit << k for k, bit in enumerate(bits[start : start + 7]))
+        if value == 3:
+            continue
+        chars.append(chr(value) if 32 <= value <= 126 else " ")
+    return "".join(chars)
+
+
+def _flex_hex(data_words) -> str:
+    def nibbles(words):
+        bits = [(word >> bit) & 1 for word in words for bit in range(21)]
+        return "".join(
+            "0123456789ABCDEF"[bits[i] | bits[i + 1] << 1 | bits[i + 2] << 2 | bits[i + 3] << 3]
+            for i in range(0, len(bits) - 3, 4)
+        )
+
+    words = list(data_words)
+    if len(words) > 1 and words[-1] in (0, 0x1FFFFF):
+        return nibbles(words[:-1])
+    text = nibbles(words)
+    if words:
+        last = words[-1]
+        top = (last >> 20) & 1
+        fill_start = 21
+        for bit in range(20, -1, -1):
+            if ((last >> bit) & 1) != top:
+                break
+            fill_start = bit
+        if 0 < fill_start < 21:
+            real_bits = (len(words) - 1) * 21 + fill_start
+            real_nibbles = (real_bits + 3) // 4
+            if real_nibbles < len(text):
+                text = text[:real_nibbles]
+    return text
+
+
+def _flex_pages(values, frame: dict, *, fragments=None, available=None):
+    """Read independently addressed vectors, including long and multipart pages."""
+    if fragments is None:
+        fragments = {}
+    if available is None:
+        available = len(values)
     biw = values[0]
     if biw is None or not _flex_sum(biw):
         return
@@ -469,74 +595,270 @@ def _flex_pages(values, frame: dict):
     end_vectors = vstart + (vstart - astart)
     if not astart < vstart or end_vectors > len(values):
         return
-    for slot in range(astart, vstart):
-        address = values[slot]
-        vector = values[vstart + slot - astart]
-        # This reader handles clear short-address pages. The second word of a
-        # long address is outside the short range, so it cannot shift later pairs.
-        if address is not None and not 0x8001 <= address <= 0x1E0000:
-            continue
+    i, vec_used = astart, 0
+    while i < vstart:
+        slot = i
+        raw_addr = values[i]
+        long = raw_addr is not None and (
+            1 <= raw_addr <= 0x008000 or 0x1F7FFF <= raw_addr <= 0x1FFFFE
+        )
+        if long:
+            if i + 1 >= vstart:
+                i += 2
+                vec_used += 2
+                continue
+            address_info = _flex_address(raw_addr, values[i + 1])
+            i += 2
+            j = vstart + vec_used
+            vec_used += 2
+            if j + 1 >= end_vectors:
+                continue
+            vector, header_extra = values[j], values[j + 1]
+        else:
+            address_info = _flex_address(raw_addr, None) if raw_addr is not None else None
+            i += 1
+            j = vstart + vec_used
+            vec_used += 1
+            if j >= end_vectors:
+                continue
+            vector, header_extra = values[j], None
         item: dict = dict(frame, _slot=slot)
-        if address is not None:
-            item.update(address=f"{address - 0x8000:010}", service="S")
-        if vector is None or (vector not in (0, 0x1FFFFF) and not _flex_sum(vector)):
-            if address is not None:  # unknown vector type: never guess at clear text
-                yield dict(item, _reason="check_failed")
+        if address_info is not None:
+            capcode, service = address_info
+            item.update(address=f"{capcode:010}", service=service)
+        if vector is None:
+            if address_info is not None:
+                yield dict(item, _reason="truncated" if j >= available else "check_failed")
             continue
         if vector in (0, 0x1FFFFF):
             # Tone-only addresses can omit the vector. Require checked fill in
-            # every remaining slot so a missing or broken vector cannot ring.
-            if address is not None and all(
-                word in (0, 0x1FFFFF) for word in values[vstart + slot - astart :]
+            # every remaining vector slot so a missing or broken vector cannot ring.
+            if address_info is not None and all(
+                word in (0, 0x1FFFFF) for word in values[j:end_vectors]
             ):
                 yield dict(item, type="TON", text="", flags="K")
             continue
-        kind = vector >> 4 & 7
-        if kind not in (2, 3, 4, 5, 7):  # including secure (0): never read its payload
+        if not _flex_sum(vector):
+            if address_info is not None:
+                yield dict(item, _reason="check_failed")
             continue
-        if address is None:
+        kind = vector >> 4 & 7
+        if kind == 0:  # secure payload: never read it
+            continue
+        if address_info is None:
             yield dict(item, _reason="check_failed")
+            continue
+        if kind == 1:
+            instruction_type = (vector >> 7) & 7
+            target = (vector >> 10) & 0x7F
+            group_slot = (vector >> 17) & 0xF
+            if instruction_type == 0:
+                text = f"K.GRP slot={group_slot} deliver_frame={target}"
+            elif instruction_type == 1:
+                events = (vector >> 9) & 0x7FF
+                names = (
+                    "traffic_split_ssid",
+                    "traffic_split_nid",
+                    "chan_setup_change",
+                    "new_freq_nid",
+                    "new_freq_ssid",
+                )
+                text = "K.EVT " + (
+                    " ".join(name for bit, name in enumerate(names) if events & (1 << bit))
+                    or "none"
+                )
+            else:
+                text = f"K.RSV type={instruction_type} data=0x{(vector >> 9) & 0x7FF:03X}"
+            yield dict(
+                item,
+                type="INS",
+                text=text,
+                flags="K",
+                instruction_type=instruction_type,
+                target_frame=target,
+                group_slot=group_slot,
+                frame_hex=_flex_pack([vector]),
+            )
             continue
         if kind == 2:
-            if vector >> 7 & 3:  # source, numbered source, or reserved
+            if vector >> 7 & 3:
                 continue
             text = "".join(_FLEX_NUMERIC[vector >> k & 15] for k in (9, 13, 17))
-            yield dict(item, type="NUM" if text.strip() else "TON", text=text.rstrip(), flags="K")
+            yield dict(
+                item,
+                type="NUM" if text.strip() else "TON",
+                text=text.rstrip(),
+                flags="K",
+                frame_hex=_flex_pack([vector]),
+            )
             continue
-        alpha = kind == 5
-        start = vector >> 7 & 127
-        count = vector >> 14 if alpha else 1 + (vector >> 14 & 7)
-        stop = start + count
-        if not end_vectors <= start < stop <= len(values) or (alpha and count < 2):
+        if kind not in (3, 4, 5, 6, 7):
             continue
-        body = values[start:stop]
-        item["type"] = {3: "NUM", 4: "SPN", 5: "ALN", 7: "NNM"}[kind]
-        if kind == 7:
-            if body[0] is None:
-                yield dict(item, _reason="check_failed")
+        if kind in (3, 4, 7):
+            start, count = vector >> 7 & 127, 1 + (vector >> 14 & 7)
+            if start < end_vectors:
                 continue
-            if body[0] & (1 << 9):
+            indices = (
+                [j + 1, *range(start, start + count - 1)]
+                if long
+                else list(range(start, start + count))
+            )
+            if not indices or any(index >= len(values) for index in indices):
+                continue
+            body = [values[index] for index in indices]
+            if kind == 7 and body[0] is not None and body[0] & (1 << 9):
                 continue  # numbered numeric with special display format
-        if alpha and (header := body[0]) is None:
-            yield dict(item, _reason="check_failed")
+            reason = None
+            if None in body:
+                missing = [idx for idx, word in zip(indices, body, strict=True) if word is None]
+                reason = _flex_missing_reason(missing, available)
+            text = _flex_text(body, 4, 10 if kind == 7 else 2)
+            page_type = {3: "NUM", 4: "SPN", 7: "NNM"}[kind]
+            if reason:
+                yield dict(item, type=page_type, text=text, _reason=reason)
+            else:
+                yield dict(
+                    item,
+                    type=page_type,
+                    text=text.rstrip(),
+                    flags="K",
+                    frame_hex=_flex_pack(body),
+                )
             continue
-        if alpha and (header >> 10 & 7) != 6:
-            # This is not an unfragmented message. Do not publish an isolated
-            # fragment as complete text or attach it to another transmission.
+        if kind == 5:
+            start, count = vector >> 7 & 127, vector >> 14 & 0x7F
+            if count < 2 or start < end_vectors:
+                continue
+            if long:
+                stop = start + count - 1
+                if stop > len(values):
+                    continue
+                header = header_extra
+                content_indices = list(range(start, stop))
+            else:
+                stop = start + count
+                if stop > len(values):
+                    continue
+                header = values[start]
+                content_indices = list(range(start + 1, stop))
+            if header is None:
+                reason = "truncated" if (j + 1 if long else start) >= available else "check_failed"
+                yield dict(item, type="ALN", _reason=reason)
+                continue
+            content = [values[index] for index in content_indices]
+            frag, cont, msg_n = (header >> 11) & 3, (header >> 10) & 1, (header >> 13) & 0x3F
+            initial = frag == 3
+            phase = frame.get("routing", "").rsplit(".", 1)[-1]
+            key = (item.get("address"), phase, msg_n)
+            if initial:
+                fragments.pop(key, None)
+            reason = None
+            if None in content:
+                missing = [
+                    index
+                    for index, word in zip(content_indices, content, strict=True)
+                    if word is None
+                ]
+                reason = _flex_missing_reason(missing, available)
+            if initial and not cont:
+                text = _flex_text(content, 7, 7)
+                if reason:
+                    yield dict(item, type="ALN", text=text, _reason=reason)
+                else:
+                    yield dict(
+                        item,
+                        type="ALN",
+                        text=text,
+                        flags="K",
+                        frame_hex=_flex_pack([header, *content]),
+                    )
+                continue
+            if reason:
+                fragments.pop(key, None)
+                continue
+            piece = _flex_chars(content, 7 if initial else 0)
+            if piece is None:
+                fragments.pop(key, None)
+                continue
+            words_here = [header, *content]
+            if cont:
+                if initial:
+                    fragments[key] = {"parts": [piece], "next_f": 0, "words": list(words_here)}
+                else:
+                    entry = fragments.get(key)
+                    if entry is None or entry["next_f"] != frag:
+                        fragments.pop(key, None)
+                        continue
+                    entry["parts"].append(piece)
+                    entry["words"].extend(words_here)
+                    entry["next_f"] = (frag + 1) % 3
+                continue
+            entry = fragments.pop(key, None)
+            if entry is None or entry["next_f"] != frag:
+                continue
+            entry["parts"].append(piece)
+            entry["words"].extend(words_here)
+            yield dict(
+                item,
+                type="ALN",
+                text="".join(entry["parts"]),
+                flags="C",
+                frame_hex=_flex_pack(entry["words"]),
+            )
             continue
-        text = _flex_text(
-            body[1:] if alpha else body, 7 if alpha else 4, 7 if alpha else 10 if kind == 7 else 2
-        )
-        if None in body:
-            yield dict(item, text=text, _reason="check_failed")
+        # kind == 6: binary/hex vector
+        start, count = vector >> 7 & 127, vector >> 14 & 0x7F
+        if start < end_vectors:
+            continue
+        if long:
+            header = header_extra
+            content_indices = list(range(start, start + count - 1))
         else:
-            yield dict(item, text=text if alpha else text.rstrip(), flags="K")
+            if start >= len(values):
+                continue
+            header = values[start]
+            content_indices = list(range(start + 1, start + count))
+        if header is None:
+            reason = "truncated" if (j + 1 if long else start) >= available else "check_failed"
+            yield dict(item, type="HEX", _reason=reason)
+            continue
+        frag, cont = (header >> 13) & 3, (header >> 12) & 1
+        if frag != 3 or cont:
+            continue
+        if not content_indices or any(index >= len(values) for index in content_indices):
+            continue
+        content = [values[index] for index in content_indices]
+        if content[0] is None:
+            reason = _flex_missing_reason([content_indices[0]], available)
+            yield dict(item, type="HEX", _reason=reason)
+            continue
+        hdr2, data_words = content[0], content[1:]
+        if any(word is None for word in data_words):
+            missing = [
+                index
+                for index, word in zip(content_indices[1:], data_words, strict=True)
+                if word is None
+            ]
+            yield dict(item, type="HEX", _reason=_flex_missing_reason(missing, available))
+            continue
+        yield dict(
+            item,
+            type="HEX",
+            text=_flex_hex(data_words),
+            flags="K",
+            blocking=(hdr2 >> 4) & 0xF or 16,
+            display_rtl=bool((hdr2 >> 2) & 1),
+            header_msg=bool((hdr2 >> 3) & 1),
+            status_info=bool((hdr2 >> 8) & 1),
+            frame_hex=_flex_pack([header, *content]),
+        )
 
 
 def _flex(pcm, clock_map):
     reader = Flex()
     pages = defaultdict(list)
     totals = defaultdict(lambda: [0, 0])
+    fragments: dict = {}
     step = CHUNK_SECONDS * AUDIO_RATE
     for pos in range(0, len(pcm), step):
         left = max(0, pos - AUDIO_RATE // 10)
@@ -556,53 +878,61 @@ def _flex(pcm, clock_map):
             data = reader._data(freq, start + 112 * symbol, baud)
             count = _FLEX_BLOCKS * _FLEX_BLOCK * (baud // reader.BAUD)
             period = AUDIO_RATE / baud
-            best, score = {}, (-1, -1, -1)
+            streams = baud // reader.BAUD
+            best, score = {}, (-1, -1, -1, -1)
             for shift in (0, -0.17, 0.17, -0.34, 0.34):
                 first = data + shift * period
-                if first + (count - 1) * period >= freq.sum.size - 1:
+                if first >= freq.sum.size - 1:
                     continue
-                soft = freq.after(hit, first, count, baud)
+                available_symbols = int((freq.sum.size - 1 - first) / period) + 1
+                use_count = min(count, available_symbols)
+                if use_count // streams < _FLEX_BLOCK:
+                    continue
+                soft = freq.after(hit, first, use_count, baud)
                 phases = _flex_phases(soft, baud, levels)
-                # A valid page early in a phase does not prove the frame ended:
-                # silence can slice as checked fill, and noise can hide a cut.
-                tail = soft[-_FLEX_BLOCK * (baud // reader.BAUD) :]
+                tail = soft[-_FLEX_BLOCK * streams :]
                 carrier = np.count_nonzero(abs(tail) >= 0.2) >= len(tail) // 2
                 complete = {
                     name
-                    for name, (v, e) in phases.items()
-                    if carrier
+                    for name, (v, e, avail) in phases.items()
+                    if avail == 88
+                    and carrier
                     and sum(w is not None and not n for w, n in zip(v[-8:], e[-8:], strict=True))
                     >= 4
                 }
                 rank = (
                     len(complete),
-                    sum(len(v) - v.count(None) for v, _ in phases.values()),
-                    -sum(sum(e) for _, e in phases.values()),
+                    sum(
+                        avail - sum(1 for index in range(avail) if values[index] is None)
+                        for values, _, avail in phases.values()
+                    ),
+                    -sum(sum(errors[:avail]) for _, errors, avail in phases.values()),
+                    sum(avail for _, _, avail in phases.values()),
                 )
                 if rank > score:
                     best = {name: (*part, name in complete) for name, part in phases.items()}
                     score = rank
-                if rank == (len(phases), 88 * len(phases), 0):
+                if rank[0] == len(phases) and rank[1] == 88 * len(phases) and rank[2] == 0:
                     break
-            for phase, (values, errors, complete) in best.items():
-                bad = values.count(None)
-                totals[speed][0] += len(values) - bad
+            for phase, (values, errors, available, _complete) in best.items():
+                bad = sum(1 for index in range(available) if values[index] is None)
+                totals[speed][0] += available - bad
                 totals[speed][1] += bad
-                if not complete:
-                    continue
                 t = at / AUDIO_RATE
                 header = {
                     "speed": speed,
                     "levels": levels,
                     "routing": f"{info >> 4 & 15:02}.{info >> 8 & 127:03}.{phase}",
                     "at": float(np.interp(t, *clock_map)) if clock_map else t,
-                    "phase_corrected_words": sum(bool(n) for n in errors),
-                    "phase_corrected_bits": sum(errors),
+                    "phase_corrected_words": sum(bool(n) for n in errors[:available]),
+                    "phase_corrected_bits": sum(errors[:available]),
                     "_phase_bad": bad,
                 }
                 if bad:
                     header["phase_failed_words"] = bad
-                pages[speed].extend(_flex_pages(values, header))
+                pages[speed].extend(
+                    _flex_pages(values, header, fragments=fragments, available=available)
+                )
     return pages, totals
 
 
@@ -705,6 +1035,8 @@ def _read_external(pcm, clock_map, executable, *, stream=None, clip=False):
                 "INS",
                 "SIN",
                 "NNM",
+                "HEX",
+                "BIN",
             ):
                 pending[line.split("|")[2], item["routing"]].append(item)
     if not pages:
@@ -823,7 +1155,7 @@ def _combine(choices, mode):
                 seen.add(key)
 
 
-def flex_clip_text(iq: np.ndarray, rate: int, executable: str) -> tuple[str, ...]:
+def flex_clip_text(iq: np.ndarray, rate: int, executable: str | None) -> tuple[str, ...]:
     """Checked FLEX text in normal IQ from a short clip, without addresses or raw bodies."""
     if len(iq) > rate * CHUNK_SECONDS:
         raise ValueError("FLEX clip exceeds one decoder chunk")
@@ -833,13 +1165,16 @@ def flex_clip_text(iq: np.ndarray, rate: int, executable: str) -> tuple[str, ...
         for pcm, timing in ((fitted, clock_map), (fixed, None)):
             if timing is None and (fitted is fixed or np.array_equal(fitted, fixed)):
                 continue
-            pages, _ = _read_external(pcm, timing, executable, clip=True)
-            variants.append([item for items in pages.values() for item in items])
+            native, _ = _flex(pcm, timing)
+            variants.append([item for items in native.values() for item in items])
+            if executable is not None:
+                pages, _ = _read_external(pcm, timing, executable, clip=True)
+                variants.append([item for items in pages.values() for item in items])
     pages = sorted(_combine(variants, "flex"), key=lambda item: item["at"])
     return tuple(
         item["text"].replace("\0", "\ufffd")
         for item in pages
-        if item["type"] in ("ALN", "NUM") and item["text"]
+        if item.get("_reason") is None and item["type"] in ("ALN", "NUM") and item["text"]
     )
 
 
@@ -1022,9 +1357,6 @@ def _read_cuts(iq, rate, mode, cuts, executable, *, retry_on_tool_failure):
     good = bad = 0
     native_check = "BCH and parity" if mode == "pocsag" else "BCH and header checksums"
     for a, b in cuts:
-        if mode == "flex" and b - a < rate:
-            # One FLEX phase interleaves 88 words across 1.76 seconds.
-            continue
         fitted, compatible = [], []
         for native, prior in _variants(
             iq[a:b], rate, mode, executable, retry_on_tool_failure=retry_on_tool_failure

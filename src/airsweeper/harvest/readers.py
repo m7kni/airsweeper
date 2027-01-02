@@ -92,6 +92,8 @@ MANUAL = {
         "No distinct scan type for this mode.",
     ),
     "listen-auto": "Choose automatic voice search explicitly on ambiguous channels.",
+    "listen-broadcast-fm": "Choose broadcast FM audio explicitly; the scan reads wfm metadata.",
+    "packet-inmarsat-aero-1200": "Choose a known 1200 bit/s Aero channel; the sweep cannot identify it.",
     **dict.fromkeys(
         ("packet-msf60", "packet-dcf77", "packet-tdf162", "packet-dgps"),
         "Choose a single beacon channel. These readers do not identify signals in a sweep.",

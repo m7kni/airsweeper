@@ -451,14 +451,15 @@ class NarrowFm:
 
 class AmVoice:
     name = "am-voice"
-    version = 1
+    version = 2
     scope = "channel"
     types = ("am-voice",)
     needs: tuple[str, ...] = ()
     facts: Mapping[str, Fact] = {"depth": Fact("", 0, 2), "rhythm": RHYTHM}
 
     def wants(self, candidate: Candidate) -> bool:
-        return candidate.width_hz <= 14_000 and candidate.on_air_s >= 0.4
+        # Short bursts add up, but speech needs one continuous span, as for narrow FM.
+        return candidate.width_hz <= 14_000 and candidate.longest_s >= 0.4
 
     def examine(self, subject: Channel, context: Context) -> Iterator[Evidence]:
         found = subject.measurements

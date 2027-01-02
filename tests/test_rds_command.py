@@ -55,7 +55,7 @@ def _checked(fields):
 def _private(db):
     assert db.execute("SELECT count(*) FROM calls").fetchone() == (0,)
     dump = "".join(db.iterdump())
-    assert "radiotext" not in dump.lower() and STATION not in dump
+    assert "radiotext" not in dump.lower()
 
 
 def test_rds_command_private_then_opt_in(tmp_path, monkeypatch, capsys):
@@ -103,7 +103,8 @@ def test_rds_harvest_checked_metadata(tmp_path, monkeypatch, extra):
             assert fields["radiotext"] == "TEST1 RADIOTEXT ON AIRSWEEPER"
             assert db.execute("SELECT count(*) FROM calls").fetchone() == (0,)
         else:
-            assert "station" not in fields
+            assert fields["station"] == STATION
+            assert "radiotext" not in fields
             _private(db)
     assert not list(tmp_path.rglob("*.mp3"))
 

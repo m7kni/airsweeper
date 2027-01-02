@@ -77,6 +77,7 @@ const signals = Array.from({ length: 5003 }, (_, i) => ({
 }));
 signals[0].disputed = true;
 signals[0].suspect = "Receiver offset in five slices";
+signals[0].possible_overload = true;
 signals[1].hint = { label: "Possible tone" };
 const replies = {
   "api/status": { methods: { found: { fixture: "a test method" }, named: { fixture: "a test method" } }, version: "test", signals: { unknown: 5002 }, recordings: {}, parts: [], synthetic: true },
@@ -135,6 +136,7 @@ async function exercise() {
   const visible = (element) => element && !element.hidden && (node || element.getBoundingClientRect().height > 0);
   const change = (input, value) => { input.value = value; input.dispatchEvent(new Event("change")); };
   await until(() => rows().length > 0, "Spectrum signal table did not render");
+  expect(find("tbody").textContent.includes("overload"), "Signal list dropped the clipped-capture overload warning");
   const [low, high] = view.querySelectorAll("input");
   const chart = find(".chart"), canvas = find("canvas");
   // Synthetic events do not have native pointer capture. Deliver the whole gesture to its target.
@@ -152,6 +154,7 @@ async function exercise() {
     if (edge === "left") {
       expect(tip.textContent.includes("disputed") && tip.textContent.includes(signals[0].suspect),
         "Spectrum reading dropped the dispute or receiver doubt");
+      expect(tip.textContent.includes("overload"), "Spectrum reading dropped the clipped-capture overload warning");
     }
     expect(box.left >= left - 0.5 && box.right <= right + 0.5, `${edge}: spectrum tooltip leaves the chart`);
   }

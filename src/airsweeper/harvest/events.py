@@ -11,7 +11,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from compression import zstd
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -50,6 +50,7 @@ ANALOGUE = {
     "short-fm",
     "usb",
     "lsb",
+    "broadcast-fm",
 }
 
 
@@ -105,7 +106,7 @@ def stamp(meta: Meta, channel: Channel, mode: str, decoder: str, delay: float = 
     if origin.tzinfo is None:
         raise ValueError("an offset or Z is required")
     return {
-        "utc": (origin.astimezone(UTC) + timedelta(seconds=at / meta.rate_hz)).isoformat(),
+        "utc": meta.utc_at(at).astimezone(UTC).isoformat(),
         "frequency_hz": channel.candidate.centre_hz,
         "sample_offset": at,
         "mode": mode,
@@ -617,7 +618,7 @@ def _packets(
     elif (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
         from airsweeper import listen_bundled
 
-        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
+        start = meta.utc_at(round(channel.times[0].start * meta.rate_hz))
         raw = listen_bundled.read(
             channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
         )
@@ -1197,7 +1198,7 @@ def _listen_cut(meta: Meta, channel: Channel, path: Path):
     first = channel.times[0].start
     return Cut(
         path.parent / meta.file,
-        datetime.fromisoformat(meta.start) + timedelta(seconds=first),
+        meta.utc_at(round(first * meta.rate_hz)),
         meta.rate_hz,
         meta.centre_hz,
         meta.usable_hz or meta.rate_hz,
@@ -1227,13 +1228,13 @@ def _voice(
     from scipy.signal import resample_poly
 
     from airsweeper import listen, listen_store
+    from airsweeper.listen.analogue import PROFILES
+    from airsweeper.listen.analogue import rate as analogue_rate
     from airsweeper.listen.bank import RATE
     from airsweeper.listen_devices import LISTEN_DEVICES
 
     family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
-    rate = registered if family == "amateur" else RATE
-    if mode == "broadcast-fm":
-        raise ValueError("broadcast FM is metadata only")
+    rate = analogue_rate(mode) if mode in PROFILES else registered if family == "amateur" else RATE
     hz = channel.candidate.centre_hz
     cut = _listen_cut(meta, channel, path)
     factor = math.gcd(channel.rate_hz, rate)
@@ -1252,8 +1253,23 @@ def _voice(
             call_iq = resample_poly(calling_context.iq, up, down).astype(np.complex64, copy=False)
             call_cut = _listen_cut(meta, calling_context, path)
         for row in calling.messages(call_iq, call_cut, hz):
-            row["decoded"].pop("frame_hex", None)
-            yield "messages", row
+            fields = row.get("decoded", {})
+            if (
+                fields.get("position_format")
+                and fields.get("latitude") is not None
+                and fields.get("longitude") is not None
+            ):
+                yield (
+                    "positions",
+                    {
+                        **row,
+                        "format": fields["position_format"],
+                        "latitude": fields["latitude"],
+                        "longitude": fields["longitude"],
+                    },
+                )
+            else:
+                yield "messages", row
         for row in tones.messages(iq, cut, hz, dtmf=False):
             yield "messages", partial_event(row)
     if mode == FM_SIGNALLING:

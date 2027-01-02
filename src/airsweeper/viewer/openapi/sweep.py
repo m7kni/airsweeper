@@ -72,7 +72,16 @@ SCHEMAS = {
         covered=nullable(I),
         duty=_LEVEL,
         levels={"type": "object", "additionalProperties": _LEVEL},
-        optional={"disputed": B, "suspect": nullable(S), "capped": B, "hint": nullable(S)},
+        optional={
+            "disputed": B,
+            "rivals": arr(S)
+            | {"description": "Competing type names when the merged identification is disputed."},
+            "suspect": nullable(S),
+            "capped": B,
+            "hint": nullable(S),
+            "possible_overload": B
+            | {"description": "Every saved observation came from a clipped capture."},
+        },
     ),
     "SweepSource": obj(
         recording=I,

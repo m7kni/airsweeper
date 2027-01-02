@@ -234,6 +234,22 @@ class Examiner:
             self.step("parallel")
         return [item for d in wanted for item in found[d.name]]
 
+    def _slice_checkpoint(self, detector: Detector) -> Callable[[], bool]:
+        """Stop a long slice search at the deadline, reporting progress once a second."""
+        reported = time.monotonic()
+
+        def checkpoint() -> bool:
+            nonlocal reported
+            now = time.monotonic()
+            if now >= self.deadline:
+                return False
+            if now - reported >= 1:
+                self.step(f"detector:{detector.name}")
+                reported = now
+            return True
+
+        return checkpoint
+
     def slice_step(
         self, survey: Survey, found: list[Candidate]
     ) -> tuple[list[Candidate], dict[int, list[Finding]]]:
@@ -245,7 +261,14 @@ class Examiner:
             if detector.scope != "slice":
                 continue
             wanted = tuple(c for c in found if detector.wants(c))
-            for finding in self.ask(detector, SliceSubject(survey, wanted, self.reader)):
+            subject = SliceSubject(
+                survey,
+                wanted,
+                self.reader,
+                checkpoint=self._slice_checkpoint(detector),
+                all_candidates=tuple(found),
+            )
+            for finding in self.ask(detector, subject):
                 target = finding.evidence.candidate if finding.evidence else None
                 if target is None:
                     continue
@@ -265,7 +288,7 @@ class Examiner:
         self, found: list[Candidate], findings: dict[int, list[Finding]], burst_row_s: float
     ) -> set[int]:
         """Candidates that are only a piece of a wide signal."""
-        wide: list[tuple[Candidate, list[Span] | None]] = []
+        wide: list[tuple[Candidate, list[Span]]] = []
         for owner in found:
             types = {
                 f.evidence.type
@@ -275,14 +298,11 @@ class Examiner:
                 and f.evidence.certainty >= Certainty.MEASURED
             }
             if types:
-                # The survey times are coarser than the IEEE 802.15.4 sample clock.
-                bursts = (
-                    candidates.merge_spans(
-                        [Span(s.start - burst_row_s, s.stop + burst_row_s) for s in owner.spans],
-                        0.0,
-                    )
-                    if types == {"ieee802154"}
-                    else None
+                # The survey times are coarser than a detector's sample clock, so allow
+                # one survey row at either end when matching its fragments in time.
+                bursts = candidates.merge_spans(
+                    [Span(s.start - burst_row_s, s.stop + burst_row_s) for s in owner.spans],
+                    0.0,
                 )
                 wide.append((owner, bursts))
         max_missed = IEEE802154_MAX_FRAME_S + 2 * burst_row_s
@@ -295,12 +315,12 @@ class Examiner:
                 if (
                     overlap > 0.5 * c.width_hz
                     and c.peak_db < w.peak_db + 10
-                    and overlap_s(c.spans, w.spans)
+                    and overlap_s(c.spans, bursts)
                 ):
                     # Search can join a gap signal and a coincident fragment in one candidate.
                     # Keep sustained unexplained activity, but allow a missed frame: long
                     # recordings are only sampled for synchronisation.
-                    if bursts is not None and any(
+                    if any(
                         s.seconds > max_missed and s.seconds - overlap_s((s,), bursts) > max_missed
                         for s in c.spans
                     ):
@@ -509,7 +529,16 @@ class Examiner:
         inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
-        protected = {index for index, rows in findings.items() if self._own(rows)}
+        sidebands = {
+            index: level
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index, level in row.evidence.sidebands.items()
+        }
+        # Matched sidebands still get channel checks, so a stronger independent
+        # signal can prove itself before the reader sideband is hidden.
+        protected = {index for index, rows in findings.items() if self._own(rows)} | set(sidebands)
         inside |= candidates.companions(
             [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
         )
@@ -585,12 +614,10 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         inside |= self._paired_duplicates(found, findings, paired_checks, inside)
-        sidebands = {
-            index: level
-            for rows in findings.values()
-            for row in rows
-            if isinstance(row.evidence, Inventory)
-            for index, level in row.evidence.sidebands.items()
+        # A matched mirror of the reader modulation is a piece of the reader,
+        # unless channel checks or another detector proved it is its own signal.
+        inside |= {
+            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
         }
         self.step("naming")
         observations = []

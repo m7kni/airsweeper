@@ -6,10 +6,11 @@ import numpy as np
 import pytest
 
 from airsweeper.model import Certainty
+from airsweeper.synth import generators
 from airsweeper.synth.dect import RATE, beacons
-from airsweeper.synth.scene import resample
+from airsweeper.synth.scene import Placement, resample
 from airsweeper.trial import examine_iq
-from tests.harness import assert_named, evidence
+from tests.harness import analyse, assert_named, evidence
 
 
 @pytest.mark.parametrize("snr", [10, 20])
@@ -83,3 +84,52 @@ def test_only_short_fixed_part_sync_on_repeated_frames() -> None:
     pair = beacons(rng, seconds)
     pair[RATE // 50 :] = 0
     assert not found(pair)
+
+
+@pytest.mark.parametrize("start", [0.25, 1.2], ids=["after-first-block", "after-one-second"])
+def test_delayed_beacon_train_is_found(start: float) -> None:
+    hz = 1_881_792_000
+    seconds = start + 0.35
+    observations = analyse(
+        [Placement(generators()["dect"], hz, 24, start, 0.35)],
+        hz,
+        seconds,
+        rate_hz=RATE,
+    )
+    matches = [o for o in observations if o.named.type == "dect"]
+    assert matches, "delayed DECT beacon train was not named"
+    (base,) = matches
+    assert base.named.certainty == Certainty.MEASURED
+    spans = base.candidate.spans
+    assert len(spans) >= 3
+    assert spans[0].start >= start
+    assert spans[-1].stop <= seconds
+    hit = evidence(base, "dect")
+    assert hit and hit.facts == {"beacons": len(spans)}
+    assert not any(o.named.type == "ook-device" and not o.inside for o in observations), (
+        "delayed DECT fragments named as on-off keying"
+    )
+
+
+def test_two_trains_in_one_window_are_both_retained() -> None:
+    rng = np.random.default_rng(7)
+    hz = 1_881_792_000
+    seconds = 0.5
+    whole = beacons(rng, seconds)
+    first = np.flatnonzero(whole)[0] / RATE
+    keep = np.zeros(whole.size, dtype=bool)
+    offsets = (0.0, 0.01, 0.02, 0.30, 0.31, 0.32)
+    for offset in offsets:
+        start = round((first + offset) * RATE)
+        keep[start : start + round(0.0002 * RATE)] = True
+    iq = whole * keep
+    iq += 0.04 * (rng.standard_normal(iq.size) + 1j * rng.standard_normal(iq.size))
+
+    observations = examine_iq(iq, hz, RATE, ["dect"])
+    (base,) = (o for o in observations if o.named.type == "dect")
+    spans = base.candidate.spans
+    assert len(spans) == len(offsets)
+    for span, offset in zip(spans, offsets, strict=True):
+        assert span.start == pytest.approx(first + offset, abs=2e-6)
+    hit = evidence(base, "dect")
+    assert hit and hit.facts == {"beacons": len(spans)}
