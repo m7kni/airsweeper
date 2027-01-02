@@ -613,3 +613,123 @@ def test_sequence_totals_distinguish_counts_from_final_indices(world: World) -> 
     ]
     assert _item(client, orb_keys[2][0], orb_keys[2][1])["sequence"]["gaps"] == []
     assert _item(client, orb_keys[5][0], orb_keys[5][1])["sequence"]["gaps"] == []
+
+
+def test_numbered_messages_flag_missing_initial_parts_without_breaking_hops_or_assembled_rows(
+    world: World,
+) -> None:
+    rec = data.Recording("seq-leading", "EX-Seq-Lead", data.EMPTY_HOUR, data.SENSOR)
+    # Zero-based ORBCOMM message missing initial part 0 (only parts 1 and 2 observed).
+    for second, part, last in ((1, 1, False), (2, 2, True)):
+        rec.heard(
+            "orbcomm",
+            second,
+            decoded={"variant": "message", "message_id": 77, "part": part, "last": last},
+        )
+    # One-based numbered message missing initial part 1 (parts 2 and 3 of 3), and another missing
+    # both initial part 1 and trailing part 4 (parts 2 and 3 of 4).
+    dev_party = [{"scheme": "example", "value": "EX-LEAD", "role": "device"}]
+    for second, part in ((10, 2), (11, 3)):
+        rec.heard(
+            "x3d",
+            second,
+            decoded={"type": "Standard", "msg_id": 301, "part": part, "parts": 3},
+            parties=dev_party,
+        )
+    for second, part in ((20, 2), (21, 3)):
+        rec.heard(
+            "x3d",
+            second,
+            decoded={"type": "Standard", "msg_id": 302, "part": part, "parts": 4},
+            parties=dev_party,
+        )
+    # Hop observations starting at hop 2 must not report a missing hop 1.
+    mesh_party = [{"scheme": "meshtastic", "value": "EX-HOP-SRC", "role": "sender"}]
+    for second, hop_limit in ((30, 3), (31, 2)):
+        rec.heard(
+            "meshtastic",
+            second,
+            decoded={
+                "type": "PHY frame",
+                "source": "EX-HOP-SRC",
+                "packet_id": 88,
+                "hop_start": 4,
+                "hop_limit": hop_limit,
+            },
+            parties=mesh_party,
+        )
+    # Assembled Inmarsat-C rows:
+    # 1) Missing packet 0 in packet_numbers ([1, 2]) flags leading [0].
+    # 2) Complete row without packet_numbers (only final packet_sequence_number=2 of 3) stays empty.
+    # 3) Incomplete [0] alongside complete [0, 1, 2] stays empty (no bogus interior gap).
+    inm_parties = [
+        {"scheme": "inmarsat-mes", "value": "EX-MES2", "role": "receiver"},
+        {"scheme": "inmarsat-les", "value": "1:5", "role": "sender"},
+    ]
+    for second in (40, 41):
+        rec.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 91,
+                "number_of_packets": 3,
+                "packet_numbers": [1, 2],
+                "packet_sequence_number": 2,
+                "incomplete": True,
+            },
+            parties=inm_parties,
+        )
+    for second in (50, 51):
+        rec.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 92,
+                "number_of_packets": 3,
+                "packet_sequence_number": 2,
+            },
+            parties=inm_parties,
+        )
+    for second, numbers, pos in ((60, [0], 0), (61, [0, 1, 2], 2)):
+        rec.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 93,
+                "number_of_packets": 3,
+                "packet_numbers": numbers,
+                "packet_sequence_number": pos,
+            },
+            parties=inm_parties,
+        )
+    load(world, rec)
+    client = world.browser()
+
+    orb_keys = _keys(world, "EX-Seq-Lead", "orbcomm")
+    assert _item(client, orb_keys[0][0], orb_keys[0][1])["sequence"]["gaps"] == [
+        {"after": None, "before": 1, "missing": [0]}
+    ]
+
+    x3d_keys = _keys(world, "EX-Seq-Lead", "x3d")
+    assert _item(client, x3d_keys[0][0], x3d_keys[0][1])["sequence"]["gaps"] == [
+        {"after": None, "before": 2, "missing": [1]}
+    ]
+    assert _item(client, x3d_keys[2][0], x3d_keys[2][1])["sequence"]["gaps"] == [
+        {"after": None, "before": 2, "missing": [1]},
+        {"after": 3, "before": None, "missing": [4]},
+    ]
+
+    mesh_keys = _keys(world, "EX-Seq-Lead", "meshtastic")
+    mesh_seq = _item(client, mesh_keys[0][0], mesh_keys[0][1])["sequence"]
+    assert [entry["position"] for entry in mesh_seq["entries"]] == [2, 3]
+    assert mesh_seq["gaps"] == []
+
+    inm_keys = _keys(world, "EX-Seq-Lead", "inmarsat-c")
+    assert _item(client, inm_keys[0][0], inm_keys[0][1])["sequence"]["gaps"] == [
+        {"after": None, "before": 1, "missing": [0]}
+    ]
+    assert _item(client, inm_keys[2][0], inm_keys[2][1])["sequence"]["gaps"] == []
+    assert _item(client, inm_keys[4][0], inm_keys[4][1])["sequence"]["gaps"] == []

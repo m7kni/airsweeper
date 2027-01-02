@@ -1324,9 +1324,11 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "message_reference_number",
         "label": "Message reference",
         "position": ("packet_sequence_number", "packet_number", "sequence", "block"),
+        "positions": ("packet_numbers",),
         "count": ("number_of_packets", "blocks"),
         "final": (),
         "start": 0,
+        "assembled": True,
         "device": (),
         "position_label": "Block",
     },
@@ -1334,6 +1336,7 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "message_id",
         "label": "Message ID",
         "position": ("part", "packet_number", "packet_sequence_number", "sequence"),
+        "positions": ("packet_numbers",),
         "count": ("number_of_packets",),
         "final": ("last",),
         "start": 1,
@@ -1344,6 +1347,7 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "msg_id",
         "label": "Message ID",
         "position": ("part", "segment", "block", "sequence"),
+        "positions": (),
         "count": ("blocks", "total", "parts", "number_of_packets"),
         "final": (),
         "start": 1,
@@ -1393,6 +1397,22 @@ def _field_scalar(fields: Any, name: str) -> Any:
         level = fields.get(inner)
         if isinstance(level, dict) and (found := _scalar(level.get(name))) is not None:
             return found
+    return None
+
+
+def _field_ints(fields: Any, name: str) -> list[int] | None:
+    if not isinstance(fields, dict):
+        return None
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        value = level.get(name)
+        if (
+            isinstance(value, list)
+            and value
+            and all(isinstance(one, int) and not isinstance(one, bool) for one in value)
+        ):
+            return value
     return None
 
 
@@ -1573,13 +1593,43 @@ def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
     return None
 
 
+def _sequence_covered(
+    spec: dict[str, Any], rows: list[dict[str, Any]], entries: list[dict[str, Any]]
+) -> tuple[list[int], bool]:
+    """Sorted positions covered by the rows, and whether every positioned row gave an explicit list."""
+    covered: set[int] = set()
+    any_listed = False
+    unlisted_position = False
+    for row, entry in zip(rows, entries, strict=True):
+        found: list[int] | None = None
+        for name in spec.get("positions", ()):
+            if (found := _field_ints(row["fields"], name)) is not None:
+                break
+        if found is not None:
+            any_listed = True
+            covered.update(found)
+        elif entry["position"] is not None:
+            unlisted_position = True
+            covered.add(entry["position"])
+    return sorted(covered), any_listed and not unlisted_position
+
+
+def _sequence_start(spec: dict[str, Any], protocol: str, positions: list[int]) -> int | None:
+    if "start" not in spec:
+        return None
+    start = _SEQUENCE_START.get((protocol, spec["field"]), spec["start"])
+    if 0 in positions:
+        return 0
+    return start
+
+
 def _sequence_end(
     spec: dict[str, Any], protocol: str, get: Any, positions: list[int]
 ) -> int | None:
     """Last valid position index for this sequence, respecting zero-based counts."""
-    start = _SEQUENCE_START.get((protocol, spec["field"]), spec.get("start", 1))
-    if 0 in positions:
-        start = 0
+    start = _sequence_start(spec, protocol, positions)
+    if start is None:
+        return None
     for name in spec["final"]:
         value = _scalar(get(name))
         if isinstance(value, int) and not isinstance(value, bool) and value >= start:
@@ -1610,11 +1660,32 @@ def _increasing_gaps(positions: list[int]) -> list[dict[str, Any]]:
 
 
 def _sequence_gaps(
-    spec: dict[str, Any], protocol: str, entries: list[dict[str, Any]]
+    spec: dict[str, Any],
+    protocol: str,
+    entries: list[dict[str, Any]],
+    covered: list[int],
+    *,
+    listed: bool,
 ) -> list[dict[str, Any]]:
-    positions = [one["position"] for one in entries if one["position"] is not None]
     if spec["field"] not in _COUNTER_FIELDS:
-        return _increasing_gaps(sorted(set(positions)))
+        gaps: list[dict[str, Any]] = []
+        start = _sequence_start(spec, protocol, covered)
+        if (
+            start is not None
+            and covered
+            and (not spec.get("assembled") or listed)
+            and 0 < covered[0] - start <= 100
+        ):
+            gaps.append(
+                {
+                    "after": None,
+                    "before": covered[0],
+                    "missing": list(range(start, covered[0])),
+                }
+            )
+        gaps.extend(_increasing_gaps(covered))
+        return gaps
+    positions = [one["position"] for one in entries if one["position"] is not None]
     modulus = _COUNTER_MODULUS.get((protocol, spec["field"]))
     gaps: list[dict[str, Any]] = []
     for previous, following in itertools.pairwise(positions):
@@ -1738,8 +1809,9 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
         ):
             continue
         rows.append(one)
+    ordered = sorted(rows, key=lambda row: (row["t"], row["key"]))
     entries: list[dict[str, Any]] = []
-    for one in sorted(rows, key=lambda row: (row["t"], row["key"])):
+    for one in ordered:
         fields = one["fields"]
         snr = one["snr_db"]
         entries.append(
@@ -1756,13 +1828,13 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
         )
     if len(entries) < 2:
         return None
-    positions = sorted({one["position"] for one in entries if one["position"] is not None})
-    gaps = _sequence_gaps(spec, row["protocol"], entries)
+    covered, listed = _sequence_covered(spec, ordered, entries)
+    gaps = _sequence_gaps(spec, row["protocol"], entries, covered, listed=listed)
     end = _sequence_end(
-        spec, row["protocol"], lambda name: _field_scalar(item.row["fields"], name), positions
+        spec, row["protocol"], lambda name: _field_scalar(item.row["fields"], name), covered
     )
-    if end is not None and positions and max(positions) < end:
-        after = max(positions)
+    if end is not None and covered and covered[-1] < end:
+        after = covered[-1]
         missing = list(range(after + 1, min(end, after + 100) + 1))
         if missing:
             gaps.append({"after": after, "before": None, "missing": missing})

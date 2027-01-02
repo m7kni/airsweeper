@@ -1888,3 +1888,45 @@ test("collapsed burst rows keep search grouping headings and item counts", async
     document.body.replaceChildren();
   }
 });
+
+test("related sequence renders leading gaps once even when repeated or before an assembled position", async () => {
+  const sequence = (await load("panel/sequence.js")).default;
+  const render = (seq) => sequence.render(
+    { key: "k1", rec: "r1" },
+    { load: async () => ({ sequence: seq }) },
+  );
+
+  const matched = await render({
+    field: "message_id",
+    label: "Message ID",
+    value: 77,
+    position_label: "Part",
+    window_seconds: 60,
+    truncated: false,
+    entries: [
+      { key: "k1", recording: "r1", t: "2025-01-01T00:00:01Z", snr_db: 12, position: 1, current: true },
+      { key: "k2", recording: "r2", t: "2025-01-01T00:00:02Z", snr_db: 14, position: 1, current: false },
+    ],
+    gaps: [{ after: null, before: 1, missing: [0] }],
+  });
+  const matchedItems = [...matched.querySelectorAll("li")].map((li) => li.textContent);
+  assert.equal(matchedItems.filter((text) => text.includes("Missing part 0")).length, 1);
+  assert.ok(matchedItems[0].includes("Missing part 0"));
+
+  const assembled = await render({
+    field: "message_reference_number",
+    label: "Message reference",
+    value: 91,
+    position_label: "Block",
+    window_seconds: 60,
+    truncated: false,
+    entries: [
+      { key: "m1", recording: "r1", t: "2025-01-01T00:00:01Z", snr_db: 12, position: 2, current: true },
+      { key: "m2", recording: "r2", t: "2025-01-01T00:00:02Z", snr_db: 14, position: 2, current: false },
+    ],
+    gaps: [{ after: null, before: 1, missing: [0] }],
+  });
+  const assembledItems = [...assembled.querySelectorAll("li")].map((li) => li.textContent);
+  assert.equal(assembledItems.filter((text) => text.includes("Missing block 0")).length, 1);
+  assert.ok(assembledItems[0].includes("Missing block 0"));
+});

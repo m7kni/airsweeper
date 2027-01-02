@@ -11,13 +11,20 @@ export default {
     const found = await about(item, ctx);
     if (!found?.sequence) return null;
     const seq = found.sequence;
-    const gapBefore = new Map(seq.gaps.filter((gap) => gap.before !== null).map((gap) => [gap.before, gap]));
+    const seen = new Set(seq.entries.map((entry) => entry.position).filter((pos) => pos !== null));
+    const leading = seq.gaps.filter((gap) => gap.before !== null && !seen.has(gap.before));
+    const gapBefore = new Map(
+      seq.gaps.filter((gap) => gap.before !== null && seen.has(gap.before)).map((gap) => [gap.before, gap]),
+    );
     const trailing = seq.gaps.filter((gap) => gap.before === null);
     const gapText = (gap) => `Missing ${seq.position_label.toLowerCase()} ${gap.missing.join(", ")}`;
     const gap = (one) => h("li", { class: "sequence-gap" }, badge(gapText(one), { icon: "warn", tone: "bad" }));
-    const entries = [];
+    const entries = leading.map(gap);
     for (const entry of seq.entries) {
-      if (entry.position !== null && gapBefore.has(entry.position)) entries.push(gap(gapBefore.get(entry.position)));
+      if (entry.position !== null && gapBefore.has(entry.position)) {
+        entries.push(gap(gapBefore.get(entry.position)));
+        gapBefore.delete(entry.position);
+      }
       const parts = [
         entry.position !== null ? `${seq.position_label} ${entry.position}` : null,
         full(entry.t),
