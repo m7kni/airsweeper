@@ -1557,6 +1557,9 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
             },
         )
         ids = [one["id"] for one in batch]
+        # Device fields scope the stream, and when they are absent the scope can still fall
+        # back to the current item's party (for example X3D msg_id with a device party).
+        load_parties = bool(spec["device"]) or current_party is not None
         party_rows = (
             await _all(
                 conn,
@@ -1564,7 +1567,7 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
                 JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
                 {"ids": ids},
             )
-            if ids and spec["device"] and current_scope
+            if ids and current_scope and load_parties
             else []
         )
         parties: dict[int, list[dict[str, Any]]] = {}

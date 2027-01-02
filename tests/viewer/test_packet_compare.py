@@ -290,6 +290,33 @@ def test_orbcomm_counter_sequences_scope_to_satellite_and_channel(world: World) 
     assert found["gaps"] == [{"after": 1, "before": 4, "missing": [2, 3]}]
 
 
+def test_x3d_msg_id_sequence_loads_candidate_parties(world: World) -> None:
+    rec = data.Recording("sequence-x3d-party", "EX-Seq-X3D", data.EMPTY_HOUR, data.SENSOR)
+    first_party = [{"scheme": "rtl433/DeltaDore-X3D", "value": "EX-X3D-A", "role": "device"}]
+    other_party = [{"scheme": "rtl433/DeltaDore-X3D", "value": "EX-X3D-B", "role": "device"}]
+    for second, party, msg_no in ((1, first_party, 1), (2, first_party, 2), (1.5, other_party, 3)):
+        rec.heard(
+            "x3d", second,
+            decoded={
+                "type": "Standard", "model": "DeltaDore-X3D", "subtype": "Standard",
+                "msg_id": 7, "msg_no": msg_no, "frame_hex": "aabbccdd",
+            },
+            parties=party,
+        )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-X3D", "x3d")
+    assert len(keys) == 3
+    first, other, second = keys
+    found = _item(client, first[0], first[1])["sequence"]
+    assert found is not None
+    assert found["field"] == "msg_id"
+    assert found["value"] == 7
+    assert [entry["key"] for entry in found["entries"]] == [first[0], second[0]]
+    assert [entry["current"] for entry in found["entries"]] == [True, False]
+    assert other[0] not in [entry["key"] for entry in found["entries"]]
+
+
 def test_device_sequence_ignores_nearby_frames_from_other_devices(world: World) -> None:
     rec = data.Recording("sequence-crowded", "EX-Seq-Crowded", data.EMPTY_HOUR, data.SENSOR)
     party = [{"scheme": "bidcos", "value": "EX-CTR-A", "role": "device"}]
