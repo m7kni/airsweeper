@@ -91,8 +91,6 @@ def test_ac1_default_key_wmbus_meter_is_open_and_measured(world: World) -> None:
         decoded={
             "type": "link and transport header only",
             "security_mode": 3,
-            "protected": True,
-            "encrypted": True,
             "complete": True,
         },
         parties=[sealed],
@@ -135,12 +133,21 @@ def test_ac1_default_key_wmbus_meter_is_open_and_measured(world: World) -> None:
             value,
             "measured",
         )
+        assert meter["last_measured"].get("protection") == "default_key"
         assert [row["reading_state"] for row in found["recent"]] == ["measured"]
+        assert {row.get("protection") for row in found["recent"]} == {"default_key"}
 
     sealed_found = ask(client, "devices", tab="meters", device="wmbus::EX-Sealed-Meter")
     [sealed_meter] = sealed_found["devices"]
     assert sealed_meter["last_heard"].get("protection") == "encrypted"
     assert [row["reading_state"] for row in sealed_found["recent"]] == ["encrypted"]
+    assert {row.get("protection") for row in sealed_found["recent"]} == {"encrypted"}
+    sealed_item = ask(
+        client,
+        f"items/{by_second[20]['key']}",
+        recording=by_second[20]["recording"],
+    )
+    assert (sealed_item["encrypted"], sealed_item["protection"]) == (True, "encrypted")
 
 
 def test_ac2_header_only_encrypted_item_keeps_clear_outer_headers(world: World) -> None:
