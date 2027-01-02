@@ -343,7 +343,11 @@ export default {
         status.textContent = "There is no sound to play.";
         return;
       }
-      const first = Math.max(0, calls.findIndex((call) => from && same(itemOf(call), itemOf(from))));
+      const first = from ? calls.findIndex((call) => same(itemOf(call), itemOf(from))) : 0;
+      if (first < 0) {
+        status.textContent = "There is no sound to play.";
+        return;
+      }
       const detail = { calls: calls.map((call) => ({ ...itemOf(call), t: call.t, seconds: call.seconds, who: called(call.speaker) })), start: first, prefer: !audition };
       if (!document.dispatchEvent(new CustomEvent("viewer:play", { cancelable: true, detail }))) return;
       queue = calls;
@@ -579,13 +583,15 @@ export default {
         const speaker = called(call.speaker);
         const colour = speaker ? colours.get(speaker) || 1 : 0;
         const active = Boolean(current && same(itemOf(current), itemOf(call)));
+        const audible = call.audio === "stored";
         const node = button("", () => {
           const row = list.querySelector(`[data-call="${call.key}"]`);
           row?.scrollIntoView({ block: "nearest" });
-          play(call);
+          if (audible) play(call);
         }, { cls: `timeline-seg voice-${colour}`, name: `timeline ${call.key}`, pressed: active,
           aria: `${speaker || "Call"} at ${time(call.t)}, ${seconds(call.seconds || 0)}`,
-          tip: `${speaker || "Call"} at ${time(call.t)}. Play this turn` });
+          tip: audible ? `${speaker || "Call"} at ${time(call.t)}. Play this turn`
+            : `${speaker || "Call"} at ${time(call.t)}. No sound to play` });
         node.style.left = `${((start - from) / span) * 100}%`;
         node.style.width = `${Math.max(1.5, ((end - start) / span) * 100)}%`;
         node.dataset.call = call.key;
