@@ -9,8 +9,8 @@ from airsweeper.viewer import content, refresh
 from airsweeper.viewer.media.hidden import CARRIER
 from airsweeper.viewer.refresh.summaries import PARTIES
 
-STEP = "devices-v4"
-PREVIOUS = "devices-v3"
+STEP = "devices-v5"
+PREVIOUS = "devices-v4"
 # These are stored protocol, scheme and role names, not labels inferred from payloads.
 # Some schemes (such as eui64) are shared with traffic that is not device telemetry.
 DEVICE_ROLES = """(VALUES
@@ -22,7 +22,10 @@ DEVICE_ROLES = """(VALUES
     ('lorawan','lorawan','sender'),('lorawan','lorawan','receiver'),('lorawan','eui64','sender'),
     ('meshtastic','meshtastic','sender'),('lora','meshtastic','sender'),
     ('lora','lorawan','sender'),('lora','lorawan','receiver'),('lora','eui64','sender'),
-    ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender')
+    ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender'),
+    ('ble-adv','ble-addr','sender'),('meshcore','meshcore','sender'),
+    ('ieee802154','eui64','sender'),('ieee802154','802.15.4-short','sender'),
+    ('dect','dect-rfpi','sender')
 ) AS roles(protocol,scheme,role)"""
 PROTOCOLS = f"SELECT protocol FROM {DEVICE_ROLES}"
 EXTRA_DEVICE = f"""EXISTS (SELECT FROM {DEVICE_ROLES}

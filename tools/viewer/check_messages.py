@@ -133,7 +133,11 @@ def tuning(page: Page, viewer: Viewer, recording: str, keys: dict[int, str]) -> 
     visit(page, viewer, f"#/messages?recording={recording}")
     page.get_by_role("link", name="Pager messages only").click()
     until(page, "() => new URLSearchParams(location.hash.split('?')[1]).has('type')")
-    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["type"] == ["pocsag", "flex"]
+    assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["type"] == [
+        "pocsag",
+        "flex",
+        "ermes",
+    ]
     apply(page, Check="passed", Function="1", **{"Speed (baud)": "1200", "Corrected bits": "0"})
     assert listed(page, 1) == [(keys[6], recording)]
     row = page.get_by_role("table", name="Messages", exact=True).get_by_role("row").last

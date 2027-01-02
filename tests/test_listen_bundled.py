@@ -26,16 +26,17 @@ def test_rds_transfer_metadata_only(tmp_path, monkeypatch):
         "open_data_app": {"data": [1, 2, 3]},
     }
     _tool(tmp_path, "redsea", f"print({json.dumps(record)!r})")
-    [row] = _decode(tmp_path, iq, "rds2", 480000).observations
-    assert row["check"] is None
+    [row] = _decode(tmp_path, iq, "rds2", 480000).messages
+    assert row["check"] == "RDS block checks and offset sequence" and row["passed"] is True
     fields = row["decoded"]
     assert fields == {
         "stream": 2,
         "type": "rds2",
         "transfer_bytes": 100,
-        "certainty": "measured",
+        "certainty": "decoded",
         "timing": "window",
         "group": "C",
+        "rft": {"file_info": {"size": 100}},
     }
     _tool(tmp_path, "redsea", "print('not a group')")
     with pytest.raises(ReaderError, match="invalid redsea"):
@@ -62,14 +63,15 @@ def test_rds_public_service_fields(tmp_path, monkeypatch):
         f"print({json.dumps(record)!r})\nprint({json.dumps(damaged)!r})",
     )
     batch = _decode(tmp_path, iq, "rds2", 480000)
-    assert not batch.messages and not batch.positions
-    first, second = batch.observations
-    assert first["check"] is None
+    assert not batch.positions
+    first, second = batch.messages
+    assert first["check"] == "RDS block checks and offset sequence"
+    assert second["check"] == "RDS block checks and offset sequence"
     common = {
         "type": "rds2",
         "stream": 0,
         "group": "0A",
-        "certainty": "measured",
+        "certainty": "decoded",
         "timing": "window",
         "programme_code": "0x0123",
     }
@@ -186,10 +188,10 @@ def test_offline_reader_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(args) == 0
     assert "discard" not in capsys.readouterr().out
     with closing(sqlite3.connect(db)) as pg:
-        [(raw,)] = pg.execute("SELECT fields FROM observations WHERE protocol='rds2'")
+        [(raw,)] = pg.execute("SELECT fields FROM messages WHERE protocol='rds2'")
         assert "discard" not in raw
         assert json.loads(raw)["decoded"]["stream"] == 1
-        assert not pg.execute("SELECT 1 FROM messages").fetchall()
+        assert not pg.execute("SELECT 1 FROM observations").fetchall()
 
 
 def test_modem_counts_only(tmp_path, monkeypatch):
@@ -269,7 +271,7 @@ def test_redsea_structured_rds_fields(tmp_path, monkeypatch):
         for group, item in output
     )
     _tool(tmp_path, "redsea", f"print({encoded!r})")
-    rows = _decode(tmp_path, iq, "rds2", 480000).observations
+    rows = _decode(tmp_path, iq, "rds2", 480000).messages
     assert len(rows) == len(output)
     decoded = [row["decoded"] for row in rows]
     assert decoded[0]["text"] == "INVENTED RADIOTEXT" and decoded[0]["rt_ab"] == "A"
@@ -281,6 +283,117 @@ def test_redsea_structured_rds_fields(tmp_path, monkeypatch):
     assert decoded[7]["tmc_id"] == 7
     assert decoded[8]["tp"] is True and decoded[8]["ta"] is False and decoded[8]["is_music"] is True
     assert decoded[8]["af_khz"] == [88100, 99900]
-    assert all(not {"tmc", "radiotext"} & fields.keys() for fields in decoded)
+    assert decoded[9]["tmc"]["message"] == {"event_codes": [101]}
+    assert decoded[10]["tmc"]["system_info"]["encrypted"] is True
+    assert "location" not in decoded[10]["tmc"].get("message", {})
+    assert all("radiotext" not in fields and "content" not in fields for fields in decoded)
     assert all(not {"content", "text"} & fields.keys() for fields in decoded[1:])
-    assert all(row["check"] is None and row["decoded"]["certainty"] == "measured" for row in rows)
+    assert all(
+        row["check"] == "RDS block checks and offset sequence"
+        and row["decoded"]["certainty"] == "decoded"
+        for row in rows
+    )
+
+
+def test_redsea_extended_clear_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    iq = synth.rds()[:48000]
+    records = [
+        (
+            "14A",
+            {
+                "other_network": {
+                    "pi": "0xFADE",
+                    "tp": True,
+                    "ta": False,
+                    "has_linkage": True,
+                    "ps": "OTHER FM",
+                    "prog_type": "News",
+                    "kilohertz": 87800,
+                    "linkage_set": 123,
+                    "alt_frequencies": [87600, 87700],
+                }
+            },
+        ),
+        (
+            "11A",
+            {
+                "radiotext_plus": {
+                    "item_running": True,
+                    "item_toggle": 0,
+                    "tags": [{"content-type": "Artist", "data": "Invented"}],
+                }
+            },
+        ),
+        (
+            "3A",
+            {
+                "open_data_app": {
+                    "oda_group": "11A",
+                    "app_name": "RT+",
+                    "message": 1,
+                    "oda_aid": 0x4BD7,
+                }
+            },
+        ),
+        (
+            "8A",
+            {
+                "tmc": {
+                    "system_info": {"is_encrypted": False, "location_table": 7},
+                    "message": {
+                        "event_codes": [101],
+                        "description": "slow traffic",
+                        "location": 4660,
+                        "direction": "both",
+                        "extent": "+2",
+                    },
+                }
+            },
+        ),
+    ]
+    encoded = "\n".join(
+        json.dumps(dict(item, group=group, stream=0, pi="0xC201", time_from_start=0.05))
+        for group, item in records
+    )
+    _tool(tmp_path, "redsea", f"print({encoded!r})")
+    rows = _decode(tmp_path, iq, "rds2", 480000).messages
+    assert len(rows) == 4
+    assert all(
+        row["passed"] and row["check"] == "RDS block checks and offset sequence" for row in rows
+    )
+    decoded = [row["decoded"] for row in rows]
+    assert decoded[0]["eon"] == [
+        {
+            "pi": "FADE",
+            "tp": True,
+            "ta": False,
+            "has_linkage": True,
+            "station": "OTHER FM",
+            "programme_type": "News",
+            "kilohertz": 87800,
+            "linkage_set": 123,
+            "af_khz": [87600, 87700],
+        }
+    ]
+    assert decoded[1]["rt_plus"] == {
+        "item_running": True,
+        "item_toggle": 0,
+        "tags": [{"content_type": "Artist", "text": "Invented"}],
+    }
+    assert decoded[2]["oda"] == {
+        "oda_group": "11A",
+        "app_name": "RT+",
+        "message": 1,
+        "oda_aid": 0x4BD7,
+    }
+    assert decoded[3]["tmc"] == {
+        "system_info": {"encrypted": False, "location_table": 7},
+        "message": {
+            "event_codes": [101],
+            "description": "slow traffic",
+            "location": 4660,
+            "direction": "both",
+            "extent": "+2",
+        },
+    }

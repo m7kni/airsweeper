@@ -232,7 +232,9 @@ async def _predicates(conn: AsyncConnection, match: Match, given: Filter, base: 
         condition, _ = _take(match, positive)
         match.add(f"({condition}) IS NOT TRUE")
 
-    for name in sorted(NEGATED - _OLD_NEGATED - {"fields", "has", "identities", "encrypted"}):
+    for name in sorted(
+        NEGATED - _OLD_NEGATED - {"fields", "has", "identities", "encrypted", "readings"}
+    ):
         if values := getattr(given, f"exclude_{name}"):
             await veto(**{name: values})
     if given.exclude_encrypted is not None:
@@ -250,6 +252,8 @@ async def _predicates(conn: AsyncConnection, match: Match, given: Filter, base: 
         else:
             own, corrected = _measured(match, part)
             match.add(f"({own} OR {matching._ITEM.format(corrected)}) IS NOT TRUE")
+    for part in given.exclude_readings:
+        await veto(readings=(part,))
 
 
 async def _compile(

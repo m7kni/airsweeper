@@ -94,8 +94,8 @@ def test_listen_mode_parity(capsys):
     assert choices is not None
     assert Counter(choices) == Counter(modes)
 
-    # Harvest uses canonical voice names, excludes broadcast FM and routes DMR data as packet-dmr.
-    harvest_analogue = analogue - {"broadcast-fm"}
+    # Harvest uses canonical voice names and routes DMR data as packet-dmr.
+    harvest_analogue = set(analogue)
     harvest_calls = harvest_analogue | voice | {"auto"}
     assert harvest_analogue == events.ANALOGUE
     assert harvest_calls == amateur.CALLS
@@ -121,7 +121,7 @@ def test_listen_mode_parity(capsys):
     assert {f"packet-{name}" for name in adapters} & decode.EXTRA == sonde_packets
     assert sonde_packets <= decode.PACKETS
     assert "listen-wefax" in decode.EXTRA
-    assert {"listen-broadcast-fm", "packet-wefax"}.isdisjoint(decode.EXTRA)
+    assert "listen-broadcast-fm" in decode.EXTRA and "packet-wefax" not in decode.EXTRA
 
     assert cli.main(["listen", "modes"]) == 0
     listing = capsys.readouterr().out

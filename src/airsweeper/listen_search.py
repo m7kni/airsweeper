@@ -169,6 +169,15 @@ def _broadcast_check(protocol, fields):
                 and all(isinstance(fields.get(k), str) for k in ("mcc", "mnc"))
             ):
                 return check
+            if (
+                protocol == "gsm"
+                and reader == "metadata-gsm"
+                and check == "GSM SCH parity"
+                and type(fields.get("frame_number")) is int
+                and type(fields.get("bsic")) is int
+                and type(fields.get("arfcn")) is int
+            ):
+                return check
     facts = fields.get("facts")
     if not isinstance(facts, dict):
         return None
@@ -200,7 +209,7 @@ def _broadcast_check(protocol, fields):
             and all(isinstance(cell, dict) and type(cell.get("pci")) is int for cell in cells)
         ):
             check = protocol.upper() + " PBCH CRC"
-            if all(type(cell.get("cell_id")) is int and cell.get("plmns") for cell in cells):
+            if any(type(cell.get("cell_id")) is int and cell.get("plmns") for cell in cells):
                 check += " and SIB1 transport CRC"
             return check
     return None

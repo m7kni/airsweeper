@@ -8,7 +8,7 @@ const MOST = 30;
 // Older viewers publish the filter names and fields but not the enum values.
 const ENUMS = {
   kind: ["call", "message", "frame", "signal"], check: ["passed", "failed", "none"],
-  has: ["audio", "note", "tag", "favourite", "correction", "position", "transcript"],
+  has: ["audio", "note", "tag", "favourite", "correction", "position", "transcript", "clip", "name", "raw", "readings"],
   encrypted: ["yes", "no"], routine: ["yes", "no"],
 };
 const NAMED = /^([a-z][\w.-]*)(:|>=|<=|=|>|<)/i;
@@ -55,7 +55,7 @@ function tokenAt(text, caret) {
   return token && { ...token, types };
 }
 
-function keys(prefix, using, { names, types = {}, exact }) {
+export function keys(prefix, using, { names, types = {}, exact }) {
   const qualified = prefix.startsWith("field.");
   const preferred = new Map();
   for (const type of using) {
@@ -67,11 +67,25 @@ function keys(prefix, using, { names, types = {}, exact }) {
   }
   const builtIn = qualified ? [] : names.flatMap((name) =>
     (NUMBERS.has(name) ? SIGNS : [":"]).map((sign) => ({ value: name + sign })));
-  const fields = [...new Set([...preferred.keys(), ...exact])].map((name) => ({
-    value: `${qualified || names.includes(name) ? "field." : ""}${name}=`,
-    detail: preferred.get(name)?.join(", "),
-  }));
-  return [...builtIn, ...fields].filter(({ value }) => value.startsWith(prefix));
+  const fields = [...new Set([...preferred.keys(), ...exact])].flatMap((name) => {
+    const fieldOnly = qualified || names.includes(name);
+    const head = `${fieldOnly ? "field." : ""}${name}`;
+    const detail = preferred.get(name)?.join(", ");
+    return ["=", ">=", "<=", ">", "<"].map((sign) => {
+      // A bare decoder field accepts only ":" or "=". Numeric comparisons need "field.".
+      const value = (fieldOnly || sign === "=" ? head : `field.${name}`) + sign;
+      return {
+        value,
+        detail,
+        matches: value.startsWith(prefix)
+          || (!qualified && !names.includes(name) && value.startsWith(`field.${prefix}`)),
+      };
+    });
+  });
+  return [
+    ...builtIn.filter(({ value }) => value.startsWith(prefix)),
+    ...fields.filter(({ matches }) => matches).map(({ matches, ...row }) => row),
+  ];
 }
 
 async function choices(text, token) {
@@ -87,7 +101,7 @@ async function choices(text, token) {
   const [, rawName, sign] = named;
   const name = rawName.toLowerCase();
   const rest = prefix.slice(named[0].length);
-  if ((sign === ">" || sign === "<") && !rest && NUMBERS.has(name)) {
+  if ((sign === ">" || sign === "<") && !rest && (NUMBERS.has(name) || name.startsWith("field."))) {
     return [{ value: `${minus}${named[0]}=`, key: true }];
   }
   if (sign !== ":" && sign !== "=") return [];

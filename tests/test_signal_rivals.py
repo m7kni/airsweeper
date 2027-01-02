@@ -45,6 +45,7 @@ def taxonomy(monkeypatch: pytest.MonkeyPatch) -> Taxonomy:
         ("comb-steady", "Steady comb", "interference"),
         ("invented-interference", "Other interference", "interference"),
         ("centre-spike", "Centre spike", "artefact"),
+        ("overload", "Receiver artefact: overload", "artefact"),
         ("carrier", "Bare carrier", "interference"),
         ("image", "Receiver image", "artefact"),
         ("lora", "LoRa", "signal"),
@@ -85,7 +86,13 @@ def heard(taxonomy: Taxonomy, hz: int, *evidence: tuple[str, Certainty, float]) 
     )
 
 
-def visit(catalogue: Catalogue, number: int, *items: Observed, recompute: bool = True) -> None:
+def visit(
+    catalogue: Catalogue,
+    number: int,
+    *items: Observed,
+    recompute: bool = True,
+    clip: float = 0.0,
+) -> None:
     meta = Meta(
         f"invented-{number}",
         "ci8",
@@ -99,7 +106,7 @@ def visit(catalogue: Catalogue, number: int, *items: Observed, recompute: bool =
     )
     catalogue.store(
         catalogue.add_recording(meta, 0),
-        Analysis("fixture", 1, 1, -90, 0, 0, (), items),
+        Analysis("fixture", 1, 1, -90, clip, 0, (), items),
         recompute=recompute,
     )
 

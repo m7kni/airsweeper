@@ -279,6 +279,22 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
     return f"({' OR '.join(own)})", corrected
 
 
+def _reading(match: Match, part: Field) -> str:
+    """A normalised measurement row of a clear item."""
+    if isinstance(part.value, bool) or not isinstance(part.value, int | float):
+        try:
+            value = float(part.value)
+        except TypeError, ValueError:
+            match.nothing = True
+            return "FALSE"
+    else:
+        value = float(part.value)
+    name = match.value(part.name)
+    edge = match.value(value)
+    return f"""EXISTS(SELECT FROM measurement m WHERE m.event_id=e.id AND m.name={name}
+        AND {_CLEAR} AND m.value{part.op}{edge}::float8)"""
+
+
 def _whole(text: str) -> str:
     """A pattern for PostgreSQL: this text with no letter or digit beside it."""
     return rf"(^|[^[:alnum:]]){r'\s+'.join(map(re.escape, text.split()))}($|[^[:alnum:]])"
@@ -795,6 +811,8 @@ async def _compile_flat(
         own, corrected = _field(match, part)
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
+    for part in given.readings:
+        match.add(_reading(match, part))
     _call_visibility(match)
     if given.historical:
         match.add(
@@ -861,6 +879,10 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     if "audio" in given.has:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
+    if "raw" in given.has:
+        match.add(f"{_CLEAR} AND e.raw IS NOT NULL")
+    if "readings" in given.has:
+        match.add(f"{_CLEAR} AND EXISTS(SELECT FROM measurement m WHERE m.event_id=e.id)")
     if "position" in given.has or given.near or given.bbox:
         match.position = _position(match)
         match.add(f"""e.checked='passed' AND EXISTS(SELECT FROM radio.position o
@@ -874,7 +896,7 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
             _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
         )
     for kind in given.has:
-        if kind not in ("audio", "position", "transcript"):
+        if kind not in ("audio", "position", "transcript", "raw", "readings"):
             match.edits.append(_EDITED.format(f" AND d.kind='{kind}'"))
     if match.edits:
         match.add(_ITEM.format(" AND ".join(match.edits)))

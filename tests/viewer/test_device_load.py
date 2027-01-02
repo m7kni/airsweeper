@@ -243,7 +243,7 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
     )
     world.pg.execute(
         "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES(%s,%s,%s)",
-        ("devices-v3", uid, stamp),
+        ("devices-v4", uid, stamp),
     )
     after = ask(client, "devices", tab="meters", device=reports.DEFAULT)
     assert after["devices"][0]["readings"] == 1
@@ -251,7 +251,7 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
     assert [r["reading_state"] for r in after["recent"]] == ["measured"]
     catch_up(world)
     assert world.pg.execute(
-        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v3',%s) ORDER BY step",
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
         (uid, totals.STEP),
     ).fetchall() == [(totals.STEP,)]
     assert ask(client, "devices", tab="meters", device=reports.DEFAULT) == after

@@ -10,7 +10,7 @@ from airsweeper.cli import main
 from airsweeper.listen_gsm_broadcast import read_gsm_broadcast
 from airsweeper.synth import ofdm
 from airsweeper.synth.base import IQ
-from airsweeper.synth.gsm_broadcast import gsm_broadcast, gsm_si3
+from airsweeper.synth.gsm_broadcast import gsm_broadcast, gsm_si3, gsm_si_block
 from airsweeper.synth.lte_broadcast import lte_broadcast, lte_sib1
 from airsweeper.synth.nr_broadcast import nr_broadcast
 
@@ -37,7 +37,7 @@ def test_empty_station_input(
             "13000000/12",
             gsm_broadcast(103),
             gsm_broadcast(103, bad_check=True),
-            {"frame_number": 103},
+            {"frame_number": 103, "bsic": 37},
         ),
         (
             "lte",
@@ -86,21 +86,51 @@ def test_gsm_public_fields(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
         out = capsys.readouterr().out
         return json.loads(out) if out else None
 
-    assert read(gsm_si3()) == {
+    base = {
         "frame_number": 103,
         "bsic": 37,
         "mcc": "001",
         "mnc": "01",
         "lac": 0x1234,
         "cell_id": 17,
+        "control_channel": {
+            "mscr": False,
+            "att": False,
+            "bs_ag_blks_res": 0,
+            "ccch_conf": 0,
+            "cbq3": 0,
+            "bs_pa_mfrms": 0,
+            "t3212": 0,
+        },
+        "cell_options": {
+            "dn_ind": False,
+            "pwrc": False,
+            "dtx": 0,
+            "radio_link_timeout": 0,
+        },
+        "cell_selection": {
+            "cell_resel_hyst": 0,
+            "ms_txpwr_max_ccch": 0,
+            "acs": False,
+            "neci": False,
+            "rxlev_acc_min": 0,
+        },
+        "rach_control": {
+            "max_trans": 0,
+            "tx_integer": 0,
+            "cell_bar": False,
+            "re": False,
+            "acc_barred": 0,
+        },
     }
+    assert read(gsm_si3()) == base
     assert read(gsm_si3(frame=1531, bsic=14, lai=bytes.fromhex("00 31 20 43 21"))) == {
+        **base,
         "frame_number": 1531,
         "bsic": 14,
         "mcc": "001",
         "mnc": "023",
         "lac": 0x4321,
-        "cell_id": 17,
     }
     for iq in (gsm_si3(bad_bcch=True), gsm_si3(message_type=0x1C), gsm_si3(lai=bytes(5))):
         assert read(iq) == {"frame_number": 103, "bsic": 37}
@@ -175,6 +205,7 @@ def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert json.loads(capsys.readouterr().out) == {
         "eid": ofdm.ENSEMBLE,
         "ensemble_label": ofdm.LABEL,
+        "fic_blocks": 12,
     }
     for invalid in (block[:-8], block + b"!", bytes(len(block))):
         path.write_bytes(invalid)
@@ -185,7 +216,109 @@ def test_checked_dab_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 @pytest.mark.parametrize("frame", [1, 11, 21, 31, 2048 * 1326 - 10])
 def test_sch_timing_across_hyperframe(frame: int) -> None:
     iq = gsm_broadcast(frame)
-    assert read_gsm_broadcast(iq) == {"frame_number": frame}
+    assert read_gsm_broadcast(iq) == {"frame_number": frame, "bsic": 37}
     assert read_gsm_broadcast(iq[:-1]) is None
     iq[170] *= -1
     assert read_gsm_broadcast(iq) is None
+
+
+def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
+    # SI1 TC=0, bit map 0 cell channel description and RACH control.
+    channel = bytearray(16)
+    for arfcn in (1, 124):
+        channel[15 - ((arfcn - 1) >> 3)] |= 1 << ((arfcn - 1) & 7)
+    si1 = bytes((0x49, 6, 0x19)) + bytes(channel) + bytes((0x40, 0x12, 0x34, 0x2B))
+    assert read_gsm_broadcast(gsm_si_block(si1, frame=1)) == {
+        "frame_number": 1,
+        "bsic": 37,
+        "cell_channel_arfcn": [1, 124],
+        "rach_control": {
+            "max_trans": 1,
+            "tx_integer": 0,
+            "cell_bar": False,
+            "re": False,
+            "acc_barred": 0x1234,
+        },
+    }
+    # SI2 TC=1, neighbour bit map, NCC permitted and RACH control.
+    neighbour = bytearray(16)
+    for arfcn in (5, 20):
+        neighbour[15 - ((arfcn - 1) >> 3)] |= 1 << ((arfcn - 1) & 7)
+    si2 = bytes((0x49, 6, 0x1A)) + bytes(neighbour) + bytes((0x03, 0x44, 0x00, 0x01))
+    assert read_gsm_broadcast(gsm_si_block(si2, frame=52)) == {
+        "frame_number": 52,
+        "bsic": 37,
+        "neighbour_arfcn": [5, 20],
+        "ncc_permitted": 3,
+        "rach_control": {
+            "max_trans": 1,
+            "tx_integer": 1,
+            "cell_bar": False,
+            "re": False,
+            "acc_barred": 1,
+        },
+    }
+    # SI4 TC=3, LAI, cell selection and RACH control.
+    si4 = bytes((0x49, 6, 0x1C)) + b"\x00\xf1\x10\x12\x34" + bytes((0x22, 0xC5, 0, 0, 0))
+    si4 += bytes((0x2B,)) * 10
+    assert read_gsm_broadcast(gsm_si_block(si4, frame=154)) == {
+        "frame_number": 154,
+        "bsic": 37,
+        "mcc": "001",
+        "mnc": "01",
+        "lac": 0x1234,
+        "cell_selection": {
+            "cell_resel_hyst": 1,
+            "ms_txpwr_max_ccch": 2,
+            "acs": True,
+            "neci": True,
+            "rxlev_acc_min": 5,
+        },
+        "rach_control": {
+            "max_trans": 0,
+            "tx_integer": 0,
+            "cell_bar": False,
+            "re": False,
+            "acc_barred": 0,
+        },
+    }
+    # Remaining SI3 fields: control channel, cell options, selection and RACH.
+    block = (
+        bytes((0x49, 6, 0x1B))
+        + (0x4321).to_bytes(2, "big")
+        + b"\x00\xf1\x10\x12\x34"
+        + bytes((0xD5, 0x6B, 0x18, 0x73, 0xB6, 0x8A, 0x8E, 0x5F, 0x6E))
+        + bytes((0x2B,)) * 4
+    )
+    fields = read_gsm_broadcast(gsm_si_block(block, frame=103))
+    assert fields is not None
+    assert fields["cell_id"] == 0x4321
+    assert fields["control_channel"] == {
+        "mscr": True,
+        "att": True,
+        "bs_ag_blks_res": 2,
+        "ccch_conf": 5,
+        "cbq3": 3,
+        "bs_pa_mfrms": 3,
+        "t3212": 24,
+    }
+    assert fields["cell_options"] == {
+        "dn_ind": False,
+        "pwrc": True,
+        "dtx": 3,
+        "radio_link_timeout": 3,
+    }
+    assert fields["cell_selection"] == {
+        "cell_resel_hyst": 5,
+        "ms_txpwr_max_ccch": 22,
+        "acs": True,
+        "neci": False,
+        "rxlev_acc_min": 10,
+    }
+    assert fields["rach_control"] == {
+        "max_trans": 2,
+        "tx_integer": 3,
+        "cell_bar": True,
+        "re": False,
+        "acc_barred": 0x5F6E,
+    }

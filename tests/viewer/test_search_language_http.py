@@ -355,3 +355,79 @@ def test_search_v2_http_saves_search_and_alert_but_not_vetoing_rule(language_wor
             400,
         )
         assert invalid["error"]["code"] == "bad_filter"
+
+
+def test_reading_has_and_packet_filters_over_http(language_world: World) -> None:
+    rec = Recording("reading-http", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rec.heard("ramses2", 1, decoded={"opcode": "02", "frame_hex": "aabb"}, measurements=[
+        {"name": "temperature_C", "unit": "°C", "value": 21.5},
+    ])  # fmt: skip
+    rec.heard("ramses2", 2, decoded={"opcode": "03"}, measurements=[
+        {"name": "temperature_C", "unit": "°C", "value": 15},
+    ])  # fmt: skip
+    rec.heard("ramses2", 3, decoded={"opcode": "04"}, encrypted=True)
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+    fields = get(client, "search/fields")
+    assert {"raw", "readings"} <= set(fields["enums"]["has"])
+
+    def keys(query: str) -> set[str]:
+        return {row["key"] for row in get(client, "search", q=query)["items"]}
+
+    hot = keys("kind:frame reading.temperature_C>=20")
+    assert len(hot) == 1
+    assert len(keys("kind:frame has:readings")) == 2
+    assert len(keys("kind:frame has:raw")) == 1
+    assert keys("kind:frame has:raw") <= hot
+    assert (
+        keys("kind:frame has:readings -reading.temperature_C>=20")
+        == keys("kind:frame has:readings") - hot
+    )
+    assert keys("kind:frame reading.temperature_C:21.5") == hot
+
+
+def test_reading_predicates_are_conjunctive_over_http(language_world: World) -> None:
+    rec = Recording("reading-conj", "EX-Radio", datetime(2025, 1, 1, tzinfo=UTC), 100_000_000)
+    rows = (
+        ("10", 10, None),
+        ("30", 30, None),
+        ("22", 22, None),
+        ("22h", 22, 60),
+        ("30h", 30, 60),
+    )
+    for second, (opcode, temperature, humidity) in enumerate(rows, 1):
+        measurements = [{"name": "temperature_C", "unit": "°C", "value": temperature}]
+        if humidity is not None:
+            measurements.append({"name": "humidity", "unit": "%", "value": humidity})
+        rec.heard(
+            "ramses2", second, decoded={"opcode": opcode}, measurements=measurements
+        )  # fmt: skip
+    load(language_world, rec)
+    catch_up(language_world)
+    client = language_world.browser()
+
+    def keys(query: str) -> set[str]:
+        return {row["key"] for row in get(client, "search", q=query)["items"]}
+
+    in_range = keys("kind:frame reading.temperature_C>=20 reading.temperature_C<=25")
+    assert len(in_range) == 2
+    assert not keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=10"
+    )
+    assert not keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=30"
+    )
+    assert keys("kind:frame reading.temperature_C>=20 reading.temperature_C<=25 field.opcode=22h")
+    numeric = keys("kind:frame field.opcode>=20 field.opcode<=25")
+    assert len(numeric) == 1 and numeric == keys("kind:frame field.opcode=22")
+    both = keys(
+        "kind:frame reading.temperature_C>=20 reading.temperature_C<=25 reading.humidity>=50"
+    )
+    assert both == keys("kind:frame field.opcode=22h")
+    excluded = keys("kind:frame -reading.temperature_C<20 -reading.temperature_C>25")
+    assert excluded == in_range, "Each excluded reading must veto its own matches"
+    assert keys("kind:frame -reading.temperature_C<20 field.opcode=10") == set()
+    assert keys("kind:frame -reading.temperature_C<20 field.opcode=30") == keys(
+        "kind:frame field.opcode=30"
+    )

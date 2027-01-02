@@ -36,7 +36,7 @@ const THREAD_GROUPS = ["group", "talkgroup", "channel", "address", "address-0"];
 const THREAD_DIRECT = ["receiver", "destination", "recipient"];
 const THREAD_TARGETS = [...THREAD_GROUPS, ...THREAD_DIRECT];
 let threadChosen = false;
-const PAGER_TYPES = ["pocsag", "flex"];
+const PAGER_TYPES = ["pocsag", "flex", "ermes"];
 const isPager = (type) => PAGER_TYPES.includes(type);
 const onlyPagers = (types = []) => types.length > 0 && types.every(isPager);
 
@@ -143,12 +143,20 @@ const person = (who) => who.name ? `${who.name} (${who.value})` : who.value;
 const people = (row, roles) => [...new Map(row.identities.filter((who) => roles.includes(who.role))
   .map((who) => [who.id, who])).values()];
 
+const HANDSET = new Set(["dmr", "dmr-data", "tetra", "meshtastic", "meshcore", "ermes", "inmarsat-c", "inmarsat-aero-1200", "aprs", "acars"]);
+
+function summaryPills(row) {
+  if (!row.summary?.length) return null;
+  return h("div", { class: "protocol-summary" }, row.summary.map((part) =>
+    h("span", { class: "badge" }, `${part.label}: ${part.value}`)));
+}
+
 function preview(row) {
-  const handset = ["dmr", "dmr-data", "tetra"].includes(row.type);
+  const handset = HANDSET.has(row.type);
   const state = STATE[row.payload_state] || (handset && row.text ? "Text read" : "");
   const words = row.text || (row.payload_state === "incomplete" ? "No text assembled" : row.text_state === "hidden" ? "Text not shown" : "No text");
   return h("div", {}, state && h("b", { class: "message-state" }, state),
-    h("span", { class: row.text ? "message-preview" : "quiet" }, words), signal(row));
+    h("span", { class: row.text ? "message-preview" : "quiet" }, words), signal(row), summaryPills(row));
 }
 
 function columns(group, recipients) {
@@ -156,7 +164,10 @@ function columns(group, recipients) {
     { label: "Time", cell: when, cls: "message-time" },
     { label: "Frequency", cell: (row) => row.freq_hz == null ? "Not known" : mhz(row.freq_hz), num: true },
     group === "reports" && { label: "Report", cls: "message-words",
-      cell: (row) => [h("span", {}, STATE[row.payload_state] || row.report || "No summary available"), signal(row)] },
+      cell: (row) => {
+        const report = STATE[row.payload_state] || row.report;
+        return [report ? h("span", {}, report) : summaryPills(row) || "No summary available", signal(row)];
+      } },
     (group === "messages" || group === "pages") && { label: "Text", cell: preview, cls: "message-words" },
     { label: "Type", cell: (row) => [row.title, group === "batches" && signal(row)] },
     (group === "messages" || group === "reports") && { label: roleHeading("sender"),

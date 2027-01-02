@@ -80,7 +80,10 @@ def test_harvest_batch_pages(tmp_path, case):
         assert [(p["decoded"]["address"], p["decoded"]["text"]) for p in results] == [
             (p[1], p[-1]) for p in PAGES
         ]
-        assert all(raw is None for _, raw in pages)
+        assert all(
+            raw is not None and bytes.fromhex(p["decoded"]["frame_hex"]) == raw
+            for p, (_, raw) in zip(results, pages, strict=True)
+        )
         if case == "batch":
             assert all(p["decoder_version"] == build(f"packet-{MODE}") for p in results)
     else:
@@ -91,6 +94,46 @@ def test_harvest_batch_pages(tmp_path, case):
         assert raw is None and len(batch["words"]) == expected_words[0] and "pages" not in batch
     else:
         assert not batches
+
+
+def test_harvest_repaired_pocsag_page_reconciles_readers(tmp_path):
+    from airsweeper.harvest import parse, store
+    from airsweeper.harvest.decode import scan
+    from airsweeper.synth import scene
+
+    canonical = invented_words()
+    words = invented_words()
+    words[3] ^= 1  # one flipped parity bit in the numeric message word
+    iq = invented_iq(words)
+    hz = 200_000_000
+    meta = scene.write_scene(tmp_path, "repaired", iq, hz, paging.RATE)
+    path = (tmp_path / meta.file).with_suffix(".sigmf-meta")
+    requests = [f"{hz}:15000:packet-{MODE}", f"{hz}:15000:packet-pocsag"]
+    with store.connect(tmp_path, {}) as (db, run):
+        work = store.claim(db, path, parse(requests), 0, False, False, tmp_path, True, False)
+        assert work
+        result = scan(work, None)
+        assert not result[1]
+        store.finish(db, run, work, *result)
+        pages = db.execute(
+            "SELECT fields,raw FROM messages WHERE protocol='pocsag' ORDER BY sample_offset"
+        ).fetchall()
+    results = [json.loads(fields) for fields, _ in pages]
+    assert [(p["decoded"]["address"], p["decoded"]["text"]) for p in results] == [
+        (p[1], p[-1]) for p in PAGES
+    ]
+    expected = "".join(f"{word:08x}" for word in canonical[2:5])
+    [numeric] = [
+        (p, raw)
+        for p, (_, raw) in zip(results, pages, strict=True)
+        if p["decoded"]["text"] == PAGES[0][-1]
+    ]
+    assert numeric[0]["decoded"]["frame_hex"] == expected
+    assert numeric[1] == bytes.fromhex(expected)
+    assert (numeric[0]["decoded"]["corrected_words"], numeric[0]["decoded"]["corrected_bits"]) == (
+        1,
+        1,
+    )
 
 
 def test_batchwords_accepted_only():

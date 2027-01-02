@@ -69,7 +69,7 @@ def _label(raw, limit):
     return text if len(text) <= limit and text.isprintable() else None
 
 
-def _public_fields(output):
+def _public_fields(output, diagnostics=b"", service_ids=()):
     fields = {}
     labels = {
         label
@@ -78,8 +78,32 @@ def _public_fields(output):
     }
     if len(labels) == 1:
         fields["ensemble_label"] = labels.pop()
-    # The scan uses an empty programme name. DLS belongs to programme
-    # playback or dumping, not the scan's output contract.
+    known = set(service_ids)
+    service_labels = {}
+    for raw_sid, raw in re.findall(rb"(?m)^\s*\[0x([0-9a-fA-F]{1,8})\] ([^\r\n]+)$", diagnostics):
+        if b" DLS: " in b" " + raw or raw.startswith((b"DLS:", b"rate ")):
+            continue
+        sid = int(raw_sid, 16)
+        if known and sid not in known:
+            continue
+        text = _label(raw.split(b" [", 1)[0], 64)
+        if text is not None:
+            service_labels[sid] = text
+    if service_labels:
+        fields["service_labels"] = [
+            {"id": sid, "labels": [label]} for sid, label in sorted(service_labels.items())
+        ]
+    dls = {}
+    for source in (output, diagnostics):
+        for raw_sid, raw in re.findall(rb"(?m)^\[0x([0-9a-fA-F]{1,8})\] DLS: ([^\r\n]+)$", source):
+            sid = int(raw_sid, 16)
+            if known and sid not in known:
+                continue
+            text = _label(raw, 128)
+            if text is not None:
+                dls[(sid, text)] = {"service_id": sid, "text": text}
+    if dls:
+        fields["dls"] = [dls[key] for key in sorted(dls)]
     for line in output.splitlines():
         if not line.startswith(b'{"UTCTime":') or len(line) > 256:
             continue
@@ -129,7 +153,14 @@ def read(iq, rate, mode):
         {
             "ensemble_id": next(iter(ensembles)),
             "service_ids": sorted(services),
-            **_public_fields(result.stdout),
+            "parties": [
+                {
+                    "scheme": "dab-eid",
+                    "role": "sender",
+                    "value": f"{next(iter(ensembles)):04X}",
+                }
+            ],
+            **_public_fields(result.stdout, result.stderr, sorted(services)),
         }
         if len(ensembles) == 1
         else {}
