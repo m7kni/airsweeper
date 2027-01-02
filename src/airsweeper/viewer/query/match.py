@@ -449,7 +449,17 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
     if only is None:
         rows = await conn.execute("SELECT identity,name FROM viewer.name ORDER BY at,identity")
     else:
-        wanted = sorted({one for subject in only for one in name_aliases(subject)})
+        wanted_set: set[str] = set()
+        for subject in only:
+            for one in name_aliases(subject):
+                wanted_set.add(one)
+                try:
+                    who = ids.Identity.parse(one)
+                except Problem:
+                    continue
+                if who.scheme != "channel" and who.network:
+                    wanted_set.add(str(ids.Identity(who.scheme, who.value)))
+        wanted = sorted(wanted_set)
         if not wanted:
             return {}
         rows = await conn.execute(

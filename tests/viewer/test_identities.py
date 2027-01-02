@@ -743,3 +743,33 @@ def test_scoped_talkgroups_are_distinct_and_named_independently(world: World) ->
     )
     assert by_name.status_code == 200, by_name.text
     assert len(by_name.json()["items"]) == 1
+
+
+def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-fallback", "EX-Receiver-1", datetime(2025, 10, 26, 6, tzinfo=UTC), data.TRUNKED
+    )
+    made.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={
+            "type": "control",
+            "talkgroup": "EX-TG2",
+            "group": True,
+            "system": 72,
+            "colour": 4,
+        },
+    )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    scoped = "dmr-group:sys%3A72:EX-TG2"
+    change(client, "name", "Fallback name", subject="dmr-group::EX-TG2")
+    reply = client.get(
+        "/api/v1/search",
+        params={"filter": json.dumps({"identities": [{"id": scoped}], "routine": True})},
+    )
+    assert reply.status_code == 200, reply.text
+    [item] = reply.json()["items"]
+    assert [(one["id"], one["name"]) for one in item["identities"]] == [(scoped, "Fallback name")]

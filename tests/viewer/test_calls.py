@@ -1730,3 +1730,38 @@ def test_channel_directory_returns_observed_tunings(world: World, client: TestCl
     assert single.status_code == 200, single.text
     [one] = single.json()["channels"]
     assert one["tunings"] == [{"freq_hz": 452_010_000, "type": "dmr", "events": 1}]
+
+
+def test_scoped_talkgroup_name_search_in_choices(world: World, client: TestClient) -> None:
+    made = Recording("ex-scoped-choice", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second in (10, 20):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Scoped",
+                "source": "EX-401",
+                "group": True,
+                "system": 72,
+                "colour": 4,
+            },
+        )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    scoped = "dmr-group:sys%3A72:EX-TG-Scoped"
+    change(client, "name", "Scoped lamps", subject=scoped)
+    path = "/api/v1/calls/choices"
+    reply = client.get(path, params={"talkgroup": "Scoped lamps"})
+    assert reply.status_code == 200, reply.text
+    assert [(one["id"], one["name"], one["calls"]) for one in reply.json()["talkgroups"]] == [
+        (scoped, "Scoped lamps", 2)
+    ]
+    every = client.get(path).json()["talkgroups"]
+    assert [(one["name"], one["calls"]) for one in every if one["id"] == scoped] == [
+        ("Scoped lamps", 2)
+    ]

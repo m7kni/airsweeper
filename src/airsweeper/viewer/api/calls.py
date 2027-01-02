@@ -415,14 +415,20 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
     scoped = [one for one in called if one.network]
     rows = await _rows(
         conn,
-        """SELECT i.scheme,i.value,i.network,sum(h.events)::bigint AS calls FROM viewer_derived.identity_hour h
-        JOIN viewer_derived.identity i ON i.id=h.identity
-        WHERE h.kind='call' AND CASE WHEN %(groups)s THEN 'group'=ANY(h.roles)
-            ELSE 'group'<>ANY(h.roles) END AND (%(text)s='' OR lower(i.value)=lower(%(text)s)
-            OR (i.scheme,i.value) IN (SELECT * FROM unnest(
-                %(schemes)s::text[],%(values)s::text[]))
-            OR (i.scheme,i.value,i.network) IN (SELECT * FROM unnest(
-                %(scoped_schemes)s::text[],%(scoped_values)s::text[],%(scoped_networks)s::text[])))
+        """WITH people AS (
+            SELECT c.event_id,p.scheme,p.value,p.network,
+                bool_or(x.role='group') AS is_group
+            FROM call c JOIN event_party x ON x.event_id=c.event_id
+            JOIN party p ON p.id=x.party_id
+            WHERE %(text)s='' OR lower(p.value)=lower(%(text)s)
+                OR (p.scheme,p.value) IN (SELECT * FROM unnest(
+                    %(schemes)s::text[],%(values)s::text[]))
+                OR (p.scheme,p.value,p.network) IN (SELECT * FROM unnest(
+                    %(scoped_schemes)s::text[],%(scoped_values)s::text[],
+                    %(scoped_networks)s::text[]))
+            GROUP BY 1,2,3,4)
+        SELECT scheme,value,network,count(*)::bigint AS calls FROM people
+        WHERE CASE WHEN %(groups)s THEN is_group ELSE NOT is_group END
         GROUP BY 1,2,3 ORDER BY calls DESC,1,2,3 LIMIT %(most)s""",
         {
             "groups": groups,

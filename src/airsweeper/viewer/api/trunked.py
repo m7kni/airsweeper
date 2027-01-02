@@ -878,8 +878,11 @@ async def _counts(
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
     extra = _META.keys() - {"slot", "kind", "frame", "activity"}
+    # Stored direction endpoints are public ids, so a scoped direction filter must walk events.
+    scoped_direction = bool(values.get("sender_network") or values.get("recipient_network"))
     if (
-        not any(asked.get(name) for name in ("after", "before", "through"))
+        not scoped_direction
+        and not any(asked.get(name) for name in ("after", "before", "through"))
         and not extra.intersection(values)
         and await refresh.existing(conn, "viewer_derived.trunked_hour")
     ):
