@@ -1,4 +1,4 @@
-"""Write a frozen list of items to a CSV or JSON file, as a background job.
+"""Write a frozen list of items to a CSV, JSON, JSONL or PCAPNG file, as a background job.
 
 The list decides which items are in the file, and each of its places gives one row. What a row says is
 read when it is written. An item that has gone since still has its row, which says so.
@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Sequence
@@ -55,7 +56,12 @@ from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query.match import names
 from airsweeper.viewer.settings import Settings
 
-FORMATS = {"csv": "text/csv; charset=utf-8", "json": "application/json"}
+FORMATS = {
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "jsonl": "application/x-ndjson",
+    "pcapng": "application/x-pcapng",
+}
 KIND = "export"
 BATCH = 1000  # items in one step, which must end well before the lease of the job
 MOST_ITEMS = 2_000_000
@@ -608,6 +614,10 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
     job.result = at
     if spec["format"] == "json":
         ended = await _write_json(conn, job, at, part)
+    elif spec["format"] == "jsonl":
+        ended = await _write_jsonl(conn, job, at, part)
+    elif spec["format"] == "pcapng":
+        ended = await _write_pcapng(conn, job, at, part)
     elif not at.get("listed"):
         await _write_waiting(conn, job, at, rows)
         return False
@@ -621,7 +631,7 @@ async def _export(conn: AsyncConnection, job: jobs.Job) -> bool:
         # The name of a whole file comes last of all.
         await _disk(os.replace, part, done)
         await _trim(conn, here, left)
-        job.result = {"size": at["size"]}
+        job.result = {"size": at["size"], "skipped": at.get("skipped", 0)}
     return ended
 
 
@@ -732,6 +742,354 @@ async def _write_json(conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], 
     return not found
 
 
+async def _write_jsonl(
+    conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], part: Path
+) -> bool:
+    """One JSON object per line, with no wrapper, so jq and line tools can read it."""
+    found = await _next(conn, job)
+    text = await asyncio.to_thread(lambda: "".join(f"{_json(row)}\n" for row in found))
+    if text:
+        at["size"] = await _disk(_put, part, at["size"], text.encode())
+    return not found
+
+
+# ---- PCAPNG
+
+# Standard libpcap link types for the protocols whose stored raw bytes map cleanly.
+_PCAPNG_LINKS = (
+    (251, "ble-ll", "Bluetooth LE Link Layer (LINKTYPE_BLUETOOTH_LE_LL)"),
+    (195, "ieee802154", "IEEE 802.15.4 with FCS (LINKTYPE_IEEE802_15_4_WITHFCS)"),
+    (230, "ieee802154-nofcs", "IEEE 802.15.4 without FCS (LINKTYPE_IEEE802_15_4_NOFCS)"),
+    (261, "zwave", "Z-Wave R1/R2 (LINKTYPE_ZWAVE_R1_R2)"),
+    (270, "loratap", "LoRaTap (LINKTYPE_LORATAP)"),
+    (3, "ax25", "AX.25 (LINKTYPE_AX25)"),
+    (101, "gsmtap", "GSMTAP over UDP port 4729 (LINKTYPE_RAW)"),
+)
+_PCAPNG_INDEX = {linktype: index for index, (linktype, _, _) in enumerate(_PCAPNG_LINKS)}
+_PROTOCOL_LINKS = {
+    "ble-adv": 251,
+    "ieee802154": 195,
+    "zigbee-subghz": 230,
+    "zwave": 261,
+    "zwave_r2": 261,
+    "zwave-r2": 261,
+    "lora": 270,
+    "lorawan": 270,
+    "meshtastic": 270,
+    "meshcore": 270,
+    "aprs": 3,
+    "ax25": 3,
+    "fx25": 3,
+    "il2p": 3,
+    "gsm": 101,
+    "tetra": 101,
+    "tetra-lip": 101,
+    "tetra-bsch": 101,
+    "dmr": 101,
+    "dmr-data": 101,
+    "dect": 101,
+}
+# GSMTAP has standard types for GSM Um and TETRA V+D. DMR and DECT have no
+# assigned GSMTAP type; their frames keep a GSMTAP header with type zero so the
+# bytes still open as GSMTAP on port 4729 without pretending to be another mode.
+_GSMTAP_TYPES = {"gsm": 0x01, "tetra": 0x05, "tetra-lip": 0x05, "tetra-bsch": 0x05}
+# Wireshark drops GSMTAP TETRA frames with subtype zero, so map the reader's
+# variant (or its PDU type when an older row lacks one) to the assigned subtype.
+_GSMTAP_TETRA_SUBTYPES = {
+    "bsch": 0x01,
+    "aach": 0x02,
+    "sch-hu": 0x03,
+    "sch-hd": 0x04,
+    "sch-f": 0x05,
+    "bnch": 0x06,
+    "stch": 0x07,
+    "tch-f": 0x08,
+    "sch": 0x05,
+}
+_GSMTAP_TETRA_TYPES = {
+    "sync": "bsch",
+    "access-assign": "aach",
+    "sysinfo": "sch-hd",
+}
+# LINKTYPE_BLUETOOTH_LE_LL starts with the advertising access address. The built-in
+# reader stores only the dewhitened PDU and CRC, while other inputs may already carry it.
+_BLE_ACCESS_ADDRESS = bytes.fromhex("d6be898e")
+
+
+def _link_type(protocol: str | None) -> int | None:
+    name = (protocol or "").lower()
+    if name in _PROTOCOL_LINKS:
+        return _PROTOCOL_LINKS[name]
+    if name.startswith("packet-"):
+        return 3
+    return None
+
+
+def _pcapng_option(code: int, value: bytes) -> bytes:
+    return struct.pack("<HH", code, len(value)) + value + b"\0" * (-len(value) % 4)
+
+
+def _pcapng_options(options: list[tuple[int, bytes]]) -> bytes:
+    return b"".join(_pcapng_option(code, value) for code, value in options) + struct.pack(
+        "<HH", 0, 0
+    )
+
+
+def _pcapng_block(kind: int, body: bytes) -> bytes:
+    body += b"\0" * (-len(body) % 4)
+    total = 12 + len(body)
+    return struct.pack("<II", kind, total) + body + struct.pack("<I", total)
+
+
+def _pcapng_header() -> bytes:
+    section = struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1)
+    section += _pcapng_options([(4, b"airsweeper"), (1, b"Exported by the airsweeper viewer")])
+    blocks = [_pcapng_block(0x0A0D0D0A, section)]
+    for linktype, name, description in _PCAPNG_LINKS:
+        body = struct.pack("<HHI", linktype, 0, 0)
+        body += _pcapng_options([(2, name.encode()), (3, description.encode()), (9, bytes((6,)))])
+        blocks.append(_pcapng_block(1, body))
+    return b"".join(blocks)
+
+
+def _ip_checksum(header: bytes) -> int:
+    total = sum(struct.unpack(f"!{len(header) // 2}H", header))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def _gsmtap_subtype(protocol: str, row: dict[str, Any]) -> int:
+    """The GSMTAP TETRA channel subtype for one row, or zero for other protocols."""
+    name = (protocol or "").lower()
+    if _GSMTAP_TYPES.get(name) != 0x05:
+        return 0
+    variant = _field_text(row, "variant", "channel_type", "subtype")
+    key = str(variant or "").lower().replace("/", "-").replace("_", "-")
+    if key in _GSMTAP_TETRA_SUBTYPES:
+        return _GSMTAP_TETRA_SUBTYPES[key]
+    kind = str(_field_text(row, "type") or "").lower()
+    if kind in _GSMTAP_TETRA_TYPES:
+        return _GSMTAP_TETRA_SUBTYPES[_GSMTAP_TETRA_TYPES[kind]]
+    if name == "tetra-bsch":
+        return _GSMTAP_TETRA_SUBTYPES["bsch"]
+    # Older rows without a variant still decode as SCH/F, the common TETRA block.
+    return _GSMTAP_TETRA_SUBTYPES["sch-f"]
+
+
+def _gsmtap(protocol: str, raw: bytes, subtype: int = 0) -> bytes:
+    """Wrap raw protocol bytes in IPv4/UDP/GSMTAP to port 4729, as Wireshark reads it."""
+    name = (protocol or "").lower()
+    gsmtap = (
+        struct.pack(
+            ">BBBBHbbIBBBB",
+            2,  # version
+            4,  # header length in 4-byte words, 16 bytes
+            _GSMTAP_TYPES.get(name, 0),
+            0,  # timeslot
+            0,  # ARFCN
+            0,  # signal dBm unknown
+            0,  # SNR unknown
+            0,  # frame number
+            subtype,
+            0,  # antenna
+            0,  # sub slot
+            0,  # reserved
+        )
+        + raw
+    )
+    udp_length = 8 + len(gsmtap)
+    udp = struct.pack("!HHHH", 4729, 4729, udp_length, 0)
+    total = 20 + udp_length
+    ip = struct.pack(
+        "!BBHHHBBH4s4s", 0x45, 0, total, 0, 0, 64, 17, 0, b"\x7f\0\0\x01", b"\x7f\0\0\x01"
+    )
+    ip = ip[:10] + struct.pack("!H", _ip_checksum(ip)) + ip[12:]
+    return ip + udp + gsmtap
+
+
+def _field_number(row: dict[str, Any], *names: str) -> float | None:
+    """A numeric decoder field, looking in the row fields and their decoded/facts levels."""
+    raw_fields = row.get("fields")
+    fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        for name in names:
+            value = level.get(name)
+            if value is None or isinstance(value, bool):
+                continue
+            if isinstance(value, int | float) and math.isfinite(value):
+                return float(value)
+            if isinstance(value, str):
+                try:
+                    number = float(value)
+                except ValueError:
+                    continue
+                if math.isfinite(number):
+                    return number
+    return None
+
+
+def _field_text(row: dict[str, Any], *names: str) -> Any:
+    raw_fields = row.get("fields")
+    fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
+    for level in (fields, fields.get("decoded"), fields.get("facts")):
+        if not isinstance(level, dict):
+            continue
+        for name in names:
+            if level.get(name) is not None:
+                return level[name]
+    return None
+
+
+def _loratap(row: dict[str, Any], raw: bytes) -> bytes | None:
+    """Prefix payload bytes with a LoRaTap version 0 header, or None if no frequency is known."""
+    frequency = row.get("freq_hz")
+    if not isinstance(frequency, int | float) or isinstance(frequency, bool):
+        frequency = _field_number(row, "frequency_hz", "freq_hz")
+    if frequency is None or not (0 < frequency <= 0xFFFFFFFF):
+        return None
+    frequency = round(frequency)
+    bandwidth_hz = row.get("bandwidth_hz")
+    if not isinstance(bandwidth_hz, int | float) or isinstance(bandwidth_hz, bool):
+        bandwidth_hz = _field_number(row, "bandwidth_hz", "bandwidth")
+    bandwidth = 0
+    if bandwidth_hz is not None and bandwidth_hz > 0:
+        steps = round(bandwidth_hz / 125_000)
+        if 0 <= steps <= 255:
+            bandwidth = steps
+    factor = _field_number(row, "factor", "spreading_factor", "sf")
+    if factor is None and bandwidth_hz and bandwidth_hz > 0:
+        symbol_rate = _field_number(row, "symbol_rate")
+        if symbol_rate is not None and symbol_rate > 0:
+            factor = round(math.log2(bandwidth_hz / symbol_rate))
+    spreading = int(factor) if factor is not None and 5 <= int(factor) <= 12 else 0
+    snr = row.get("snr_db")
+    if not isinstance(snr, int | float) or isinstance(snr, bool):
+        snr = _field_number(row, "snr_db", "snr")
+    snr_byte = 0
+    if snr is not None and math.isfinite(snr):
+        snr_byte = max(-128, min(127, round(snr * 4))) & 0xFF
+    sync = _field_text(row, "sync", "sync_word")
+    sync_byte = None
+    if isinstance(sync, int) and not isinstance(sync, bool) and 0 <= sync <= 255:
+        sync_byte = sync
+    elif isinstance(sync, str):
+        try:
+            parsed = int(sync, 0)
+        except ValueError:
+            parsed = None
+        if parsed is not None and 0 <= parsed <= 255:
+            sync_byte = parsed
+    if sync_byte is None:
+        sync_byte = 0x34 if (row.get("type") or "").lower() == "lorawan" else 0x12
+    # Version 0 has no coding-rate field: that was added in LoRaTap version 1.
+    header = struct.pack(
+        ">BBHIBBBBBBB",
+        0,  # version
+        0,  # padding
+        15,  # header length in bytes
+        frequency,
+        bandwidth,
+        spreading,
+        255,  # packet RSSI unknown
+        255,  # max RSSI unknown
+        255,  # current RSSI unknown
+        snr_byte,
+        sync_byte,
+    )
+    return header + raw
+
+
+def _pcapng_packet(row: dict[str, Any]) -> tuple[int, bytes] | None:
+    """The link type and bytes of one clear row, or None when it has no usable raw frame."""
+    if row.get("state") != "present" or row.get("encrypted"):
+        return None
+    raw_hex = row.get("raw_hex")
+    if (
+        not isinstance(raw_hex, str)
+        or not raw_hex
+        or len(raw_hex) % 2
+        or not re.fullmatch(r"[0-9a-fA-F]+", raw_hex)
+    ):
+        return None
+    linktype = _link_type(row.get("type"))
+    if linktype is None:
+        return None
+    raw = bytes.fromhex(raw_hex)
+    if linktype == 101:
+        protocol = str(row.get("type") or "")
+        raw = _gsmtap(protocol, raw, _gsmtap_subtype(protocol, row))
+    elif linktype == 251 and not raw.startswith(_BLE_ACCESS_ADDRESS):
+        raw = _BLE_ACCESS_ADDRESS + raw
+    elif linktype == 270:
+        wrapped = _loratap(row, raw)
+        if wrapped is None:
+            return None
+        raw = wrapped
+    return linktype, raw
+
+
+def _pcapng_time(value: Any) -> tuple[int, int] | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    delta = when.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+    micros = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    if micros < 0:
+        return None
+    return (micros >> 32) & 0xFFFFFFFF, micros & 0xFFFFFFFF
+
+
+def _pcapng_epb(linktype: int, when: Any, data: bytes) -> bytes | None:
+    stamp_ = _pcapng_time(when)
+    if stamp_ is None:
+        return None
+    interface = _PCAPNG_INDEX[linktype]
+    body = struct.pack("<IIIII", interface, stamp_[0], stamp_[1], len(data), len(data)) + data
+    return _pcapng_block(6, body)
+
+
+async def _write_pcapng(
+    conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], part: Path
+) -> bool:
+    """Write SHB and IDB blocks, then one Enhanced Packet Block for each clear raw frame."""
+    found = await _next(conn, job)
+    at.setdefault("skipped", 0)
+    started = at.setdefault("started", False)
+
+    def encode() -> tuple[bytes, int]:
+        chunks = []
+        skipped = 0
+        if not started:
+            chunks.append(_pcapng_header())
+        for row in found:
+            packet = _pcapng_packet(row)
+            if packet is None:
+                skipped += 1
+                continue
+            linktype, data = packet
+            block = _pcapng_epb(linktype, row.get("time"), data)
+            if block is None:
+                skipped += 1
+                continue
+            chunks.append(block)
+        return b"".join(chunks), skipped
+
+    data, skipped = await asyncio.to_thread(encode)
+    at["started"] = True
+    at["skipped"] += skipped
+    if data:
+        at["size"] = await _disk(_put, part, at["size"], data)
+    return not found
+
+
 async def _write_waiting(
     conn: AsyncConnection, job: jobs.Job, at: dict[str, Any], rows: Path
 ) -> None:
@@ -779,7 +1137,7 @@ async def start(
 ) -> UUID:
     """Export every item of a frozen list."""
     if format_ not in tuple(FORMATS):  # which also takes a value that has no hash
-        raise Problem("bad_format", f"The format is {' or '.join(FORMATS)}.")
+        raise Problem("bad_format", f"The format is {', '.join(FORMATS)}.")
     await asyncio.to_thread(folder, settings)
     await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
     row = await (
@@ -891,6 +1249,7 @@ async def show(conn: AsyncConnection, number: UUID) -> dict[str, Any]:
         "made": stamp(row["made"]),
         "until": stamp(row["until"]) if done else None,
         "bytes": row["result"]["size"] if done else None,
+        "skipped": row["result"].get("skipped", 0) if done else 0,
         "name": f"airsweeper-{_items(items).replace(' ', '-').replace(',', '')}-{when}.{spec['format']}",
         "file": f"/api/v1/exports/{number}/file" if done else None,
     }
@@ -963,6 +1322,26 @@ def _write_json_row(target, line: bytes) -> None:
     ending = b"," if line.rstrip(bytes((13, 10))).endswith(b",") else b""
     ending += b"\n" if line.endswith(b"\n") else b""
     target.write(_json(row).encode() + ending)
+
+
+def _rewrite_jsonl(source, target, changed: set[int]) -> set[int]:
+    """Rewrite changed JSONL rows in place, padding each with spaces to keep the file size."""
+    seen = set()
+    place = 0
+    for line in source:
+        place += 1
+        if place not in changed:
+            target.write(line)
+            continue
+        seen.add(place)
+        ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
+        body = line[: len(line) - len(ending)] if ending else line
+        row = _redacted(json.loads(body))
+        made = _json(row).encode()
+        if len(made) > len(body):
+            raise Problem("file_changed", "The file of this export was changed.")
+        target.write(made + b" " * (len(body) - len(made)) + ending)
+    return seen
 
 
 def _rewrite_json(source, target, changed: set[int]) -> set[int]:
@@ -1336,6 +1715,11 @@ def _redact(
                     seen = _rewrite_json(source, output, changed)
                     output.flush()
                     os.fsync(output.fileno())
+            elif format_ == "jsonl":
+                with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
+                    seen = _rewrite_jsonl(source, output, changed)
+                    output.flush()
+                    os.fsync(output.fileno())
             else:
                 with os.fdopen(source_fd, "rb") as source, os.fdopen(fd, "wb") as output:
                     seen = _rewrite_csv(source, output, changed)
@@ -1434,6 +1818,14 @@ async def ready(conn: AsyncConnection, settings: Settings, number: UUID) -> dict
     )
     changed = {place for (place,) in await now.fetchall()}
     if changed:
+        if found["format"] == "pcapng":
+            # A packet block cannot be shortened in place without moving every later block.
+            # Refuse it instead of ever sending bytes that have become withheld.
+            raise Problem(
+                "no_file",
+                "An item turned out to be encrypted. Export the items again.",
+                410,
+            )
         await _disk(_redact, settings, number, found["format"], changed, found["bytes"])
     return found
 

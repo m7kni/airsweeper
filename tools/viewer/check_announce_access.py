@@ -6,6 +6,7 @@ import json
 import re
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
 
@@ -221,9 +222,13 @@ def check(page: Page, viewer: Viewer) -> None:
 
     for suffix in ("", "/conversation", "/source", "/redecode"):
         viewer.expected.add(f"404 for /api/v1/items/{MISSING}{suffix}")
+    missing_requests = []
+    page.on("request", lambda request: missing_requests.append(urlsplit(request.url).path))
     page.evaluate("key => location.hash = `#/home?item=${key}`", MISSING)
     message = "This item is not in the search copy any more."
     expect(page.locator("#panel .problem").filter(has_text=message).first).to_be_visible()
+    if f"/api/v1/items/{MISSING}/thread" in missing_requests:
+        problems.append("the thread endpoint was requested for a missing item")
     detail = changes(page, DETAIL_ERROR) or []
     if len(detail) != 1 or message not in detail[0] or not spoken(page, DETAIL_ERROR):
         problems.append("the shared detail failure was not announced once")
