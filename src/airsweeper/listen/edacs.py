@@ -7,6 +7,8 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking as trunk
 
+VERSION = 3
+
 
 def _standard(first: int, second: int) -> dict:
     """EDACS standard addressing (TSB-69.3). Extended addressing has a different layout."""
@@ -101,8 +103,8 @@ def _extended(first: int, second: int) -> dict:
     return _with_parties(info)
 
 
-def frames(bank: radio.Bank, *, extended: bool = False) -> Iterator[tuple[float, dict]]:
-    """Read either provisioned addressing mode; their CRC-valid layouts overlap."""
+def frames(bank: radio.Bank, *, extended: bool | None = False) -> Iterator[tuple[float, dict]]:
+    """Read a provisioned addressing mode; None tries standard then extended."""
     parse = _extended if extended else _standard
     for wave in trunk.EDACS:
         symbols = bank.symbols(wave)
@@ -127,6 +129,8 @@ def frames(bank: radio.Bank, *, extended: bool = False) -> Iterator[tuple[float,
                 details = {}
                 if index == 0 and all(valid):
                     details = parse(words[0] >> 12, words[1] >> 12)
+                    if not details and extended is None:
+                        details = _extended(words[0] >> 12, words[1] >> 12)
                     if details:
                         details["second_word_hex"] = words[1].to_bytes(5).hex()
                 found.append(

@@ -11,8 +11,9 @@ from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import _ysf
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
+from airsweeper.listen_aprs import _mic_e_altitude
 
-VERSION = 3
+VERSION = 4
 
 PN = bytes.fromhex("93d751219c2f6cd0ef0ff83df1732094ed1e7cd8")
 KINDS = ("header", "communication", "terminator", "test")
@@ -170,6 +171,12 @@ class _Data:
         if fn == ft and bn == bt:
             # The last DT field can include padding. Its length is application specific.
             fields.update(data_hex=self.parts.hex(), blocks=bt + 1, parties=self.names.copy())
+            text = bytes(self.parts).rstrip(b"\0 ")
+            if text and all(
+                byte in (9, 10, 13) or 32 <= byte < 127 or byte >= 160 for byte in text
+            ):
+                fields["text"] = text.decode("latin-1")
+                fields["encoding"] = "latin-1" if any(b >= 128 for b in text) else "ascii"
             self.previous = None
 
 
@@ -228,9 +235,12 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                         latitude=fix.latitude, longitude=fix.longitude, gps_hex=parts.hex()
                     )
                     if fix.speed_kmh is not None:
-                        fields.update(speed_kmh=fix.speed_kmh, certainty="measured")
+                        fields.update(speed_kmh=fix.speed_kmh, certainty="decoded")
                     if fix.course_deg is not None:
                         fields["course_deg"] = fix.course_deg
+                    altitude = _mic_e_altitude(parts[17:].decode("latin-1", "replace"))
+                    if altitude is not None:
+                        fields["altitude_m"] = altitude
             else:
                 parts = b""
             last = sample, fields, checked or adjacent
@@ -289,7 +299,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
         if "latitude" in fields:
             motion = {
                 key: fields[key]
-                for key in ("speed_kmh", "course_deg", "certainty")
+                for key in ("altitude_m", "speed_kmh", "course_deg", "certainty")
                 if key in fields
             }
             batch.positions.append(

@@ -8,11 +8,15 @@ from datetime import UTC, timedelta
 import numpy as np
 
 from airsweeper.detectors import fourfsk as radio
+from airsweeper.detectors import hdlc
 from airsweeper.listen import Batch
 from airsweeper.listen.bank import IQ, RATE
 from airsweeper.listen.positions import _m17
 from airsweeper.listen.recordings import Cut
 from airsweeper.listen.sync import receive
+from airsweeper.listen_aprs import report as aprs_report
+
+VERSION = 4
 
 
 def _callsign(address: bytes) -> str:
@@ -124,9 +128,55 @@ def _packet(symbols: radio.Symbols, hit: radio.Hit) -> dict | None:
             "protocol_id": parts[0],
             "payload_hex": parts[1:-2].hex(),
         }
+        payload = bytes(parts[1:-2])
         if parts[0] == 5 and parts[-3] == 0:
             with contextlib.suppress(UnicodeDecodeError):
                 fields["text"] = parts[1:-3].decode("utf-8")
+        elif parts[0] == 1:
+            frame = payload[:-2] if hdlc.check_passes(payload) else payload
+            packet = hdlc.parse_ax25(frame)
+            if packet:
+                source, destination, *path = packet.path.split(">")
+                fields.update(
+                    protocol="ax25",
+                    ax25_hex=frame.hex(),
+                    source=source,
+                    destination=destination,
+                    path=path,
+                    control=packet.control,
+                    pid=packet.pid,
+                    info_hex=packet.info.hex(),
+                    parties=[
+                        {"scheme": "callsign", "role": "sender", "value": source},
+                        {"scheme": "callsign", "role": "receiver", "value": destination},
+                        *(
+                            {"scheme": "callsign", "role": "relay", "value": relay}
+                            for relay in path
+                        ),
+                    ],
+                )
+                if packet.aprs and (report := aprs_report(packet.info, destination)) is not None:
+                    fields["report"] = report
+                    if "text" in report:
+                        fields["text"] = report["text"]
+                    if receiver := report.get("receiver"):
+                        recipient = {
+                            "scheme": "callsign",
+                            "role": "receiver",
+                            "value": receiver,
+                        }
+                        if recipient not in fields["parties"]:
+                            fields["parties"].append(recipient)
+                    for key in (
+                        "latitude",
+                        "longitude",
+                        "altitude_m",
+                        "speed_kmh",
+                        "course_deg",
+                        "measurements",
+                    ):
+                        if key in report:
+                            fields[key] = report[key]
         return fields
     return None
 
@@ -222,7 +272,17 @@ def frames(iq: IQ) -> Iterator[tuple[int, dict]]:
                 and not fields["encryption_type"]
                 and (packet := _packet(symbols, hit))
             ):
-                yield sample + 1920, {**packet, "parties": fields["parties"], "can": fields["can"]}
+                parties = list(fields["parties"])
+                seen = {
+                    (party.get("scheme"), party.get("role"), party.get("value"))
+                    for party in parties
+                }
+                for party in packet.get("parties", []):
+                    key = (party.get("scheme"), party.get("role"), party.get("value"))
+                    if key not in seen:
+                        parties.append(party)
+                        seen.add(key)
+                yield sample + 1920, {**packet, "parties": parties, "can": fields["can"]}
 
 
 def read(iq: IQ, cut: Cut, hz: int) -> Batch:
@@ -233,7 +293,7 @@ def read(iq: IQ, cut: Cut, hz: int) -> Batch:
             "frequency_hz": hz,
             "sample_offset": cut.first + round(sample * cut.rate / RATE),
             "decoder": "m17",
-            "decoder_version": "2",
+            "decoder_version": str(VERSION),
         }
         if "latitude" in fields:
             position = {

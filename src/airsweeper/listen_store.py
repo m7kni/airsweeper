@@ -1125,6 +1125,8 @@ POSITION_CHECKS = {
     "dmr-lip": "USBD CRC-16",
     "dmr-hytera": "DMR CRC32",
     "dmr-locn": "DMR CRC32",
+    "nxdn": "LICH parity, block CRC and packet CRC32",
+    "dpmr": "paired CCH Hamming and CRC7",
     "tetra-lip": "BSCH and SCH CRC16",
     "meshtastic": "LoRa PHY CRC-16",
     "meshcore": "LoRa PHY CRC-16 and Ed25519",
