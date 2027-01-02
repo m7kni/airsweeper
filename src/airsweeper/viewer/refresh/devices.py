@@ -22,7 +22,10 @@ DEVICE_ROLES = """(VALUES
     ('lorawan','lorawan','sender'),('lorawan','lorawan','receiver'),('lorawan','eui64','sender'),
     ('meshtastic','meshtastic','sender'),('lora','meshtastic','sender'),
     ('lora','lorawan','sender'),('lora','lorawan','receiver'),('lora','eui64','sender'),
-    ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender')
+    ('nav-ident','nav-ident','sender'),('dme','nav-ident','sender'),
+    ('ble-adv','ble-addr','sender'),('meshcore','meshcore','sender'),
+    ('ieee802154','eui64','sender'),('ieee802154','802.15.4-short','sender'),
+    ('dect','dect-rfpi','sender')
 ) AS roles(protocol,scheme,role)"""
 PROTOCOLS = f"SELECT protocol FROM {DEVICE_ROLES}"
 EXTRA_DEVICE = f"""EXISTS (SELECT FROM {DEVICE_ROLES}

@@ -9,8 +9,9 @@ import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 import exportAction from "../actions/export.js";
 
-const LABELS = { type: "Type", symbol_rate: "Symbol rate", tolerance: "Within (Bd)", variant: "Variant", address: "Address", path: "Path",
-  check: "Check", freq: "Frequency", receiver: "Receiver", encrypted: "Protection", protection: "Protection", payload_checked: "LoRa payload check", tag: "Tag",
+const LABELS = { type: "Type", q: "Words", id: "Identity", snr_min: "Minimum SNR (dB)", symbol_rate: "Symbol rate", tolerance: "Within (Bd)",
+  variant: "Variant", address: "Address", path: "Path", check: "Check", freq: "Frequency", receiver: "Receiver",
+  encrypted: "Protection", protection: "Protection", payload_checked: "LoRa payload check", tag: "Tag",
   from: "From", to: "Until", group: "Grouping" };
 const CHECK = { passed: "Passed", failed: "Failed", none: "No check" };
 const TIERS = [["clear", "Clear"], ["default_key", "Default key"], ["obfuscated", "De-whitened"],
@@ -33,6 +34,12 @@ function local(value) {
   return `${dateOf(value)}T${time(value).slice(0, 8).replace(/:00$/, "")}`;
 }
 
+function parseField(spec) {
+  const found = /^([A-Za-z0-9_.-]+)\s*(>=|<=|>|<|=)\s*(.+)$/.exec(spec.trim());
+  if (!found) return null;
+  return [`field.${found[1]}${found[2] === "=" ? "" : found[2]}`, found[3]];
+}
+
 function controls(ctx, filters, sort, group) {
   const problem = h("p", { id: "packet-date-error", class: "problem live-empty", role: "alert" });
   const clear = () => {
@@ -41,7 +48,11 @@ function controls(ctx, filters, sort, group) {
     form.elements.to.removeAttribute("aria-describedby");
   };
   function apply(hours) {
-    const { sort, group, ...given } = Object.fromEntries(new FormData(form));
+    const { sort, group, field: spec, ...given } = Object.fromEntries(new FormData(form));
+    if (spec && spec.trim()) {
+      const made = parseField(spec);
+      if (made) given[made[0]] = made[1];
+    }
     if (hours) {
       if (!form.reportValidity()) return;
       const now = Date.now();
@@ -79,8 +90,14 @@ function controls(ctx, filters, sort, group) {
     select.replaceChildren(...[["", "Any"], ...choices].map(([value, title]) => h("option", { value }, title)));
     select.value = chosen;
   };
+  const dynamic = Object.entries(filters).filter(([name]) => name.startsWith("field."));
   const form = h("form", { class: "controls card packet-filters", role: "search", "aria-label": "Filter packets", on: { submit, input: clear } },
     type,
+    field("Words", { name: "q", type: "search", value: filters.q }),
+    field("Identity", { name: "id", value: filters.id }),
+    field("Minimum SNR (dB)", { name: "snr_min", type: "number", step: "any", value: filters.snr_min }),
+    ...dynamic.map(([name, value]) => field(`Field ${name.slice(6)}`, { name, value })),
+    field("Decoder field", { name: "field", value: "", hint: "name=value or name>=20", placeholder: "e.g. opcode=4" }),
     field("Symbol rate (Bd)", { name: "symbol_rate", type: "number", step: "any", value: filters.symbol_rate }),
     field("Within (Bd)", { name: "tolerance", type: "number", min: "0", step: "any", hint: "0 for exact",
       value: filters.tolerance ?? (filters.symbol_rate ? "0" : "0.5") }),
@@ -119,7 +136,9 @@ function rate(value) {
   return h("details", {}, h("summary", {}, `${Math.round(value)} Bd`), `${value} Bd`);
 }
 
-function preview(summary) {
+function preview(row) {
+  if (row.summary?.length) return row.summary.map((part) => `${part.label}: ${part.value}`).join(" · ");
+  const summary = row.decoded_summary;
   return Object.entries(PREVIEW).flatMap(([k, label]) => summary?.[k] != null ? [`${label}: ${summary[k]}`] : []).join(" · ");
 }
 
@@ -135,7 +154,7 @@ function rows(items, narrow, label) {
     { label: "Frequency", num: true, cell: (r) => Number.isFinite(r.freq_hz) ? narrow("freq", r.freq_hz, mhz(r.freq_hz)) : "Not known" },
     { label: "SNR", num: true, cell: (r) => Number.isFinite(r.snr_db) ? `${Number(r.snr_db.toFixed(1))} dB` : "Not known" },
     { label: "Receiver", cell: (r) => r.receiver ? narrow("receiver", r.receiver) : "Not known" },
-    { label: "Decoded fields", cell: (r) => r.encrypted ? "Not shown" : preview(r.decoded_summary) || "Not known" },
+    { label: "Decoded fields", cell: (r) => r.encrypted ? "Not shown" : preview(r) || "Not known" },
     { label: "Symbol rate", num: true, cell: (r) => rate(r.symbol_rate), when: (r) => r.symbol_rate !== null },
     { label: "Variant", cell: (r) => r.variant || "Not known", when: (r) => r.variant },
     { label: "Address", cell: (r) => r.address ? narrow("address", r.address) : "Not known", when: (r) => r.address },
@@ -204,7 +223,8 @@ export default {
   title: "Messages and data",
   styles: true,
   render(view, ctx) {
-    const filters = Object.fromEntries(Object.keys(LABELS).filter((k) => k !== "group" && ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
+    const keys = [...Object.keys(LABELS), ...Object.keys(ctx.filters).filter((k) => k.startsWith("field."))];
+    const filters = Object.fromEntries([...new Set(keys)].filter((k) => k !== "group" && ctx.filters[k]?.length).map((k) => [k, ctx.filters[k][0]]));
     const sort = SORTS.some(([value]) => value === ctx.address.sort) ? ctx.address.sort : "";
     const group = GROUPS.some(([value]) => value === ctx.filters.group?.[0]) ? ctx.filters.group[0] : "";
     const chips = group ? { ...filters, group } : filters;

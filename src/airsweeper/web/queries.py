@@ -16,6 +16,7 @@ from airsweeper import __version__, packs, reference
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
 from airsweeper.detectors import detectors, missing_programs
+from airsweeper.detectors.artefact import CLIPPED
 from airsweeper.model import FOUND_BY, NAMED_BY, Certainty, Evidence
 from airsweeper.naming import disputed_rivals
 from airsweeper.quiet import slices
@@ -38,6 +39,12 @@ METHODS = (  # how the observations of a signal were found, and what those with 
     " (SELECT group_concat(DISTINCT o.found) FROM observation o WHERE o.signal = s.id) AS found,"
     " (SELECT group_concat(DISTINCT o.basis) FROM observation o WHERE o.signal = s.id"
     " AND o.type = s.type) AS basis"
+)
+OVERLOAD = (
+    " (s.type IS NOT 'overload' AND EXISTS (SELECT 1 FROM observation o WHERE o.signal = s.id)"
+    " AND NOT EXISTS (SELECT 1 FROM observation o LEFT JOIN recording r ON r.id = o.recording"
+    " LEFT JOIN analysis a ON a.recording = r.id WHERE o.signal = s.id"
+    f" AND NOT (coalesce(a.clip, 0) > {CLIPPED} AND o.type IS NOT 'overload'))) AS possible_overload"
 )
 WEAK = "(s.type IS NULL AND s.best_snr_db < 10)"  # hardly any detector can name these
 
@@ -136,6 +143,7 @@ class Queries:
             "found_by": _methods(row["found"], FOUND_BY),
             "named_by": _methods(row["basis"], NAMED_BY),
             "suspect": Suspect(**json.loads(row["suspect"])).reason() if row["suspect"] else None,
+            "possible_overload": bool(row["possible_overload"]),
             "also": [
                 {
                     "type": _type(h["type"]),
@@ -273,7 +281,7 @@ class Queries:
             )
             rows = self._rows(
                 "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-                f" LIMIT 1) AS hint, {METHODS} FROM signal s WHERE {condition}"
+                f" LIMIT 1) AS hint, {METHODS}, {OVERLOAD} FROM signal s WHERE {condition}"
                 f" ORDER BY {order} LIMIT ? OFFSET ?",
                 (*values, limit, offset),
             )
@@ -304,7 +312,7 @@ class Queries:
     def signal(self, signal_id: int) -> dict[str, Any]:
         rows = self._rows(
             "SELECT s.*, (SELECT hint FROM observation o WHERE o.signal = s.id AND hint IS NOT NULL"
-            f" LIMIT 1) AS hint, {METHODS}, s.certainty = ? AND EXISTS ("
+            f" LIMIT 1) AS hint, {METHODS}, {OVERLOAD}, s.certainty = ? AND EXISTS ("
             " SELECT 1 FROM observation o WHERE o.signal = s.id AND o.type = s.type"
             " AND o.certainty = s.certainty AND o.capped = 1) AS capped"
             " FROM signal s WHERE id = ?",

@@ -11,11 +11,19 @@ from airsweeper.lte_sib import crc
 from airsweeper.nr_coding_tables import BG1, BG2, INPUT_INTERLEAVER, POLAR_RELIABILITY
 from airsweeper.nr_search import checked_blocks, polar
 
-# TS 38.213 tables 13-1, 13-4 and 13-6, pattern 1. (RBs, symbols, offset in RBs).
+# TS 38.213 tables 13-1 to 13-6, pattern 1. (RBs, symbols, offset in RBs).
 CORESET_15 = (
     tuple((24, d, f) for d in (2, 3) for f in (0, 2, 4))
     + tuple((48, d, f) for d in (1, 2, 3) for f in (12, 16))
     + ((96, 1, 38), (96, 2, 38), (96, 3, 38))
+)
+# Table 13-2: SS/PBCH 15 kHz, PDCCH 30 kHz.
+CORESET_15_30 = tuple((24, d, f) for d in (2, 3) for f in (5, 6, 7, 8)) + tuple(
+    (48, d, f) for d in (1, 2, 3) for f in (18, 20)
+)
+# Table 13-3: SS/PBCH 30 kHz, PDCCH 15 kHz.
+CORESET_30_15 = tuple((48, d, f) for d in (1, 2, 3) for f in (2, 6)) + tuple(
+    (96, d, 28) for d in (1, 2, 3)
 )
 CORESET_30 = tuple((24, d, f) for d in (2, 3) for f in range(5)) + tuple(
     (48, d, f) for d in (1, 2) for f in (12, 14, 16)
@@ -456,22 +464,32 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam, spacing=15000):
     space = m["search_space_zero"]
     if m["k_ssb"] >= 24:
         return {"sib1": "no associated SIB1"}
-    if m["common_scs_hz"] != spacing:
+    common = m["common_scs_hz"]
+    combo = (spacing, common)
+    tables = {
+        (15000, 15000): (CORESET_15,),
+        (15000, 30000): (CORESET_15_30,),
+        (30000, 15000): (CORESET_30_15,),
+        (30000, 30000): (CORESET_30, CORESET_30_WIDE),
+    }.get(combo)
+    if tables is None:
         return {"sib1": "unsupported control region"}
-    tables = (CORESET_15,) if spacing == 15000 else (CORESET_30, CORESET_30_WIDE)
     layouts = dict.fromkeys(table[index] for table in tables if index < len(table))
     if not layouts:
         return {"sib1": "unsupported control region"}
-    ratio = spacing // 15000
+    ssb_ratio = spacing // 15000
+    ratio = common // 15000
     frame_slots = 10 * ratio
     period_slots = 2 * frame_slots
-    sample_ticks = 256 * spacing
+    sample_ticks = 256 * common
     o, m2, symbol = SPACES[space]
     ssb = 14 * (beam // 2) + (8 if beam % 2 else 2)
-    ssb_ticks = ssb * 274 + 18 + 2 * ratio * (1 + ssb // (7 * ratio))
-    phase = (t - ssb_ticks - 3840 * (frame_slots // 2 * half + frame_slots * (sfn % 2))) % (
-        3840 * period_slots
-    )
+    ssb_ticks = (ssb * 274 + 18 + 2 * ssb_ratio * (1 + ssb // (7 * ssb_ratio))) * common / spacing
+    phase = (
+        t * common / spacing
+        - ssb_ticks
+        - 3840 * (frame_slots // 2 * half + frame_slots * (sfn % 2))
+    ) % (3840 * period_slots)
     first_slot = o * ratio + (beam * m2) // 2
     reason = "no checked SIB1"
     for k in range(-1, 20):
@@ -483,8 +501,8 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam, spacing=15000):
             for blocks, duration, offset in layouts:
                 first = symbol if symbol >= 0 else duration * (beam % 2)
                 last = first + duration
-                low = freq - centre - (120 + offset * 12) * spacing - m["k_ssb"] * 15000
-                grid = _slot_grid(iq, rate, centre, pos, spacing, low, 12 * blocks)
+                low = freq - centre - 120 * spacing - offset * 12 * common - m["k_ssb"] * 15000
+                grid = _slot_grid(iq, rate, centre, pos, common, low, 12 * blocks)
                 for grant, control_rb in control(grid[first:last], pci, slot, first):
                     start, run, _, interleave, mcs, _ = grant
                     if mcs >= len(QPSK_RATES):
@@ -492,8 +510,8 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam, spacing=15000):
                         continue
                     rb = _rb_allocation(start, run, interleave, blocks)
                     if (
-                        low + rb.min() * 12 * spacing < -rate / 2
-                        or low + (rb.max() + 1) * 12 * spacing > rate / 2
+                        low + rb.min() * 12 * common < -rate / 2
+                        or low + (rb.max() + 1) * 12 * common > rate / 2
                     ):
                         reason = "recording too narrow for allocation"
                         continue

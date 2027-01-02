@@ -16,7 +16,7 @@ from starlette.routing import Route
 from airsweeper.harvest.evidence import LOADER
 from airsweeper.packet_protocols import registration
 from airsweeper.viewer import content, paging, refresh
-from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless
+from airsweeper.viewer.api.items import _all, _flag, _Item, _placeless, protocol_summary
 from airsweeper.viewer.api.search import _there
 from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
@@ -51,7 +51,9 @@ _HEADER_ONLY: LiteralString = content.header_only_sql(_ENCRYPTED)
 _COLUMNS: LiteralString = f"""e.checked::text AS checked,{_ENCRYPTED} AS encrypted,
     {_PROTECTION} AS protection,{_HEADER_ONLY} AS header_only,{content.KEY_SOURCE} AS key_source,
     e.kind::text AS kind,e.fields,r.path,NULL AS mp3,r.radio AS receiver,e.freq_hz,e.snr_db,
-    (SELECT name FROM protocol WHERE id=e.protocol_id) AS type"""
+    (SELECT name FROM protocol WHERE id=e.protocol_id) AS type,
+    coalesce((SELECT json_agg(json_build_object('name',m.name,'value',m.value,'unit',m.unit)
+        ORDER BY m.name) FROM measurement m WHERE m.event_id=e.id),'[]'::json) AS measurements"""
 _WHERE: LiteralString = """e.kind IN ('frame','message') AND e.protocol_id=ANY(%(types)s)
     AND (%(check)s::check_state IS NULL OR e.checked=%(check)s)
     AND (%(start)s::timestamptz IS NULL OR e.t>=%(start)s)
@@ -80,10 +82,68 @@ def _number(text: str) -> float:
         return math.nan
 
 
+def _like(text: str) -> str:
+    return "%" + text.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _field_variants(value: str) -> list[Any]:
+    variants: list[Any] = [value]
+    if value in ("true", "false"):
+        variants.append(value == "true")
+    else:
+        try:
+            number = float(value)
+        except ValueError:
+            return variants
+        if math.isfinite(number):
+            variants.append(number)
+            if number == int(number):
+                variants.append(int(number))
+    return list(dict.fromkeys(variants))
+
+
+def _field_sql(values: Row, prefix: str, part: dict[str, Any]) -> str:
+    name = part["name"]
+    names = name.split(".")
+    op = part["op"]
+    if op == "=":
+        tests = []
+        for variant in _field_variants(str(part["value"])):
+            for outer in ((), ("decoded",), ("facts",)):
+                for leaf in (variant, [variant]):
+                    nest: Any = leaf
+                    for key in reversed((*outer, *names)):
+                        nest = {key: nest}
+                    param = f"{prefix}n{len(values)}"
+                    values[param] = json.dumps(nest)
+                    tests.append(f"e.fields @> %({param})s::jsonb")
+        return f"(NOT {_ENCRYPTED} AND ({' OR '.join(tests)}))"
+    edge = float(part["value"])
+    param = f"{prefix}e{len(values)}"
+    values[param] = edge
+    number = f"{prefix}r{len(values)}"
+    values[number] = r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?$"
+    paths = []
+    for keys in (names, ["decoded", *names], ["facts", *names]):
+        path_param = f"{prefix}p{len(values)}"
+        values[path_param] = keys
+        paths.append(f"e.fields#>(%({path_param})s::text[])")
+    tests = []
+    for path in paths:
+        tests.append(f"""EXISTS(SELECT FROM jsonb_array_elements(CASE jsonb_typeof({path})
+            WHEN 'array' THEN {path} ELSE jsonb_build_array({path}) END) n(v)
+            WHERE CASE jsonb_typeof(n.v)
+            WHEN 'number' THEN n.v {op} to_jsonb(%({param})s::numeric)
+            WHEN 'string' THEN CASE WHEN length(n.v#>>'{{}}')<=400 AND (n.v#>>'{{}}') ~ %({number})s
+                THEN (n.v#>>'{{}}')::numeric {op} %({param})s::numeric ELSE false END
+            ELSE false END)""")
+    return f"(NOT {_ENCRYPTED} AND ({' OR '.join(tests)}))"
+
+
 def _packet(row: Row) -> Row:
     # Keep the existing packet metadata and use the detail panel's disclosure rule for each
     # value. Raw bytes and decoder text are not part of this projection, even for clear rows.
-    item = _Item(row, {})
+    item = _Item(row, {"readings": row.get("measurements") or []})
 
     def shown(name: str, found: Any) -> Any:
         return _placeless(found) if item.hidden((name,), found) is None else None
@@ -146,6 +206,7 @@ def _packet(row: Row) -> Row:
         "path": hops, "path_hidden": path_hidden, "payload_check": payload,
         "freq_hz": row.get("freq_hz"), "snr_db": snr if snr is not None and math.isfinite(snr) else None,
         "receiver": shown("radio", row.get("receiver")), "decoded_summary": summary,
+        "summary": protocol_summary(item, mode, include_readings=True),
     }  # fmt: skip
     if key_source is not None:
         result["key_source"] = key_source
@@ -255,6 +316,43 @@ async def _page(
 async def packets(request: Request) -> JSONResponse:
     """List packets or their count, applying the same disclosure rules to both."""
     given, check, tag = (_text(request, name) for name in ("type", "check", "tag"))
+    words, identity, snr_min = (_text(request, name) for name in ("q", "id", "snr_min"))
+    field_parts: list[dict[str, Any]] = []
+    for key in request.query_params:
+        if not key.startswith("field."):
+            continue
+        raw = key[6:]
+        op = "="
+        for sign in (">=", "<=", ">", "<"):
+            if raw.endswith(sign):
+                raw, op = raw[: -len(sign)], sign
+                break
+        if (
+            not raw
+            or len(raw) > 200
+            or not all(c.isalnum() or c in "_.-" for c in raw)
+            or any(part[:1].isdigit() for part in raw.split("."))
+        ):
+            raise Problem("bad_filter", "A field filter needs a field name.")
+        value = request.query_params.get(key, "").strip()
+        if not value or len(value) > 256 or "\x00" in value:
+            raise Problem("bad_filter", "A field filter needs a short value.")
+        if op != "=":
+            try:
+                number = float(value)
+            except ValueError:
+                number = math.nan
+            if not math.isfinite(number):
+                raise Problem("bad_filter", "A numeric field filter needs a number.")
+            value = number
+        field_parts.append({"name": raw, "op": op, "value": value})
+    if len(field_parts) > 10:
+        raise Problem("bad_filter", "Use up to 10 field filters.")
+    minimum: float | None = None
+    if snr_min is not None:
+        minimum = _number(snr_min)
+        if not math.isfinite(minimum):
+            raise Problem("bad_filter", "Minimum SNR must be a number.")
     sort = _text(request, "sort") or "newest"
     if sort not in _SORTS:
         raise Problem("bad_sort", "Choose newest, oldest, frequency or strongest.")
@@ -292,9 +390,22 @@ async def packets(request: Request) -> JSONResponse:
     # Existing newest-first continuations remain readable with original filters. All
     # new selections bind the cursor to the requested order and filters before paging.
     scope = None
-    if sort != "newest" or any(
-        (freq, encrypted, protection, tag, filters.get("receiver"), filters.get("payload_checked"))
-    ):
+    extras = (words, identity, minimum, field_parts)
+    has_extras = (
+        words is not None or identity is not None or minimum is not None or bool(field_parts)
+    )
+    has_filters = any(
+        value is not None
+        for value in (
+            freq,
+            encrypted,
+            protection,
+            tag,
+            filters.get("receiver"),
+            filters.get("payload_checked"),
+        )
+    )
+    if sort != "newest" or has_extras or has_filters:
         selected = (
             sort,
             span.start,
@@ -307,6 +418,7 @@ async def packets(request: Request) -> JSONResponse:
             tag,
             filters,
             tolerance,
+            extras,
         )
         encoded = json.dumps(selected, default=str, sort_keys=True).encode()
         scope = int.from_bytes(hashlib.sha256(b"packet page\0" + encoded).digest()[:8], "big")
@@ -335,10 +447,10 @@ async def packets(request: Request) -> JSONResponse:
         if protection is not None:
             where = f"{where} AND ({_PROTECTION})=%(protection)s"
             values["protection"] = protection
-        if receiver := filters.get("receiver"):
+        if (receiver := filters.get("receiver")) is not None:
             where = f"{where} AND r.radio=%(receiver)s"
             values["receiver"] = receiver
-        if tag:
+        if tag is not None:
             if await refresh.existing(conn, "viewer.tag", "viewer.edit", "viewer.item") == {
                 "viewer.tag",
                 "viewer.edit",
@@ -348,12 +460,65 @@ async def packets(request: Request) -> JSONResponse:
                 values["tag"] = tag
             else:
                 where = f"{where} AND FALSE"
-        if counting and not filters:
+        if words is not None:
+            for word in words.split():
+                param = f"q{len(values)}"
+                values[param] = _like(word)
+                where = f"""{where} AND NOT {_ENCRYPTED} AND (
+                    lower(coalesce(e.fields::text,'')) LIKE %({param})s ESCAPE '\\'
+                    OR EXISTS(SELECT FROM document d WHERE d.event_id=e.id
+                        AND lower(d.text) LIKE %({param})s ESCAPE '\\')
+                    OR EXISTS(SELECT FROM protocol p WHERE p.id=e.protocol_id
+                        AND lower(p.name) LIKE %({param})s ESCAPE '\\'))"""
+        if identity is not None:
+            scheme, network, who = "", "", identity
+            if "::" in identity:
+                pieces = identity.split("::", 1)
+                from urllib.parse import unquote
+
+                scheme, who = unquote(pieces[0]), unquote(pieces[1])
+            elif identity.count(":") == 2:
+                from urllib.parse import unquote
+
+                parts = [unquote(part) for part in identity.split(":")]
+                scheme, network, who = parts
+            p_scheme = f"i{len(values)}"
+            p_network = f"i{len(values) + 1}"
+            p_who = f"i{len(values) + 2}"
+            values[p_scheme] = scheme
+            values[p_network] = network
+            values[p_who] = who
+            tests = [
+                f"""EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
+                WHERE x.event_id=e.id AND p.value=%({p_who})s
+                AND (%({p_scheme})s='' OR p.scheme=%({p_scheme})s)
+                AND (%({p_network})s='' OR p.network=%({p_network})s))"""
+            ]
+            if scheme == "":
+                for key in ("address", "source", "destination", "talkgroup"):
+                    for outer in ((), ("decoded",), ("facts",)):
+                        nest: Any = {key: who}
+                        for level in reversed(outer):
+                            nest = {level: nest}
+                        param = f"i{len(values)}"
+                        values[param] = json.dumps(nest)
+                        tests.append(f"(NOT {_ENCRYPTED} AND e.fields @> %({param})s::jsonb)")
+            where = f"{where} AND ({' OR '.join(tests)})"
+        if minimum is not None:
+            param = f"snr{len(values)}"
+            values[param] = minimum
+            where = f"{where} AND e.snr_db >= %({param})s"
+        for part in field_parts:
+            where = f"{where} AND {_field_sql(values, 'f', part)}"
+        if counting and not filters and not has_extras:
             return await _count(
                 conn,
-                where,
+                where,  # ty: ignore[invalid-argument-type]  SQL from the packet filter builder
                 values,
-                metadata_only=freq is None and encrypted is None and protection is None and not tag,
+                metadata_only=freq is None
+                and encrypted is None
+                and protection is None
+                and tag is None,
             )
 
         # The filtered count stops after a bounded read. A list cursor advances past
@@ -361,7 +526,15 @@ async def packets(request: Request) -> JSONResponse:
         after = request.query_params.get("after")
         clock = Clock(0.8)
         for _ in range(10):
-            found = await _page(conn, after, sort, 1000 if counting else 60, where, values, scope)
+            found = await _page(
+                conn,
+                after,
+                sort,
+                1000 if counting else 60,
+                where,  # ty: ignore[invalid-argument-type]  SQL from the packet filter builder
+                values,
+                scope,
+            )
             items = [
                 row for raw in found.items if _matching(row := _packet(raw), filters, tolerance)
             ]

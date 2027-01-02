@@ -135,9 +135,9 @@ def _shop(postgres, base: Path, caplog, text: str) -> Iterator[Shop]:
 
 
 def test_every_voice_type_is_named() -> None:
-    """A voice type that a reader learns must be added here on purpose. Broadcast stays out."""
+    """A voice type that a reader learns must be added here on purpose."""
     groups = cli._LISTEN_MODE_GROUPS
-    modes = {*groups["analogue voice"], *groups["digital voice"]} - {"broadcast-fm"}
+    modes = {*groups["analogue voice"], *groups["digital voice"]}
     assert {listen.MODES.get(mode, mode) for mode in modes} == files.AUDIBLE
 
 
@@ -331,7 +331,8 @@ def test_who_may_be_heard(shop: Shop) -> None:
     assert shop.refused(shop.call(path, status="encrypted-skip")) == (403, "encrypted")
     assert shop.refused(shop.call(path, protected=True)) == (403, "encrypted")
     assert shop.refused(shop.call(path, decoded={"protected": True})) == (403, "encrypted")
-    for mode in ("broadcast-fm", "dab", "gsm", "acars", "ais", "new-type"):
+    assert shop.get(shop.call(path, "broadcast-fm")).status_code == 200
+    for mode in ("dab", "gsm", "acars", "ais", "new-type"):
         assert shop.refused(shop.call(path, mode)) == (403, "left_out"), mode
     assert shop.refused(shop.call(None)) == (404, "not_stored")
 

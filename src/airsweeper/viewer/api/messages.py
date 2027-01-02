@@ -12,7 +12,7 @@ from airsweeper.viewer import content, ids, paging, refresh
 from airsweeper.viewer.api import items as item_api
 from airsweeper.viewer.api import pictures
 from airsweeper.viewer.api.changes import tables
-from airsweeper.viewer.api.items import _all, _Item, _texts
+from airsweeper.viewer.api.items import _all, _Item, _texts, protocol_summary
 from airsweeper.viewer.api.search import _filter, _limit, _there
 from airsweeper.viewer.api.summary import _name, _public
 from airsweeper.viewer.edits.store import copy_there
@@ -72,7 +72,8 @@ def _report(item: _Item, protocol: str) -> str:
     elif sonde:
         fields = {"type": "Sonde"}
     else:
-        return ""
+        summary = protocol_summary(item, protocol, include_readings=True)
+        return " · ".join(f"{one['label']}: {one['value']}" for one in summary[:4])
     parts = []
     for key, label in fields.items():
         value = item.value(key)
@@ -106,7 +107,9 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
         f"""SELECT e.event_key AS key,r.uid AS recording,r.path,e.kind::text AS kind,
             e.fields,coalesce({content.MARKED},false) AS encrypted,
             {content.PROTECTION} AS protection,{content.HEADER_ONLY} AS header_only,
-            {content.KEY_SOURCE} AS key_source,d.text,NULL AS mp3
+            {content.KEY_SOURCE} AS key_source,d.text,NULL AS mp3,
+            coalesce((SELECT json_agg(json_build_object('name',m.name,'value',m.value,'unit',m.unit)
+                ORDER BY m.name) FROM measurement m WHERE m.event_id=e.id),'[]'::json) AS measurements
         FROM unnest(%(keys)s::text[],%(recordings)s::uuid[]) w(key,recording)
         JOIN recording r ON r.uid=w.recording
         -- Keep the lookup per page key rather than scanning every frame for a hash join.
@@ -119,7 +122,11 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
     for row in rows:
         one = details[(row["key"], row["recording"])]
         item = _Item(
-            one, {"texts": [{"part": "message", "text": one["text"]}] if one["text"] else []}
+            one,
+            {
+                "texts": [{"part": "message", "text": one["text"]}] if one["text"] else [],
+                "readings": one.get("measurements") or [],
+            },
         )
         payload = item.value("payload_state") if row["type"] in _DMR else None
         protection = one.get("protection") or content.protection(
@@ -152,6 +159,8 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
         elif group == "reports":
             if report := _report(item, row["type"]):
                 row["report"] = report
+            if summary := protocol_summary(item, row["type"], include_readings=True):
+                row["summary"] = summary
         elif preview:
             text = next(_texts(item), {})
             visible = (text.get("text") or "").strip()
@@ -160,6 +169,8 @@ async def _previews(conn: AsyncConnection, rows: list[dict[str, Any]], group: st
                 text_state="hidden" if text.get("hidden") else "available" if visible else "absent",
                 payload_state="complete" if payload == "complete" else None,
             )
+            if summary := protocol_summary(item, row["type"], include_readings=True):
+                row["summary"] = summary
 
 
 def _thread_number(request: Request, name: str, default: int, most: int) -> int:

@@ -399,9 +399,9 @@ function ranking(ctx, selected, href, filters) {
       }
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total), controls(),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
-          : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who, ctx,
-            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through }),
-        exportHost];
+          : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))),
+        exportHost, RANKINGS[selected](data.rows, href, ctx.who, ctx,
+            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through })];
     },
   });
   return part;

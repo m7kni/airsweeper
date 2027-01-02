@@ -65,7 +65,31 @@ _BASES = {
 }
 # With any other timing, "seconds" is how long the decoder searched and not how long the item was.
 _MEASURED = (None, "energy", "measurement")
-_UNITS = {"hz": "Hz", "s": "s", "ms": "ms", "db": "dB", "kmh": "km/h", "deg": "°", "m": "m"}
+_UNITS = {
+    "hz": "Hz",
+    "s": "s",
+    "ms": "ms",
+    "db": "dB",
+    "kmh": "km/h",
+    "deg": "°",
+    "m": "m",
+    "c": "°C",
+    "v": "V",
+    "mv": "mV",
+    "w": "W",
+    "kw": "kW",
+    "kwh": "kWh",
+    "ma": "mA",
+    "pct": "%",
+    "hpa": "hPa",
+    "ppm": "ppm",
+    "dbm": "dBm",
+    "kt": "kt",
+    "ft": "ft",
+    "fpm": "ft/min",
+    "khz": "kHz",
+    "mhz": "MHz",
+}
 _SHORT = _names("bch crc fcs id ip mac mcc mic mnc pdu qos sap snr udp utc")
 _CHECKS = {
     "payload": """check crc integrity payload_checked payload_crc_present block_check message_check
@@ -366,6 +390,218 @@ class _Item:
                 into = checks[_GROUP[name]] if name in _GROUP else rest
                 into += self.tree(name, value, (*path, name), find=not self.partial)
         return rest, checks
+
+
+# Protocol presentation: a few scannable facts for list rows, with the panel reading the
+# same fields from its ordinary reply. Only clear, verified rows reach this table.
+_SUMMARY_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "pocsag": (("address", "Address"), ("function", "Function"), ("speed", "Speed")),
+    "flex": (("address", "Address"), ("service", "Service"), ("speed", "Speed")),
+    "ermes": (
+        ("country_code", "Country"),
+        ("operator_code", "Operator"),
+        ("paging_area", "Paging area"),
+        ("zone", "Zone"),
+    ),
+    "tetra": (("source", "From"), ("destination", "To"), ("type", "Type")),
+    "dmr": (("source", "From"), ("destination", "To"), ("type", "Type")),
+    "dmr-data": (("source", "From"), ("destination", "To"), ("type", "Type")),
+    "meshtastic": (
+        ("source", "From"),
+        ("destination", "To"),
+        ("portnum", "Port"),
+        ("hop_limit", "Hops"),
+    ),
+    "meshcore": (
+        ("source", "From"),
+        ("destination", "To"),
+        ("route_type", "Route"),
+        ("payload_type", "Type"),
+    ),
+    "aprs": (("source", "From"), ("destination", "To"), ("type", "Type")),
+    "acars": (("label", "Label"), ("mode", "Mode"), ("block_id", "Block")),
+    "navtex": (("b1_station", "Station"), ("b2_subject", "Subject"), ("serial", "Serial")),
+    "ramses2": (("opcode", "Opcode"), ("addresses", "Addresses"), ("variant", "Variant")),
+    "zwave": (
+        ("home", "Home"),
+        ("source", "Source"),
+        ("destination", "Destination"),
+        ("command_class", "Class"),
+    ),
+    "knx-rf": (("source", "From"), ("destination", "To"), ("apci", "APCI")),
+    "enocean": (("eep", "EEP"), ("rorg", "RORG"), ("sender", "Sender")),
+    "e9ca": (("subtype", "Subtype"), ("counter", "Counter"), ("key_source", "Key")),
+    "x3d": (("action", "Action"), ("id", "ID"), ("model", "Model")),
+    "sigfox": (("device", "Device"), ("sequence", "Sequence"), ("frame_class", "Class")),
+    "mains-energy": (
+        ("device_type", "Device"),
+        ("voltage_v", "Voltage"),
+        ("frequency_hz", "Frequency"),
+    ),
+    "wmbus": (("manufacturer", "Manufacturer"), ("medium", "Medium"), ("address", "Address")),
+    "wize-ld1200": (("length", "Length"),),
+    "ble-adv": (
+        ("pdu_type", "PDU"),
+        ("adva", "Address"),
+        ("local_name", "Name"),
+        ("tx_power_dbm", "Power"),
+    ),
+    "sensor-rtl433": (("model", "Model"), ("id", "ID"), ("status", "Status")),
+    "tyre-rtl433": (("model", "Model"), ("id", "ID"), ("status", "Status")),
+    "dect": (("rfpi", "RFPI"), ("ari_class", "Class"), ("arc", "ARC")),
+    "ieee802154": (("protocol", "Protocol"), ("network_name", "Network"), ("update_id", "Update")),
+    "inmarsat-c": (
+        ("satellite", "Satellite"),
+        ("station", "Station"),
+        ("variant", "Variant"),
+        ("network_version", "Network"),
+    ),
+    "inmarsat-aero-1200": (("signal_units", "Signal units"), ("variant", "Variant")),
+    "iridium": (
+        ("sv_id", "Satellite"),
+        ("beam_id", "Beam"),
+        ("slot", "Slot"),
+        ("variant", "Variant"),
+    ),
+    "orbcomm": (("variant", "Variant"), ("channel_hz", "Channel"), ("list_index", "List")),
+    "sat-telemetry": (("octets", "Octets"), ("type", "Type")),
+    "dab": (("eid", "Ensemble"), ("ensemble_label", "Name"), ("service_labels", "Services")),
+    "rds": (("pi", "Programme"), ("ps", "Service"), ("pty", "Type"), ("station", "Station")),
+    "gsm": (("mcc", "MCC"), ("mnc", "MNC"), ("lac", "LAC"), ("cell_id", "Cell")),
+    "lte": (("pci", "PCI"), ("plmn", "PLMN"), ("tac", "TAC"), ("cell_id", "Cell")),
+    "nr": (("pci", "PCI"), ("plmn", "PLMN"), ("tac", "TAC"), ("cell_id", "Cell")),
+    "dvb-t": (("mode", "Mode"), ("guard", "Guard"), ("code_rate", "Code rate")),
+    "dvb-t2": (("facts.cell_id", "Cell"), ("facts.network_id", "Network")),
+    "dvbt-tps": (("mode", "Mode"), ("guard", "Guard"), ("code_rate", "Code rate")),
+    "dvbt2-l1": (("facts.cell_id", "Cell"), ("facts.network_id", "Network")),
+}
+_SUMMARY_TEXT = frozenset(
+    {
+        "pocsag",
+        "flex",
+        "ermes",
+        "tetra",
+        "dmr",
+        "dmr-data",
+        "meshtastic",
+        "meshcore",
+        "aprs",
+        "acars",
+        "navtex",
+        "inmarsat-c",
+        "inmarsat-aero-1200",
+        "rds",
+        "dab",
+    }
+)
+_SUMMARY_TELEMETRY = frozenset(
+    {
+        "ramses2",
+        "zwave",
+        "knx-rf",
+        "enocean",
+        "e9ca",
+        "x3d",
+        "sigfox",
+        "mains-energy",
+        "wmbus",
+        "wize-ld1200",
+        "ble-adv",
+        "sensor-rtl433",
+        "tyre-rtl433",
+    }
+)
+
+
+def _summary_value(item: _Item, name: str) -> Any:
+    path = tuple(name.split("."))
+    for prefix, level in item.levels:
+        # A level holds the unwrapped body of "decoded" or "facts" and keeps that wrapper
+        # as its path. A qualified name such as facts.cell_id starts at that level.
+        steps = path[len(prefix) :] if prefix and path[: len(prefix)] == prefix else path
+        value: Any = level
+        for step in steps:
+            value = value.get(step) if isinstance(value, dict) else None
+        if value is not None:
+            return value
+    return None
+
+
+def _summary_text(item: _Item) -> str | None:
+    if item.row["encrypted"]:
+        return None
+    for one in item.more.get("texts", []):
+        value = one.get("text")
+        if (
+            one.get("part") != "transcript"
+            and isinstance(value, str)
+            and value.strip()
+            and item.hidden((), value) is None
+        ):
+            return value.strip()
+    value = _summary_value(item, "text")
+    if isinstance(value, str) and value.strip() and item.hidden(("text",), value) is None:
+        return value.strip()
+    return None
+
+
+def protocol_summary(
+    item: _Item, protocol: str, *, include_readings: bool = False
+) -> list[dict[str, Any]]:
+    """Two to four scannable facts about a clear, verified protocol row."""
+    if item.row["encrypted"] or item.partial:
+        return []
+    found: list[dict[str, Any]] = []
+    most = 3 if protocol in _SUMMARY_TEXT else 4
+    for name, label in _SUMMARY_FIELDS.get(protocol, ()):
+        value = _summary_value(item, name)
+        if (
+            isinstance(value, list)
+            and value
+            and all(
+                isinstance(one, str | int | float) and not isinstance(one, bool) for one in value
+            )
+        ):
+            value = ", ".join(str(one) for one in value)
+        if value is None or isinstance(value, dict | list):
+            continue
+        if isinstance(value, bool):
+            value = "yes" if value else "no"
+        if not isinstance(value, str | int | float):
+            continue
+        if item.hidden(tuple(name.split(".")), value) is not None:
+            continue
+        shown = str(value)
+        if len(shown) > 60:
+            shown = shown[:57] + "…"
+        found.append({"name": name, "label": label, "value": shown})
+        item.claim(name, value)
+        if len(found) >= most:
+            break
+    if protocol in _SUMMARY_TEXT and len(found) < 4 and (text := _summary_text(item)):
+        if len(text) > 60:
+            text = text[:57] + "…"
+        found.append({"name": "text", "label": "Text", "value": text})
+    readings = item.more.get("readings", [])
+    if (
+        include_readings
+        and len(found) < 4
+        and not item.row["encrypted"]
+        and not item.partial
+        and readings
+        and (protocol in _SUMMARY_FIELDS or protocol in _SUMMARY_TELEMETRY)
+    ):
+        for row in readings:
+            value = row.get("value")
+            if not isinstance(value, int | float) or isinstance(value, bool):
+                continue
+            unit = row.get("unit") or ""
+            label = _label(str(row.get("name", "")))
+            shown = f"{value:g} {unit}".strip()
+            found.append({"name": row.get("name", ""), "label": label, "value": shown})
+            if len(found) >= 4:
+                break
+    return found
 
 
 def _hex_bytes(raw: str | bytes | None) -> bytes:

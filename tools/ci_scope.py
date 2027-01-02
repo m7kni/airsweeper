@@ -707,12 +707,24 @@ def scope() -> tuple[set[str], set[str], set[str]]:
     if event == "pull_request":
         base = "HEAD^1"
     elif event == "merge_group":
-        # Support both ALLGREEN (1 commit) and HEADGREEN (batched commits). BASE is
-        # the merge group's base SHA on main; diffing BASE..HEAD covers every PR in
-        # the batch. Never infer a base from a branch name or moving main.
+        # Support both ALLGREEN (1 commit) and HEADGREEN (batched commits). Under
+        # HEADGREEN, merge_group.base_sha is the previous queue entry rather than
+        # the target branch tip. When MAIN_SHA is an ancestor of BASE, diff
+        # MAIN_SHA..HEAD so the batch tip tests the union of every PR in the batch
+        # and cannot bypass an earlier entry's required suites.
         base = os.environ.get("BASE", "")
         if not re.fullmatch(r"[0-9a-f]{40}", base):
             return FULL, set(), set()
+        main_sha = os.environ.get("MAIN_SHA", "")
+        if re.fullmatch(r"[0-9a-f]{40}", main_sha) and main_sha != base:
+            main_anc = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", main_sha, base],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            if main_anc.returncode == 0:
+                base = main_sha
         head_sha = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60, check=False
         )

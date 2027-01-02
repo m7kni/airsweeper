@@ -246,6 +246,10 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
         "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES(%s,%s,%s)",
         ("devices-v4", uid, stamp),
     )
+    before_catch_up = ask(client, "devices", tab="meters", device=reports.DEFAULT)
+    assert before_catch_up["devices"][0]["readings"] == 1
+    assert before_catch_up["devices"][0]["last_measured"]["value"] == 7
+    assert [r["reading_state"] for r in before_catch_up["recent"]] == ["measured"]
     catch_up(world)
     assert world.pg.execute(
         "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
@@ -265,6 +269,7 @@ def test_upgrade_rebuilds_devices_for_default_key_meter(world: World) -> None:
     assert after["devices"][0]["readings"] == 1
     assert after["devices"][0]["last_measured"]["value"] == 7
     assert [r["reading_state"] for r in after["recent"]] == ["measured"]
+    assert after == before_catch_up
     assert world.pg.execute(
         "SELECT count(*) FROM viewer_derived.device_total WHERE recording=%s AND device=%s AND measured",
         (uid, "EX-Default"),

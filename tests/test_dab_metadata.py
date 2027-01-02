@@ -46,6 +46,11 @@ def test_checked_names_are_offline_only(monkeypatch: pytest.MonkeyPatch) -> None
                 "eid": 0xF0F1,
                 "ensemble_label": "TEST ENSEMBLE",
                 "service_labels": ["TEST ONE", "TEST TWO"],
+                "fic_blocks": 12,
+                "services": [
+                    {"id": 0x1234, "labels": ["TEST ONE"]},
+                    {"id": 0x10203040, "labels": ["TEST TWO"]},
+                ],
             },
         )
     )
@@ -77,14 +82,24 @@ def test_only_local_supported_labels(monkeypatch: pytest.MonkeyPatch, service: b
         example.DATA.replace(b"TWO", b"T\x00O"),
     )
     rows = _read(_samples(monkeypatch, groups))
-    assert rows and all(fields == {"eid": 0xF0F1} for _, _, fields in rows)
+    assert rows and all(fields == {"eid": 0xF0F1, "fic_blocks": 12} for _, _, fields in rows)
 
 
 def test_unicode_and_invalid_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
     invalid = example.UTF8.replace(b"\xc3", b"\xff")
     rows = _read(_samples(monkeypatch, (example.INFO, example.UTF8, example.UCS2, invalid)))
     assert rows and all(
-        fields == {"eid": 0xF0F1, "service_labels": ["TEST É", "TEST Ω"]} for _, _, fields in rows
+        fields
+        == {
+            "eid": 0xF0F1,
+            "service_labels": ["TEST É", "TEST Ω"],
+            "fic_blocks": 12,
+            "services": [
+                {"id": 0x1234, "labels": ["TEST É"]},
+                {"id": 0x1235, "labels": ["TEST Ω"]},
+            ],
+        }
+        for _, _, fields in rows
     )
 
 
@@ -99,3 +114,94 @@ def test_no_signal_or_wrong_mode() -> None:
         list(reader.read(samples, 2_048_000, "dab-cli"))
     with pytest.raises(ValueError, match="2048000"):
         list(reader.read(samples, 48000, "dab-metadata"))
+
+
+def test_fig_0_2_0_9_0_13_and_0_18_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    # FIG 0/2: service 0x1234, one MSC component type 5 on subchannel 17.
+    fig_0_2 = b"\x07\x02\x12\x34\x01\x05\x46"
+    # FIG 0/9: LTO +1 half hour, ECC 0xE1, international table 0, extended ECC for 0x1234.
+    fig_0_9 = b"\x08\x09\x82\xe1\x00\x40\xe2\x12\x34"
+    # FIG 0/13: user application type 0x123 with two data bytes on component 1.
+    fig_0_13 = b"\x08\x0d\x12\x34\x11\x24\x62\xab\xcd"
+    # FIG 0/18: announcement support flags and clusters 3 and 7.
+    fig_0_18 = b"\x08\x12\x12\x34\x01\x02\x02\x03\x07"
+    assert list(dab_fic.services(fig_0_2[2:])) == [
+        {
+            "service_id": 0x1234,
+            "data_service": False,
+            "ca_id": 0,
+            "components": [
+                {
+                    "transport": 0,
+                    "primary": True,
+                    "ca": False,
+                    "type": 5,
+                    "subchannel_id": 17,
+                }
+            ],
+        }
+    ]
+    assert dab_fic.country_lto(fig_0_9[2:]) == {
+        "ecc": 0xE1,
+        "lto_half_hours": 2,
+        "international_table": 0,
+        "service_ecc": [{"service_id": 0x1234, "ecc": 0xE2}],
+    }
+    assert list(dab_fic.user_applications(fig_0_13[2:])) == [
+        {
+            "service_id": 0x1234,
+            "component": 1,
+            "applications": [{"type": 0x123, "data": "abcd"}],
+        }
+    ]
+    assert list(dab_fic.announcements(fig_0_18[2:])) == [
+        {"service_id": 0x1234, "flags": 0x0102, "clusters": [3, 7]}
+    ]
+    groups = (*example.FIGS, fig_0_2, fig_0_9, fig_0_13, fig_0_18)
+    rows = _read(_samples(monkeypatch, groups))
+    assert rows and all(
+        fields["service_components"]
+        == [
+            {
+                "service_id": 0x1234,
+                "data_service": False,
+                "ca_id": 0,
+                "components": [
+                    {
+                        "transport": 0,
+                        "primary": True,
+                        "ca": False,
+                        "type": 5,
+                        "subchannel_id": 17,
+                    }
+                ],
+            }
+        ]
+        and fields["ecc"] == 0xE1
+        and fields["lto_half_hours"] == 2
+        and fields["international_table"] == 0
+        and fields["service_ecc"] == [{"service_id": 0x1234, "ecc": 0xE2}]
+        and fields["user_applications"]
+        == [
+            {
+                "service_id": 0x1234,
+                "component": 1,
+                "applications": [{"type": 0x123, "data": "abcd"}],
+            }
+        ]
+        and fields["announcements"] == [{"service_id": 0x1234, "flags": 0x0102, "clusters": [3, 7]}]
+        for _, _, fields in rows
+    )
+
+
+def test_current_and_next_fig_0_1_are_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Subchannel 1: current short-form table index 5, next index 7, other ensemble index 9.
+    current = b"\x04\x01\x04\x10\x05"
+    next_config = b"\x04\x81\x04\x20\x07"
+    other_ensemble = b"\x04\x41\x04\x30\x09"
+    groups = (*example.FIGS, current, next_config, other_ensemble)
+    rows = _read(_samples(monkeypatch, groups))
+    assert rows and all(
+        fields["subchannels"] == [{"id": 1, "start_cu": 16, "table_index": 5}]
+        for _, _, fields in rows
+    )

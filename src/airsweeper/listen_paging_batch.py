@@ -1,4 +1,4 @@
-"""Checked POCSAG-512 batch words and pages with an intact ending."""
+"""Checked POCSAG-512 batch words and pages across adjacent batches."""
 
 import re
 from collections.abc import Iterable, Iterator
@@ -7,10 +7,12 @@ import numpy as np
 from scipy import ndimage, signal
 
 NAME = "pocsag-512-batch"
-VERSION = 3
+VERSION = 4
 MODES = (NAME,)
 COUNTED_MODES = frozenset(MODES)
 CHECK = "BCH and even parity"
+_BATCH_BITS = 544
+_BATCH_SECONDS = _BATCH_BITS / 512
 
 
 def report_rows(
@@ -29,9 +31,7 @@ def report_rows(
         for page in pages:
             decoded = page.copy()
             words = decoded.pop("words")
-            decoded.pop("frame_hex")
-            # Use the standard page identity and leave its raw column empty so
-            # the writer can reconcile the same address slot from both readers.
+            # Use the standard page identity and keep the checked raw frame.
             decoded.update(
                 batch_first_word=words[0]["index"],
                 batch_last_word=words[-1]["index"],
@@ -43,21 +43,18 @@ def report_rows(
             yield "pocsag", delay, check, decoded
 
 
-def assemble_words(words: list[dict], *, sync_errors: int) -> list[dict]:
-    """Replay one admitted batch's indexed raw words without IQ or guessing missing words.
+def _word_int(bits: np.ndarray) -> int:
+    return int(np.packbits(bits).view(">u4").ravel()[0])
 
-    A page needs exact sync, a contiguous exact address, optional data and a checked ending.
-    Its provenance includes the ending word, even if it also starts another page.
-    """
-    from airsweeper.detectors.paging import _repair, pocsag_idle_slots
-    from airsweeper.listen_paging import _body
 
-    if type(sync_errors) is not int or sync_errors != 0 or not 1 <= len(words) <= 16:
-        return []
+def _checked_slots(words: list[dict]) -> dict[int, tuple[int, int, int]]:
+    """Validate indexed words and repair one wrong bit in each, keeping raw bytes."""
+    from airsweeper.detectors.paging import _repair
+
     by_slot: dict[int, int] = {}
     for item in words:
         if not isinstance(item, dict):
-            return []
+            return {}
         slot, value = item.get("index"), item.get("word_hex")
         if (
             type(slot) is not int
@@ -66,57 +63,136 @@ def assemble_words(words: list[dict], *, sync_errors: int) -> list[dict]:
             or not isinstance(value, str)
             or not re.fullmatch(r"[0-9a-fA-F]{8}", value)
         ):
-            return []
+            return {}
         by_slot[slot] = int(value, 16)
-    raw = np.array(list(by_slot.values()), dtype=">u4")
-    bits = np.unpackbits(raw.view("u1")).reshape(-1, 32)
-    fixed, valid = _repair(bits)
-    valid &= (bits == fixed).all(axis=1)
-    checked = {
-        slot: value for (slot, value), exact in zip(by_slot.items(), valid, strict=True) if exact
-    }
-    if len(checked) < 4 or len(set(checked.values())) < 2:
-        return []
-    slots = [checked.get(i) for i in range(16)]
-    idle = pocsag_idle_slots(slots)
-    pages = []
-    start = None
-    body: list[int] = []
-    for slot, word in enumerate(slots):
-        if word is None:
-            start = None
-        elif word >> 31:
-            if start is not None:
-                body.append((word >> 11) & 0xFFFFF)
+    if not by_slot:
+        return {}
+    slots = sorted(by_slot)
+    rows = np.array(
+        [[(by_slot[slot] >> (31 - bit)) & 1 for bit in range(32)] for slot in slots],
+        dtype=np.uint8,
+    )
+    fixed, valid = _repair(rows)
+    checked: dict[int, tuple[int, int, int]] = {}
+    for index, slot in enumerate(slots):
+        if not valid[index]:
+            continue
+        errors = int(np.count_nonzero(fixed[index] != rows[index]))
+        checked[slot] = (by_slot[slot], _word_int(fixed[index]), errors)
+    return checked
+
+
+class _Assembler:
+    """Carry an active page across adjacent 512 baud batches."""
+
+    def __init__(self) -> None:
+        from airsweeper.detectors.paging import pocsag_idle_slots
+
+        self._idle = pocsag_idle_slots
+        self.active: dict | None = None
+
+    def _finish(self) -> None:
+        from airsweeper.listen_paging import _body
+
+        active = self.active
+        self.active = None
+        if active is None:
+            return
+        function = active["function"]
+        body = active["body"]
+        words = active["words"]
+        page = {
+            "speed": 512,
+            "address": active["address"],
+            "function": function,
+            "type": ("Alpha" if function else "Numeric") if body else None,
+            "text": _body(body, function),
+            "address_corrected": active["address_corrected"],
+            "corrected_words": active["corrected_words"],
+            "corrected_bits": active["corrected_bits"],
+            "words": words,
+            "frame_hex": "".join(f"{word:08x}" for word in active["frame"]),
+        }
+        active["batch"].setdefault("pages", []).append(page)
+
+    def flush(self) -> None:
+        """End a page with data at end of transmission or after slot 15."""
+        if self.active is not None and self.active["body"]:
+            self._finish()
         else:
-            if start is not None:
-                address = checked[start]
-                function = (address >> 11) & 3
-                hex_words = [f"{checked[i]:08x}" for i in range(start, slot + 1)]
-                pages.append(
-                    {
-                        "speed": 512,
-                        "address": (address >> 13) * 8 + start // 2,
-                        "function": function,
-                        "type": ("Alpha" if function else "Numeric") if body else None,
-                        "text": _body(body, function),
-                        "address_corrected": False,
-                        "corrected_words": 0,
-                        "corrected_bits": 0,
-                        "words": [
-                            {"index": i, "word_hex": value}
-                            for i, value in enumerate(hex_words, start)
-                        ],
-                        "frame_hex": "".join(hex_words),
-                    }
+            self.active = None
+
+    def feed_batch(
+        self,
+        batch: dict,
+        slots: list[tuple[int, int, int] | None],
+    ) -> None:
+        if self.active is not None:
+            self.active["batch_offset"] += 16
+        fixed_words = [slot[1] if slot is not None else None for slot in slots]
+        idle = self._idle(fixed_words)
+        for slot, checked in enumerate(slots):
+            if checked is None:
+                self.active = None
+                continue
+            raw, fixed, errors = checked
+            if fixed >> 31:
+                if self.active is not None:
+                    active = self.active
+                    active["body"].append((fixed >> 11) & 0xFFFFF)
+                    active["words"].append(
+                        {"index": active["batch_offset"] + slot, "word_hex": f"{raw:08x}"}
+                    )
+                    active["frame"].append(fixed)
+                    active["corrected_bits"] += errors
+                    active["corrected_words"] += int(bool(errors))
+                continue
+            if self.active is not None:
+                active = self.active
+                active["words"].append(
+                    {"index": active["batch_offset"] + slot, "word_hex": f"{raw:08x}"}
                 )
-            start = None if slot in idle else slot
-            body = []
-    return pages
+                active["frame"].append(fixed)
+                active["corrected_bits"] += errors
+                active["corrected_words"] += int(bool(errors))
+                self._finish()
+            if slot in idle:
+                continue
+            self.active = {
+                "batch": batch,
+                "batch_offset": 0,
+                "address": (fixed >> 13) * 8 + slot // 2,
+                "function": (fixed >> 11) & 3,
+                "body": [],
+                "words": [{"index": slot, "word_hex": f"{raw:08x}"}],
+                "frame": [fixed],
+                "address_corrected": bool(errors),
+                "corrected_words": int(bool(errors)),
+                "corrected_bits": errors,
+            }
+
+
+def assemble_words(words: list[dict], *, sync_errors: int) -> list[dict]:
+    """Replay one admitted batch's indexed raw words without IQ or guessing missing words.
+
+    A page needs an exact or one-bit-repaired sync, a contiguous address, optional data
+    and a checked ending, or the end of slot 15. Its provenance includes the ending
+    word, even if it also starts another page.
+    """
+    if type(sync_errors) is not int or sync_errors not in (0, 1) or not 1 <= len(words) <= 16:
+        return []
+    checked = _checked_slots(words)
+    if len(checked) < 4 or len({value[1] for value in checked.values()}) < 2:
+        return []
+    batch: dict = {}
+    assembler = _Assembler()
+    assembler.feed_batch(batch, [checked.get(slot) for slot in range(16)])
+    assembler.flush()
+    return batch.get("pages", [])
 
 
 def read(iq, rate, mode):
-    """ITU-R M.584. Retain indexed exact batch words and any complete pages."""
+    """ITU-R M.584. Retain indexed batch words and complete pages across batches."""
     yield from _batches(iq, rate, mode)
 
 
@@ -138,6 +214,23 @@ def _batches(iq, rate, mode, counts=None):
     period = fs / 512
     sync = np.array([int(c) for c in Pocsag.SYNC], np.int8) * 2 - 1
     previous = -1.0
+    previous_at: float | None = None
+    assembler = _Assembler()
+    pending: list[tuple[float, str, dict]] = []
+
+    def release(*, all_batches: bool = False):
+        while pending and (
+            all_batches
+            or assembler.active is None
+            or pending[0][2] is not assembler.active["batch"]
+        ):
+            event = pending.pop(0)
+            if counts is not None:
+                exact = event[2]["valid_words"]
+                counts[0] += exact
+                counts[1] += 16 - exact
+            yield event
+
     for base in range(0, len(iq), 4 * rate):
         first = max(0, base - rate // 50)
         x = signal.resample_poly(iq[first : base + 6 * rate], fs, rate)
@@ -171,8 +264,7 @@ def _batches(iq, rate, mode, counts=None):
                 for index in np.flatnonzero(errors <= 1):
                     rows = bits[index, 32:].astype("u1").reshape(16, 32)
                     fixed, valid = _repair(rows)
-                    valid &= (rows == fixed).all(axis=1)
-                    if valid.sum() < 4 + errors[index] or len(np.unique(rows[valid], axis=0)) < 2:
+                    if valid.sum() < 4 + errors[index] or len(np.unique(fixed[valid], axis=0)) < 2:
                         continue
                     at = int(starts[index])
                     if not base / rate <= first / rate + at / fs < (base + 4 * rate) / rate:
@@ -200,14 +292,22 @@ def _batches(iq, rate, mode, counts=None):
                 "valid_words": n,
                 "words": indexed_words,
             }
-            if pages := assemble_words(indexed_words, sync_errors=errors):
-                batch["pages"] = pages
             events.append((first / rate + at / fs, CHECK, batch))
         for event in sorted(events):
-            if event[0] - previous >= 1 / 512:
-                previous = event[0]
-                if counts is not None:
-                    exact = event[2]["valid_words"]
-                    counts[0] += exact
-                    counts[1] += 16 - exact
-                yield event
+            if event[0] - previous < 1 / 512:
+                continue
+            at = event[0]
+            if previous_at is not None:
+                adjacent = abs((at - previous_at) - _BATCH_SECONDS) <= 1 / 512
+                if not adjacent:
+                    assembler.flush()
+                    yield from release(all_batches=True)
+            # Recover checked slots from the admitted batch words.
+            checked = _checked_slots(event[2]["words"])
+            assembler.feed_batch(event[2], [checked.get(slot) for slot in range(16)])
+            previous = at
+            previous_at = at
+            pending.append(event)
+            yield from release()
+    assembler.flush()
+    yield from release(all_batches=True)

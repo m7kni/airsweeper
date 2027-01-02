@@ -125,3 +125,20 @@ def test_relative_dates_use_local_days_or_elapsed_time(
     saved = Filter.read(given.json())
     applied = saved.at(datetime(2025, 3, 30, 12, tzinfo=UTC)).json()
     assert applied == {"from": start, **({"to": end} if end else {})}
+
+
+def test_reading_and_raw_has_filters_round_trip() -> None:
+    given, read = parse("reading.temperature_C>=20 has:raw has:readings -reading.pressure:3")
+    assert given.json() == {
+        "readings": [{"name": "temperature_C", "value": 20, "op": ">="}],
+        "has": ["raw", "readings"],
+        "exclude_readings": [{"name": "pressure", "value": 3}],
+    }
+    assert Filter.read(given.json()) == given
+    assert [part["says"] for part in read][:3] == [
+        "temperature_C >= 20",
+        "Has: raw",
+        "Has: readings",
+    ]
+    with pytest.raises(Problem, match="reading value as a number"):
+        parse("reading.temperature:hot")

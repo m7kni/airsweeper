@@ -243,6 +243,8 @@ class _Reader:
             self.number(part)
         elif part.name == "audio_peak_dbfs" or part.name.startswith("field."):
             self.field(part)
+        elif part.name.startswith("reading."):
+            self.reading(part)
         elif part.sign not in (":", "="):
             part.wrong(
                 f"Only {part.name}: works here. Numbers are {', '.join(('freq', *_NUMBERS))}."
@@ -331,6 +333,20 @@ class _Reader:
             predicate.update(value=value, op=part.sign)
             says = f"{name} {part.sign} {part.value}"
         self.put(part, "fields", [predicate], says)
+
+    def reading(self, part: _Part) -> None:
+        name = part.name.removeprefix("reading.")
+        if not name or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}(\.[A-Za-z0-9_-]{1,60}){0,5}", name):
+            part.wrong("A reading has a name such as temperature_C.")
+        if part.quoted or not re.fullmatch(_NUMBER, part.value):
+            part.wrong("Write a reading value as a number, such as reading.temperature>=20.")
+        value = float(part.value) if "." in part.value else int(part.value)
+        predicate: dict[str, Any] = {"name": name, "value": value}
+        says = f"The reading {name} is {part.value}"
+        if part.sign not in (":", "="):
+            predicate["op"] = part.sign
+            says = f"{name} {part.sign} {part.value}"
+        self.put(part, "readings", [predicate], says)
 
     def named_band(self, part: _Part) -> None:
         plan = self.reference_plan if self.reference_plan is not None else packs.bandplan("generic")

@@ -408,11 +408,18 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
           BEFORE: ${{ github.event.before }}
           IMAGE_PROOF: ${{ needs.queue-proof.outputs.images }}
           PROOF: ${{ needs.queue-proof.result }}:${{ needs.queue-proof.outputs.sha }}
           FULL_BROWSER: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser') }}
         run: |
+          if [ "$EVENT" = "merge_group" ] && [ -n "$BASE_REF" ]; then
+            TARGET_BRANCH="${BASE_REF#refs/heads/}"
+            if MAIN_SHA=$(git rev-parse --verify -q "refs/remotes/origin/$TARGET_BRANCH"); then
+              export MAIN_SHA
+            fi
+          fi
           python3 -I tools/ci_scope.py >> "$GITHUB_OUTPUT"
 
   # Run formatting, lint, typing and hook checks in parallel with the heavy

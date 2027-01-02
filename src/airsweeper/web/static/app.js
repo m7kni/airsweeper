@@ -60,7 +60,8 @@ function categoryMark(kind, name) {
 function label(s) {
   const { kind, name } = signalCategory(s);
   const text = s.type ? s.type.label : s.hint ? `Unknown, perhaps ${s.hint.label}` : "Unknown";
-  return [categoryMark(kind, name), text, s.suspect ? el("span", { class: "quiet", title: s.suspect }, " (perhaps made in or near the receiver)") : ""];
+  return [categoryMark(kind, name), text, s.suspect ? el("span", { class: "quiet", title: s.suspect }, " (perhaps made in or near the receiver)") : "",
+    s.possible_overload ? el("span", { class: "warning", title: "Clipped capture only. This signal may be an overload product." }, " (possible overload product)") : ""];
 }
 
 function table(head, rows, sort) {
