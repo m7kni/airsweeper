@@ -487,10 +487,15 @@ def _busy_keyboard(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_role("button", name="Count again")).to_be_focused()
     viewer.expected.remove(fault)
     page.keyboard.press("Enter")
-    expect(total).to_contain_text("At least 20,000 frames", timeout=30_000)
+    expect(total).to_contain_text("At least ", timeout=30_000)
     expect(further).to_be_focused(timeout=30_000)
     shot(page, viewer, "count-focus")
-    page.keyboard.press("Enter")
+    # The walk can fill a partial page within its time budget, so keep counting until exact.
+    for _ in range(20):
+        if total.inner_text() == "20,001 frames":
+            break
+        page.keyboard.press("Enter")
+        expect(total).to_contain_text("frames", timeout=30_000)
     expect(total).to_have_text("20,001 frames", timeout=30_000)
     expect(total).to_be_focused(timeout=30_000)
     more = page.get_by_role("button", name="Show more")
