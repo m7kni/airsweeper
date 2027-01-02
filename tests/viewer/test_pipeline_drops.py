@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from airsweeper import listen_fields, listen_navtex, listen_search, listen_store
 from airsweeper.harvest.events import packet_events
+from airsweeper.sigmf import Meta
 from airsweeper.synth import narrow_voice, trunking
 from airsweeper.synth.base import fm
 from airsweeper.synth.navtex import RATE, sequence
@@ -34,7 +35,7 @@ START = "2025-01-01T00:00:00Z"
 
 
 def _packet_events(rows, decoder="packet-example"):
-    meta = SimpleNamespace(rate_hz=48_000, start=START)
+    meta = Meta("generated", "cf32_le", 48_000, HZ, 0, START, "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)],
         candidate=SimpleNamespace(centre_hz=HZ, width_hz=12_500),

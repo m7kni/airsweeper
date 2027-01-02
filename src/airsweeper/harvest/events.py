@@ -11,7 +11,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from compression import zstd
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -105,7 +105,7 @@ def stamp(meta: Meta, channel: Channel, mode: str, decoder: str, delay: float = 
     if origin.tzinfo is None:
         raise ValueError("an offset or Z is required")
     return {
-        "utc": (origin.astimezone(UTC) + timedelta(seconds=at / meta.rate_hz)).isoformat(),
+        "utc": meta.utc_at(at).astimezone(UTC).isoformat(),
         "frequency_hz": channel.candidate.centre_hz,
         "sample_offset": at,
         "mode": mode,
@@ -617,7 +617,7 @@ def _packets(
     elif (rate := OFFLINE_PACKET_RATES.get(mode)) is not None:
         from airsweeper import listen_bundled
 
-        start = datetime.fromisoformat(meta.start) + timedelta(seconds=channel.times[0].start)
+        start = meta.utc_at(round(channel.times[0].start * meta.rate_hz))
         raw = listen_bundled.read(
             channel.resampled(rate), rate, mode, start, channel.candidate.centre_hz
         )
@@ -1197,7 +1197,7 @@ def _listen_cut(meta: Meta, channel: Channel, path: Path):
     first = channel.times[0].start
     return Cut(
         path.parent / meta.file,
-        datetime.fromisoformat(meta.start) + timedelta(seconds=first),
+        meta.utc_at(round(first * meta.rate_hz)),
         meta.rate_hz,
         meta.centre_hz,
         meta.usable_hz or meta.rate_hz,
