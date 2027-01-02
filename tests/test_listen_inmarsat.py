@@ -636,11 +636,13 @@ def _announcement(
     mes_id=b"\x12\x34\x56",
     sat_les=0x44,
     service=0,
+    reference=1,
 ):
     body = (
         mes_id
         + bytes((sat_les, 0x20, 0xD0, service << 4, logical_channel))
-        + bytes((0, 0, 1, 0, presentation, count, 1))
+        + reference.to_bytes(3, "big")
+        + bytes((0, presentation, count, 1))
     )
     return _packet(bytes((0x81, len(body) + 2)) + body)
 
@@ -667,6 +669,54 @@ def test_single_ship_message_joins_across_frames_and_links_announcement():
     ]
     assert "incomplete" not in row
     assert row["frame_hex"] == (_message(7, 0, b"PART ONE ") + _message(7, 1, b"PART TWO")).hex()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"mes_id": b"\x12\x34\x56"}, {"mes_id": b"\x65\x43\x21"}),
+        ({"reference": 1}, {"reference": 2}),
+    ],
+    ids=["recipient", "message-reference"],
+)
+def test_single_ship_changed_announcement_flushes_previous_message(first, second):
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2, **first) + _message(7, 0, b"OLD ")).ljust(
+        640, b"\0"
+    )
+    changed = (_announcement(count=2, **second) + _message(7, 1, b"NEW")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(start), *parser.parse_frame(changed), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    old, new = messages
+    assert old["text"] == "OLD "
+    assert old["mes_id_hex"] == first.get("mes_id", b"\x12\x34\x56").hex().upper()
+    assert old["message_reference_number"] == first.get("reference", 1)
+    assert old["packet_numbers"] == [0]
+    assert old["incomplete"] is True
+    assert old["payload_state"] == "incomplete"
+    assert old["payload_reason"] == "announcement changed"
+    assert new["text"] == "NEW"
+    assert new["mes_id_hex"] == second.get("mes_id", b"\x12\x34\x56").hex().upper()
+    assert new["message_reference_number"] == second.get("reference", 1)
+    assert new["packet_numbers"] == [1]
+    assert new["payload_reason"] == "missing message packet"
+
+
+def test_single_ship_repeated_announcement_keeps_joining_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    start = (_bulletin() + _announcement(count=2) + _message(7, 0, b"OLD ")).ljust(640, b"\0")
+    repeat = (_announcement(count=2) + _message(7, 1, b"NEW")).ljust(640, b"\0")
+    rows = [*parser.parse_frame(start), *parser.parse_frame(repeat), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    assert messages[0]["text"] == "OLD NEW"
+    assert messages[0]["packet_numbers"] == [0, 1]
+    assert "incomplete" not in messages[0]
 
 
 def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():

@@ -765,7 +765,19 @@ class StdcParser:
         )
         return row
 
-    def _announcement(self, packet: bytes, header_size: int) -> dict | None:
+    @staticmethod
+    def _same_announcement(first: dict[str, Any], second: dict[str, Any]) -> bool:
+        fields = (
+            "mes_id",
+            "satellite",
+            "les_id",
+            "logical_channel",
+            "message_reference_number",
+            "sub_address",
+        )
+        return all(first.get(field) == second.get(field) for field in fields)
+
+    def _announcement(self, packet: bytes, header_size: int) -> dict | list[dict] | None:
         body = packet[header_size:-2]
         if len(body) < 15:
             return None
@@ -793,7 +805,19 @@ class StdcParser:
             }
         )
         key = (row["satellite"], row["les_id"], row["logical_channel"])
+        pending = self.messages.get(key)
+        flushed: dict | None = None
+        if pending is not None:
+            held = pending.get("announcement")
+            if held is None:
+                pending["announcement"] = dict(row)
+                pending["presentation"] = row.get("presentation")
+            elif not self._same_announcement(held, row):
+                del self.messages[key]
+                flushed = self._message_row(key, pending, held, "announcement changed")
         self.announcements[key] = dict(row)
+        if flushed is not None:
+            return [flushed, row]
         return row
 
     def _login_ack(self, packet: bytes, header_size: int) -> dict | None:
