@@ -1340,6 +1340,17 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "position_label": "Block",
     },
 )
+_COUNTER_FIELDS = frozenset({"fcnt", "frame_counter", "counter"})
+# Counter widths per protocol. A drop is read as rollover only when the modular step is less
+# than half the range; a larger drop, or a counter of unknown width, is a reset, not a gap.
+_COUNTER_MODULUS: dict[tuple[str, str], int] = {
+    ("orbcomm", "frame_counter"): 1 << 4,
+    ("ble-adv", "frame_counter"): 1 << 8,
+    ("ieee802154", "frame_counter"): 1 << 32,
+    ("e9ca", "counter"): 1 << 8,
+    ("wize-ld1200", "counter"): 1 << 16,
+    ("lorawan", "fcnt"): 1 << 32,
+}
 
 
 def _scalar(value: Any) -> Any:
@@ -1424,6 +1435,46 @@ def _sequence_total(spec: dict[str, Any], get: Any) -> int | None:
 
 def _same_scalar(a: Any, b: Any) -> bool:
     return a == b or str(a) == str(b)
+
+
+def _increasing_gaps(positions: list[int]) -> list[dict[str, Any]]:
+    gaps: list[dict[str, Any]] = []
+    for previous, following in itertools.pairwise(positions):
+        if 1 < following - previous <= 100:
+            gaps.append(
+                {
+                    "after": previous,
+                    "before": following,
+                    "missing": list(range(previous + 1, following)),
+                }
+            )
+    return gaps
+
+
+def _sequence_gaps(
+    spec: dict[str, Any], protocol: str, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    positions = [one["position"] for one in entries if one["position"] is not None]
+    if spec["field"] not in _COUNTER_FIELDS:
+        return _increasing_gaps(sorted(set(positions)))
+    modulus = _COUNTER_MODULUS.get((protocol, spec["field"]))
+    gaps: list[dict[str, Any]] = []
+    for previous, following in itertools.pairwise(positions):
+        if following > previous:
+            step = following - previous
+            if not 1 < step <= 100:
+                continue
+            missing = list(range(previous + 1, following))
+        elif following < previous and modulus is not None:
+            step = following + modulus - previous
+            # Half the range or more is a reset, not a wrap through missing counters.
+            if step * 2 >= modulus or not 1 < step <= 100:
+                continue
+            missing = [(previous + offset) % modulus for offset in range(1, step)]
+        else:
+            continue
+        gaps.append({"after": previous, "before": following, "missing": missing})
+    return gaps
 
 
 async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any] | None:
@@ -1539,16 +1590,7 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
     if len(entries) < 2:
         return None
     positions = sorted({one["position"] for one in entries if one["position"] is not None})
-    gaps: list[dict[str, Any]] = []
-    for previous, following in itertools.pairwise(positions):
-        if 1 < following - previous <= 100:
-            gaps.append(
-                {
-                    "after": previous,
-                    "before": following,
-                    "missing": list(range(previous + 1, following)),
-                }
-            )
+    gaps = _sequence_gaps(spec, row["protocol"], entries)
     total = _sequence_total(spec, lambda name: _field_scalar(item.row["fields"], name))
     if total and positions and max(positions) < total:
         after = max(positions)

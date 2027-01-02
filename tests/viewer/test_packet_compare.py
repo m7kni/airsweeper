@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import timedelta
 
 from tests.viewer import data
 from tests.viewer.test_edits import World, world
@@ -187,6 +188,58 @@ def test_counter_and_fcnt_sequences_flag_missing_steps(world: World) -> None:
     assert (found["field"], found["position_label"]) == ("fcnt", "Frame counter")
     assert [entry["position"] for entry in found["entries"]] == [5, 6, 8]
     assert found["gaps"] == [{"after": 6, "before": 8, "missing": [7]}]
+
+
+def test_counter_sequence_handles_rollover_and_resets(world: World) -> None:
+    wrap = data.Recording("sequence-orbcomm-wrap", "EX-Seq-Orb-Wrap", data.EMPTY_HOUR, data.SENSOR)
+    for second, value in ((1, 14), (2, 15), (3, 0), (4, 1)):
+        wrap.heard(
+            "orbcomm", second,
+            decoded={"variant": "sync", "satellite": 5, "gateway": 5, "frame_counter": value},
+        )  # fmt: skip
+    load(world, wrap)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Orb-Wrap", "orbcomm")
+    assert len(keys) == 4
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert (found["field"], found["position_label"]) == ("frame_counter", "Frame counter")
+    assert [entry["position"] for entry in found["entries"]] == [14, 15, 0, 1]
+    assert found["gaps"] == []
+
+    missing = data.Recording(
+        "sequence-orbcomm-missing",
+        "EX-Seq-Orb-Missing",
+        data.EMPTY_HOUR + timedelta(minutes=10),
+        data.SENSOR,
+    )
+    for second, value in ((1, 14), (2, 15), (3, 1)):
+        missing.heard(
+            "orbcomm", second,
+            decoded={"variant": "sync", "satellite": 5, "gateway": 5, "frame_counter": value},
+        )  # fmt: skip
+    load(world, missing)
+    keys = _keys(world, "EX-Seq-Orb-Missing", "orbcomm")
+    assert len(keys) == 3
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert [entry["position"] for entry in found["entries"]] == [14, 15, 1]
+    assert found["gaps"] == [{"after": 15, "before": 1, "missing": [0]}]
+
+    reset = data.Recording(
+        "sequence-counter-reset", "EX-Seq-Counter-Reset", data.EMPTY_HOUR, data.SENSOR
+    )
+    party = [{"scheme": "bidcos", "value": "EX-CTR-R", "role": "device"}]
+    for second, value in ((1, 10), (2, 11), (4, 1), (5, 2)):
+        reset.heard(
+            "e9ca", second,
+            decoded={"subtype": "sensor_data", "counter": value, "source": "EX-CTR-R"},
+            parties=party,
+        )  # fmt: skip
+    load(world, reset)
+    keys = _keys(world, "EX-Seq-Counter-Reset", "e9ca")
+    assert len(keys) == 4
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert [entry["position"] for entry in found["entries"]] == [10, 11, 1, 2]
+    assert found["gaps"] == []
 
 
 def test_device_sequence_ignores_nearby_frames_from_other_devices(world: World) -> None:
