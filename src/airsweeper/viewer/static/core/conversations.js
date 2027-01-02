@@ -113,7 +113,9 @@ export const conversations = (filtered) => ({
       after: row.sound && playButton(item, main.slice(0, 60)),
       ...extra,
     });
-    node.dataset.groupTalkgroup = isGroup(row.to) ? called(row.to) : "";
+    // Grouping keys are identities; labels are only what the group header shows.
+    node.dataset.groupTalkgroupId = isGroup(row.to) ? (row.to.id || called(row.to)) : "";
+    node.dataset.groupTalkgroupLabel = isGroup(row.to) ? called(row.to) : "";
     node.dataset.groupChannel = has(row.freq_hz) ? String(row.freq_hz) : "";
     node.dataset.groupChannelLabel = row.channel_name || (has(row.freq_hz) ? mhz(row.freq_hz) : "Channel not recorded");
     return node;

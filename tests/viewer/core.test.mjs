@@ -133,8 +133,12 @@ class Element extends EventTarget {
       if (selector === ":focus-within") return this.contains(document.activeElement);
       const steps = selector.replace(/:not\(.*?\)/g, "").split(/\s+/);
       const own = (el, step) => {
-        const [, tag, id, attribute, value] = /^([a-z0-9]*)(?:#(\w+))?(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
+        const match = /^([a-z0-9]*)(?:#(\w+))?((?:\.[\w-]+)*)(?:\[([\w-]+)(?:=(\w+))?\])?$/.exec(step);
+        if (!match) return false;
+        const [, tag, id, classes, attribute, value] = match;
         if ((tag && el.tag !== tag) || (id && el.id !== id)) return false;
+        const tokens = (el.getAttribute("class") || "").split(/\s+/);
+        if (classes && !classes.slice(1).split(".").every((name) => tokens.includes(name))) return false;
         return !attribute || (value ? el.getAttribute(attribute) === value : el.attributes.has(attribute));
       };
       if (!own(this, steps.pop())) return false;
@@ -969,6 +973,65 @@ test("transcript quality becomes compact pills with full detail", async () => {
     label: "Confidence n/a",
     detail: "Segment confidence not reported",
   });
+});
+
+test("calls group talkgroups by identity and channels by frequency, not display labels", async () => {
+  const { conversations } = await load("core/conversations.js");
+  const { groupedCalls } = await load("screens/shared/call-groups.js");
+  const previous = {
+    location: globalThis.location, history: globalThis.history, window: globalThis.window,
+    add: globalThis.addEventListener, scrollY: globalThis.scrollY, scrollTo: globalThis.scrollTo,
+    observer: globalThis.MutationObserver,
+  };
+  const view = h("div", { id: "view" });
+  document.body.append(view);
+  globalThis.location = { hash: "#/calls" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) { this.state = state; if (hash) location.hash = hash; },
+  };
+  globalThis.window = {};
+  globalThis.addEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  const stop = new AbortController();
+  const list = h("ul", { class: "rows" });
+  try {
+    const { startRouter } = await load("core/router.js");
+    startRouter({ screens: [], changed() {}, head: () => [] });
+    const of = conversations(false);
+    const row = (key, to, freq, channel) => of.row({
+      key: key.repeat(64), recording: "1".repeat(32), start: "2025-01-01T00:00:00Z",
+      seconds: 4, calls: 1, matching: 1, speakers: [], tags: [], members: [], matched: [],
+      to, freq_hz: freq, type: "dmr", title: "DMR", channel_name: channel,
+      encrypted: false, some_encrypted: false, sound: false,
+    });
+    const shared = { value: "100", name: "Shared name" };
+    list.append(
+      row("a", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel"),
+      row("b", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel"),
+      row("c", { ...shared, id: "p25-group::100", scheme: "p25-group" }, 453_225_000, "Shared channel"));
+    document.body.append(list);
+    const grouped = groupedCalls(stop.signal);
+    grouped.watch(list);
+    grouped.set("talkgroup");
+    const headers = () => list.querySelectorAll("h3").map((one) => one.textContent);
+    assert.deepEqual(headers(), ["Shared name · 2 loaded", "Shared name · 1 loaded"],
+      "distinct talkgroups with the same display label are separate groups");
+    grouped.set("channel");
+    assert.deepEqual(headers(), ["Shared channel · 2 loaded", "Shared channel · 1 loaded"],
+      "distinct channels with the same display label are separate groups");
+  } finally {
+    if (list.parent) list.remove();
+    if (view.parent) view.remove();
+    stop.abort();
+    for (const [name, value] of Object.entries(previous)) {
+      const key = { add: "addEventListener", observer: "MutationObserver" }[name] || name;
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
 });
 
 test("seeking a timed word after the queue finishes reopens the displayed call at the word", async (t) => {

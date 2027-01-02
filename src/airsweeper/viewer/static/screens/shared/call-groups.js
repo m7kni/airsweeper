@@ -5,10 +5,10 @@ import { count } from "../../core/format.js";
 export const CALL_GROUPS = [["", "None"], ["talkgroup", "Talkgroup"], ["channel", "Channel"]];
 
 const keyOf = (row, group) => group === "talkgroup"
-  ? row.dataset.groupTalkgroup || "__none"
+  ? row.dataset.groupTalkgroupId || "__none"
   : row.dataset.groupChannel || "__none";
 const labelOf = (row, group) => group === "talkgroup"
-  ? row.dataset.groupTalkgroup || "No talkgroup"
+  ? row.dataset.groupTalkgroupLabel || "No talkgroup"
   : row.dataset.groupChannelLabel || "Channel not recorded";
 
 export function groupedCalls(signal) {
