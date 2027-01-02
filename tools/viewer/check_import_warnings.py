@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from airsweeper.catalogue import Catalogue
-from airsweeper.model import Certainty, Span
+from airsweeper.model import Certainty, Evidence, Finding, Span
 from airsweeper.naming import Named
 from airsweeper.storage import Folder
 from airsweeper.viewer.import_catalogue import import_catalogue
@@ -29,6 +29,7 @@ from tools.viewer.run import Viewer
 _TONE = CENTRE + 300_000
 _LIKELY = CENTRE - 300_000
 _UNKNOWN = CENTRE - 200_000
+_DISPUTED = CENTRE - 400_000
 _CAPTURE_WARNING = "Capture clipped. This observation may be an overload product."
 _WEAK_WARNING = "Disputed identification: 1"
 _PRIVATE = "fixture-private-text"
@@ -53,11 +54,21 @@ def _sweep(viewer: Viewer, folder: Folder) -> str:
     likely = heard(_LIKELY, "ook-device", certainty=Certainty.LIKELY)
     likely = replace(likely, named=replace(likely.named, capped=True))
     unknown = replace(heard(_UNKNOWN), named=hinted.named)
+    disputed = replace(
+        heard(_DISPUTED, "nfm-voice"),
+        named=Named("nfm-voice", Certainty.MEASURED, disputed=True),
+        findings=(
+            Finding("d", 1, Evidence("nfm-voice", Certainty.MEASURED, 0.8, {"level": 1})),
+            Finding("d", 1, Evidence("am-voice", Certainty.MEASURED, 0.7, {"level": 1})),
+        ),
+    )
     failed = replace(first.findings[0], evidence=None, error=_PRIVATE)
     first = replace(first, findings=(*first.findings, failed))
     overload = heard(CENTRE, "overload")
     result = replace(
-        result, observations=(first, second, weak, hinted, likely, unknown, overload), clip=0.02
+        result,
+        observations=(first, second, weak, hinted, likely, unknown, disputed, overload),
+        clip=0.02,
     )
     with closing(Catalogue(folder.catalogue)) as source:
         key = source.add_recording(meta, meta.samples * meta.sample_bytes)
@@ -157,8 +168,12 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
         )
     likely = next(s for s in signals if s["hz"] == _LIKELY)
     unknown = next(s for s in signals if s["hz"] == _UNKNOWN)
+    disputed = next(s for s in signals if s["hz"] == _DISPUTED)
     assert likely["disputed"] and likely["capped"] and likely["hint"] is None
     assert not unknown["disputed"] and not unknown["capped"] and unknown["hint"] == "Bare carrier"
+    assert disputed["disputed"] and disputed["rivals"] == ["AM voice"]
+    disputed_history = _get(viewer, f"{base}/{disputed['key']}")
+    assert disputed_history["signal"]["rivals"] == ["AM voice"]
 
     legacy_url = f"sweep/{SNAPSHOT}/signals/{PAGER}"
     legacy = _get(viewer, legacy_url)
@@ -184,6 +199,14 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
     history_button = page.get_by_role("button", name="History of Bare carrier at", exact=False)
     until(page, "() => document.querySelector('table[aria-label=\"Signals found\"] tbody tr')")
     table = page.get_by_role("table", name="Signals found")
+    disputed_button = page.get_by_role("button", name="History of Narrow FM voice at", exact=False)
+    disputed_row = table.get_by_role("row").filter(has=disputed_button)
+    expect(disputed_row).to_contain_text("Disputed identification: AM voice")
+    _activate(page, viewer, disputed_button, keys)
+    until(page, "() => document.querySelector('table[aria-label=\"Visits when heard\"] tbody tr')")
+    disputed_dialog = page.get_by_role("dialog", name="Signal history")
+    expect(disputed_dialog).to_contain_text("Disputed identification: AM voice")
+    _activate(page, viewer, disputed_dialog.get_by_role("button", name="Close", exact=True), keys)
     row = table.get_by_role("row").filter(has=history_button)
     table_text = row.inner_text()
     _shot(page, viewer, keys, "sweep-table")
