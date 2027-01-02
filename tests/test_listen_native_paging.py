@@ -375,3 +375,64 @@ def test_flex_native_truncated_phase_keeps_early_page(tmp_path, monkeypatch):
     rows, _ = listen_paging.read(iq, RATE, "flex")
     assert [(row["type"], row["text"]) for _, check, row in rows if check] == [("ALN", "HI")]
     assert rows[0][2]["frame_hex"]
+
+
+def _alpha_page_words(start, count, text, *, long=False):
+    header, body = _alpha_header(text)
+    assert count == 1 + len(body)
+    words = [0] * 88
+    if long:
+        words[0] = paging._flex_sum(3 << 10)
+        words[1], words[2] = 10, 0x1FFFFE
+        words[3] = paging._flex_sum(5 << 4 | start << 7 | count << 14)
+        words[4] = header
+        offset = start
+    else:
+        words[0] = paging._flex_sum(2 << 10)
+        words[1] = 0x8000 + 12
+        words[2] = paging._flex_sum(5 << 4 | start << 7 | count << 14)
+        words[start] = header
+        offset = start + 1
+    for index, word in enumerate(body):
+        if offset + index < len(words):
+            words[offset + index] = word
+    return words
+
+
+@pytest.mark.parametrize(
+    ("long", "start", "count", "text", "checked"),
+    [
+        (False, 85, 5, "INVENTED P", False),
+        (False, 84, 4, "INVENTED", True),
+        (False, 84, 5, "INVENTED P", False),
+        (True, 85, 4, "INVENTED", True),
+        (True, 85, 5, "INVENTED P", False),
+        (True, 86, 4, "INVENTED", False),
+    ],
+)
+def test_flex_native_alpha_page_declared_range(
+    long, start, count, text, checked, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)
+    words = _alpha_page_words(start, count, text, long=long)
+    iq = _frame(words)
+    rows, _ = listen_paging.read(iq, RATE, "flex")
+    aln = [(check, row) for _, check, row in rows if row["type"] == "ALN"]
+    if checked:
+        assert len(aln) == 1
+        assert aln[0][0] == "BCH and header checksums"
+        assert aln[0][1]["text"] == text
+        assert aln[0][1]["flags"] == "K"
+    else:
+        assert aln == []
+    partial, _ = listen_paging.read_with_partials(iq, RATE, "flex")
+    aln_partial = [
+        (check, row) for _, check, row in partial if (row.get("decoded", row)).get("type") == "ALN"
+    ]
+    if checked:
+        assert len(aln_partial) == 1 and "partial_decode" not in aln_partial[0][1]
+    else:
+        for check, row in aln_partial:
+            assert "partial_decode" in row
+            assert check is None and row["passed"] is not True

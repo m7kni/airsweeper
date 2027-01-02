@@ -694,18 +694,21 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             if count < 2:
                 continue
             if long:
+                stop = start + count - 1
+                if stop > len(values):
+                    continue
                 header = header_extra
-                content_indices = list(range(start, start + count - 1))
+                content_indices = list(range(start, stop))
             else:
-                if start >= len(values):
+                stop = start + count
+                if stop > len(values):
                     continue
                 header = values[start]
-                content_indices = list(range(start + 1, start + count))
+                content_indices = list(range(start + 1, stop))
             if header is None:
                 reason = "truncated" if (j + 1 if long else start) >= available else "check_failed"
                 yield dict(item, type="ALN", _reason=reason)
                 continue
-            content_indices = [index for index in content_indices if index < len(values)]
             content = [values[index] for index in content_indices]
             frag, cont, msg_n = (header >> 11) & 3, (header >> 10) & 1, (header >> 13) & 0x3F
             initial = frag == 3
