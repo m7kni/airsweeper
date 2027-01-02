@@ -248,7 +248,7 @@ def _filters(request: Request, values: dict) -> str:
 
 
 async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[str, Any]]) -> None:
-    """Read warnings for the selected signals' merged identifications."""
+    """Read warnings and rival names for the selected signals' merged identifications."""
     if not signals:
         return
     by_key = {row["key"]: row for row in signals}
@@ -273,6 +273,48 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
         {"id": snapshot, "keys": list(by_key)},
     ):
         by_key[reading.pop("key")].update(reading)
+    for row in by_key.values():
+        row["rivals"] = []
+    disputed = [key for key, row in by_key.items() if row.get("disputed")]
+    if not disputed:
+        return
+    # Competing names come from tied visits and disputed readings at the winning
+    # rank. Weaker or superseded visits keep their own warnings only.
+    for reading in await _rows(
+        conn,
+        """WITH readings AS (
+            SELECT o.signal::text AS key,o.recording,o.detail,
+                (o.detail->>'disputed')::boolean AS disputed,
+                o.detail->>'type' AS type,o.detail->>'certainty' AS certainty,
+                s.type AS winner,s.confidence AS confidence
+            FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
+                ON (s.sweep,s.key)=(o.sweep,o.signal)
+            WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
+                AND o.detail IS NOT NULL
+        ), visits AS (
+            SELECT key,type,count(DISTINCT recording) AS visits
+            FROM readings WHERE type IS NOT NULL AND certainty=confidence
+            GROUP BY key,type
+        ), top AS (
+            SELECT key,max(visits) AS visits FROM visits GROUP BY key
+        ), rivals AS (
+            SELECT v.key,w.winner,v.type AS rival
+            FROM visits v JOIN top t ON (t.key,t.visits)=(v.key,v.visits)
+            JOIN (SELECT DISTINCT key,winner FROM readings) w ON w.key=v.key
+            WHERE v.type<>w.winner
+            UNION
+            SELECT r.key,r.winner,value AS rival
+            FROM readings r CROSS JOIN LATERAL jsonb_array_elements_text(
+                CASE WHEN r.disputed AND r.type=r.winner AND r.certainty=r.confidence
+                    THEN coalesce(r.detail->'rivals','[]'::jsonb) ELSE '[]'::jsonb END
+            ) AS value
+        )
+        SELECT key,array_agg(DISTINCT rival ORDER BY rival) AS rivals
+        FROM rivals WHERE rival IS NOT NULL AND rival<>'' AND rival<>winner
+        GROUP BY key""",
+        {"id": snapshot, "keys": disputed},
+    ):
+        by_key[reading.pop("key")]["rivals"] = reading["rivals"]
 
 
 async def signals(request: Request) -> JSONResponse:
