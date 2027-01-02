@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import timedelta
+from typing import Any
+
+import pytest
+from psycopg import AsyncCursor
 
 from tests.viewer import data
 from tests.viewer.test_edits import World, world
@@ -349,3 +353,54 @@ def test_device_sequence_ignores_nearby_frames_from_other_devices(world: World) 
     assert [entry["key"] for entry in found["entries"]] == [current[0], neighbour[0]]
     assert [entry["position"] for entry in found["entries"]] == [1, 2]
     assert found["truncated"] is False
+
+
+def test_device_sequence_scopes_candidates_before_paging(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = data.Recording("sequence-bounded", "EX-Seq-Bounded", data.EMPTY_HOUR, data.SENSOR)
+    party = [{"scheme": "bidcos", "value": "EX-CTR-A", "role": "device"}]
+    other_party = [{"scheme": "bidcos", "value": "EX-CTR-B", "role": "device"}]
+    rec.heard(
+        "e9ca", 10,
+        decoded={"subtype": "sensor_data", "counter": 1, "source": "EX-CTR-A"},
+        parties=party,
+    )  # fmt: skip
+    # More than two pages of nearer frames from another device must be scoped out in SQL,
+    # so the sequence query never pages through them with OFFSET.
+    for i in range(210):
+        rec.heard(
+            "e9ca", 10.001 + i * 0.001,
+            decoded={"subtype": "sensor_data", "counter": 50 + i, "source": "EX-CTR-B"},
+            parties=other_party,
+        )  # fmt: skip
+    rec.heard(
+        "e9ca", 12,
+        decoded={"subtype": "sensor_data", "counter": 2, "source": "EX-CTR-A"},
+        parties=party,
+    )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Bounded", "e9ca")
+    assert len(keys) == 212
+    current, neighbour = keys[0], keys[-1]
+    statements: list[str] = []
+    execute = AsyncCursor.execute
+
+    async def count(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        statements.append(str(query))
+        return await execute(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncCursor, "execute", count)
+    statements.clear()
+    found = _item(client, current[0], current[1])["sequence"]
+    assert found is not None
+    assert [entry["key"] for entry in found["entries"]] == [current[0], neighbour[0]]
+    assert [entry["position"] for entry in found["entries"]] == [1, 2]
+    assert found["truncated"] is False
+    event_queries = [
+        sql
+        for sql in statements
+        if "FROM event e JOIN recording r" in sql and "ORDER BY abs(extract" in sql
+    ]
+    assert len(event_queries) == 1

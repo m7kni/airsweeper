@@ -1390,7 +1390,7 @@ def _party_name(scheme: str, value: str) -> str:
     return f"{scheme}::{value}"
 
 
-def _primary_party(rows: Iterable[dict[str, Any]]) -> str | None:
+def _primary_party_row(rows: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     ordered = sorted(
         rows,
         key=lambda one: (
@@ -1399,11 +1399,18 @@ def _primary_party(rows: Iterable[dict[str, Any]]) -> str | None:
             str(one.get("value") or ""),
         ),
     )
-    if not ordered:
+    return ordered[0] if ordered else None
+
+
+def _party_from_row(one: dict[str, Any] | None) -> str | None:
+    if one is None:
         return None
-    one = ordered[0]
     scheme, value = str(one.get("scheme") or ""), str(one.get("value") or "")
     return _party_name(scheme, value) if scheme or value else None
+
+
+def _primary_party(rows: Iterable[dict[str, Any]]) -> str | None:
+    return _party_from_row(_primary_party_row(rows))
 
 
 def _device_key(spec: dict[str, Any], get: Any, party: str | None) -> str:
@@ -1429,6 +1436,108 @@ def _scope_key(
 ) -> str:
     device = _device_key(spec, get, party)
     return device or _stream_key(protocol, spec, get, freq_hz)
+
+
+def _scalar_text(value: Any) -> str:
+    return "true" if value is True else "false" if value is False else str(value)
+
+
+def _field_text_sql(name: str) -> str:
+    """SQL text for the first scalar value of a decoder field, as _field_scalar reads it."""
+    levels = (
+        (f"e.fields->'{name}'", f"e.fields->>'{name}'"),
+        (f"e.fields->'decoded'->'{name}'", f"e.fields->'decoded'->>'{name}'"),
+        (f"e.fields->'facts'->'{name}'", f"e.fields->'facts'->>'{name}'"),
+    )
+    branches = " ".join(
+        f"WHEN jsonb_typeof({json}) NOT IN ('object','array','boolean')"
+        f" AND NULLIF({text},'') IS NOT NULL THEN {text}"
+        for json, text in levels
+    )
+    return f"(CASE {branches} ELSE NULL END)"
+
+
+def _party_rank_sql(alias: str) -> str:
+    whens = " ".join(f"WHEN '{role}' THEN {rank}" for role, rank in _SEQUENCE_ROLE.items())
+    return f"CASE {alias}.role {whens} ELSE 9 END"
+
+
+def _party_primary_sql(scheme: str, value: str, values: dict[str, Any]) -> str:
+    values["scope_party_scheme"] = scheme
+    values["scope_party_value"] = value
+    return f"""EXISTS (
+        SELECT 1 FROM event_party x JOIN party q ON q.id=x.party_id
+        WHERE x.event_id=e.id AND q.scheme=%(scope_party_scheme)s
+            AND q.value=%(scope_party_value)s
+            AND NOT EXISTS (
+                SELECT 1 FROM event_party y JOIN party z ON z.id=y.party_id
+                WHERE y.event_id=e.id
+                    AND ROW({_party_rank_sql("y")},z.scheme,z.value)
+                        < ROW({_party_rank_sql("x")},q.scheme,q.value)
+            )
+    )"""
+
+
+def _no_primary_party_sql() -> str:
+    return f"""NOT EXISTS (
+        SELECT 1 FROM event_party x JOIN party q ON q.id=x.party_id
+        WHERE x.event_id=e.id AND (q.scheme <> '' OR q.value <> '')
+            AND NOT EXISTS (
+                SELECT 1 FROM event_party y JOIN party z ON z.id=y.party_id
+                WHERE y.event_id=e.id AND z.scheme='' AND z.value=''
+                    AND ROW({_party_rank_sql("y")},z.scheme,z.value)
+                        < ROW({_party_rank_sql("x")},q.scheme,q.value)
+            )
+    )"""
+
+
+def _scope_sql(
+    protocol: str,
+    spec: dict[str, Any],
+    get: Any,
+    party_row: dict[str, Any] | None,
+    freq_hz: Any,
+) -> tuple[str, dict[str, Any]]:
+    """SQL that keeps only candidates with the same sequence scope as the current item."""
+    values: dict[str, Any] = {}
+    absent: list[str] = []
+    for name in spec["device"]:
+        if (found := _scalar(get(name))) is not None:
+            values["scope_device"] = _scalar_text(found)
+            parts = [f"{_field_text_sql(one)} IS NULL" for one in absent]
+            parts.append(f"{_field_text_sql(name)} = %(scope_device)s")
+            return " AND ".join(parts), values
+        absent.append(name)
+    party = _party_from_row(party_row)
+    if party is not None and party_row is not None:
+        parts = [f"{_field_text_sql(one)} IS NULL" for one in spec["device"]]
+        parts.append(
+            _party_primary_sql(
+                str(party_row.get("scheme") or ""), str(party_row.get("value") or ""), values
+            )
+        )
+        return " AND ".join(parts), values
+    stream_names = _SEQUENCE_STREAMS.get((protocol, spec["field"]), ())
+    if not any(_scalar(get(name)) is not None for name in stream_names) and freq_hz is None:
+        return "", {}
+    stream_parts: list[str] = []
+    for name in stream_names:
+        found = _scalar(get(name))
+        if found is None:
+            stream_parts.append(f"{_field_text_sql(name)} IS NULL")
+        else:
+            key = f"scope_stream_{len(values)}"
+            values[key] = _scalar_text(found)
+            stream_parts.append(f"{_field_text_sql(name)} = %({key})s")
+    if freq_hz is not None:
+        values["scope_freq_hz"] = freq_hz
+        stream_parts.append("e.freq_hz = %(scope_freq_hz)s")
+    else:
+        stream_parts.append("e.freq_hz IS NULL")
+    parts = [f"{_field_text_sql(one)} IS NULL" for one in spec["device"]]
+    parts.append(_no_primary_party_sql())
+    parts.extend(stream_parts)
+    return " AND ".join(parts), values
 
 
 def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
@@ -1510,17 +1619,19 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
     value = _item_scalar(item, spec["field"])
     row = item.row
     current = {"id": row["id"], "key": row["key"], "recording": row["recording"]}
-    current_party = _primary_party(item.more["parties"])
-    current_scope = _scope_key(
-        row["protocol"],
-        spec,
-        lambda name: _item_scalar(item, name),
-        current_party,
-        row["freq_hz"],
+    current_party_row = _primary_party_row(item.more["parties"])
+    current_party = _party_from_row(current_party_row)
+
+    def current_get(name: str) -> Any:
+        return _item_scalar(item, name)
+
+    current_scope = _scope_key(row["protocol"], spec, current_get, current_party, row["freq_hz"])
+    scope_sql, scope_values = _scope_sql(
+        row["protocol"], spec, current_get, current_party_row, row["freq_hz"]
     )
     start = row["t"] - timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
     end = row["t"] + timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
-    text = "true" if value is True else "false" if value is False else str(value)
+    text = _scalar_text(value)
     same_value = spec.get("same_value", True)
     if same_value:
         matching = """AND (e.id=%(id)s OR e.fields->>%(field)s=%(text)s
@@ -1530,82 +1641,76 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
         matching = """AND (e.fields->>%(field)s IS NOT NULL
             OR e.fields->'decoded'->>%(field)s IS NOT NULL
             OR e.fields->'facts'->>%(field)s IS NOT NULL)"""
-    rows: list[dict[str, Any]] = []
-    truncated = False
-    offset = 0
-    while True:
-        batch = await _all(
-            conn,
-            f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.freq_hz,e.snr_db,e.fields
-            FROM event e JOIN recording r ON r.id=e.recording_id
-            LEFT JOIN protocol p ON p.id=e.protocol_id
-            WHERE p.name IS NOT DISTINCT FROM %(protocol)s
-                AND e.t>=%(start)s AND e.t<=%(end)s
-                {matching}
-            ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid,e.id
-            LIMIT %(limit)s OFFSET %(offset)s""",
-            {
-                "protocol": row["protocol"],
-                "start": start,
-                "end": end,
-                "id": row["id"],
-                "field": spec["field"],
-                "text": text,
-                "t": row["t"],
-                "limit": SEQUENCE_LIMIT + 1,
-                "offset": offset,
-            },
-        )
-        ids = [one["id"] for one in batch]
-        # Device fields scope the stream, and when they are absent the scope can still fall
-        # back to the current item's party (for example X3D msg_id with a device party).
-        load_parties = bool(spec["device"]) or current_party is not None
-        party_rows = (
-            await _all(
-                conn,
-                """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
-                JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
-                {"ids": ids},
-            )
-            if ids and current_scope and load_parties
-            else []
-        )
-        parties: dict[int, list[dict[str, Any]]] = {}
-        for one in party_rows:
-            parties.setdefault(one["event_id"], []).append(one)
-        for one in batch:
-            fields = one["fields"]
-            found = _field_scalar(fields, spec["field"])
-            is_current = one["id"] == current["id"]
-            if same_value:
-                if found is None:
-                    if not is_current:
-                        continue
-                    found = value
-                elif not _same_scalar(found, value) and not is_current:
-                    continue
-            party = _primary_party(parties.get(one["id"], ()))
-            if (
-                current_scope
-                and _scope_key(
-                    row["protocol"],
-                    spec,
-                    lambda name, fields=fields: _field_scalar(fields, name),
-                    party,
-                    one["freq_hz"],
-                )
-                != current_scope
-            ):
-                continue
-            rows.append(one)
-            if len(rows) > SEQUENCE_LIMIT:
-                truncated = True
-                break
-        if truncated or len(batch) < SEQUENCE_LIMIT + 1:
-            break
-        offset += len(batch)
+    scope_clause = f"AND {scope_sql}" if scope_sql else ""
+    batch = await _all(
+        conn,
+        f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.freq_hz,e.snr_db,e.fields
+        FROM event e JOIN recording r ON r.id=e.recording_id
+        LEFT JOIN protocol p ON p.id=e.protocol_id
+        WHERE p.name IS NOT DISTINCT FROM %(protocol)s
+            AND e.t>=%(start)s AND e.t<=%(end)s
+            {matching}
+            {scope_clause}
+        ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid,e.id
+        LIMIT %(limit)s""",
+        {
+            "protocol": row["protocol"],
+            "start": start,
+            "end": end,
+            "id": row["id"],
+            "field": spec["field"],
+            "text": text,
+            "t": row["t"],
+            "limit": SEQUENCE_LIMIT + 1,
+            **scope_values,
+        },
+    )
+    truncated = len(batch) > SEQUENCE_LIMIT
     if truncated:
-        rows = rows[:SEQUENCE_LIMIT]
+        batch = batch[:SEQUENCE_LIMIT]
+    ids = [one["id"] for one in batch]
+    # Device fields scope the stream, and when they are absent the scope can still fall
+    # back to the current item's party (for example X3D msg_id with a device party).
+    load_parties = bool(spec["device"]) or current_party is not None
+    party_rows = (
+        await _all(
+            conn,
+            """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
+            JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
+            {"ids": ids},
+        )
+        if ids and current_scope and load_parties
+        else []
+    )
+    parties: dict[int, list[dict[str, Any]]] = {}
+    for one in party_rows:
+        parties.setdefault(one["event_id"], []).append(one)
+    rows: list[dict[str, Any]] = []
+    for one in batch:
+        fields = one["fields"]
+        found = _field_scalar(fields, spec["field"])
+        is_current = one["id"] == current["id"]
+        if same_value:
+            if found is None:
+                if not is_current:
+                    continue
+                found = value
+            elif not _same_scalar(found, value) and not is_current:
+                continue
+        party = _primary_party(parties.get(one["id"], ()))
+        if (
+            current_scope
+            and _scope_key(
+                row["protocol"],
+                spec,
+                lambda name, fields=fields: _field_scalar(fields, name),
+                party,
+                one["freq_hz"],
+            )
+            != current_scope
+        ):
+            continue
+        rows.append(one)
     entries: list[dict[str, Any]] = []
     for one in sorted(rows, key=lambda row: (row["t"], row["key"])):
         fields = one["fields"]
