@@ -298,7 +298,8 @@ def test_rds_extended_public_groups() -> None:
     oda_b = (3 << 12) | 22
     oda_c = (0 << 14) | (7 << 6)
     oda_d = 0xCD46
-    # 12A RT+ with two content tags (11A is declared as TMC ODA above).
+    # 12A announced as RT+ ODA, carrying two content tags (11A is TMC ODA above).
+    plus_oda_b = (3 << 12) | 24
     plus_b = (12 << 12) | 0x18 | 1
     plus_c = (5 << 7) | (1 << 1)
     plus_d = (4 << 11) | (10 << 5) | 2
@@ -311,6 +312,7 @@ def test_rds_extended_public_groups() -> None:
     groups = [
         (0xFACE, clock_b, clock_c, clock_d),
         (0xFACE, oda_b, oda_c, oda_d),
+        (0xFACE, plus_oda_b, 0x0000, 0x4BD7),
         (0xFACE, plus_b, plus_c, plus_d),
         (0xFACE, alert_b, alert_c, alert_d),
         (0xFACE, (14 << 12) | 4, 0x0102, eon),
@@ -330,7 +332,10 @@ def test_rds_extended_public_groups() -> None:
     assert fields["ct_utc"] == utc and fields["lto_minutes"] == 60
     assert fields["ct_local"] == "2023-02-25T13:30:00+01:00"
     assert datetime.fromisoformat(fields["ct_local"]) == datetime.fromisoformat(fields["ct_utc"])
-    assert fields["oda"] == [{"group": "11A", "aid": "CD46", "message": oda_c}]
+    assert fields["oda"] == [
+        {"group": "11A", "aid": "CD46", "message": oda_c},
+        {"group": "12A", "aid": "4BD7", "message": 0},
+    ]
     assert fields["tmc_system"] == {
         "encrypted": False,
         "is_on_alt_freqs": False,
@@ -407,6 +412,71 @@ def test_legacy_8a_tmc_decodes_without_oda_claim() -> None:
             "location": 0x2142,
         }
     ]
+
+
+def test_rt_plus_uses_announced_oda_group() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    # 3A announces 13A as RT+ (AID 4BD7); its payload carries two content tags.
+    groups = [
+        (0xFACE, (3 << 12) | 26, 0x0000, 0x4BD7),
+        (0xFACE, (13 << 12) | 0x18 | 1, (5 << 7) | (1 << 1), (4 << 11) | (10 << 5) | 2),
+    ]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    assert fields["oda"] == [{"group": "13A", "aid": "4BD7", "message": 0}]
+    assert fields["rt_plus"] == [
+        {
+            "item_running": True,
+            "item_toggle": 1,
+            "tags": [
+                {"content_type": 8, "start": 5, "length": 2},
+                {"content_type": 4, "start": 10, "length": 3},
+            ],
+        }
+    ]
+    assert "tmc_alerts" not in fields and "tmc_system" not in fields
+
+
+def test_unassigned_11a_does_not_fabricate_rt_plus_when_announced_on_13a() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    groups = [
+        (0xFACE, (3 << 12) | 26, 0x0000, 0x4BD7),
+        (0xFACE, (11 << 12) | 0x18 | 1, (5 << 7) | (1 << 1), (4 << 11) | (10 << 5) | 2),
+    ]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    assert fields["oda"] == [{"group": "13A", "aid": "4BD7", "message": 0}]
+    assert "rt_plus" not in fields
+
+
+def test_announced_11a_and_12a_rt_plus_groups_still_decode() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    plus_c = (5 << 7) | (1 << 1)
+    plus_d = (4 << 11) | (10 << 5) | 2
+    for group_number, name in ((11, "11A"), (12, "12A")):
+        groups = [
+            (0xFACE, (3 << 12) | (group_number * 2), 0x0000, 0x4BD7),
+            (0xFACE, (group_number << 12) | 0x18 | 1, plus_c, plus_d),
+        ]
+        fields = metadata(
+            list(enumerate(value for group in groups for value in group)), public_fields=True
+        )
+        assert fields["oda"] == [{"group": name, "aid": "4BD7", "message": 0}]
+        assert fields["rt_plus"] == [
+            {
+                "item_running": True,
+                "item_toggle": 1,
+                "tags": [
+                    {"content_type": 8, "start": 5, "length": 2},
+                    {"content_type": 4, "start": 10, "length": 3},
+                ],
+            }
+        ]
 
 
 def test_rds2_streams_decode_type_c_groups(monkeypatch) -> None:

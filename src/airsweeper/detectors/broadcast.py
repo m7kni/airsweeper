@@ -41,6 +41,7 @@ OFFSETS = (0x0FC, 0x198, 0x168, 0x1B4)  # A, B, C, D
 OFFSET_C2 = 0x350
 MONO_BAND_HZ = (64_000_000, 108_000_000)
 _TMC_AIDS = (0xCD46, 0xCD47)
+_RT_PLUS_AIDS = (0x4BD7, 0x4BD8)
 
 
 def _checks() -> NDArray[np.int64]:
@@ -261,10 +262,14 @@ class _Public:
                 result["lto_minutes"] = lto
                 local = datetime.fromisoformat(stamp).astimezone(timezone(timedelta(minutes=lto)))
                 result["ct_local"] = local.isoformat()
-        elif kind == 16 and c is not None and d is not None:  # 8A TMC user group
+        elif kind == 16 and c is not None and d is not None:  # 8A TMC user group or ODA
+            aid = self.oda.get(kind)
+            if aid in _RT_PLUS_AIDS:
+                self.rt_plus.append(_rt_plus(b, c, d))
+                result["rt_plus"] = list(self.rt_plus)
+                return
             # A checked 3A ODA assignment claiming 8A for another application
             # takes precedence over the legacy TMC meaning of the group.
-            aid = self.oda.get(kind)
             if aid is not None and aid not in _TMC_AIDS:
                 return
             x = b & 31
@@ -294,15 +299,6 @@ class _Public:
                 self.ptyn.clear()
             self.ptyn_cycle = cycle
             self.ptyn[segment] = part
-        elif kind == 22 or kind == 24:  # 11A and 12A RT+ or ODA group
-            if c is not None and (kind in self.oda or self.oda.get(kind) in (0x4BD7, 0x4BD8)):
-                if self.oda.get(kind) not in (0x4BD7, 0x4BD8) and kind in self.oda:
-                    return
-                self.rt_plus.append(_rt_plus(b, c, d))
-                result["rt_plus"] = list(self.rt_plus)
-            elif c is not None:
-                self.rt_plus.append(_rt_plus(b, c, d))
-                result["rt_plus"] = list(self.rt_plus)
         elif kind == 28 and c is not None and d is not None:  # 14A EON
             other = self._eon(d, b)
             variant = b & 15
@@ -334,6 +330,9 @@ class _Public:
                 other["broadcaster_data"] = f"{c:04X}"
         elif kind == 29 and d is not None:  # 14B EON traffic announcement
             self._eon(d, b)["ta"] = bool(b & 8)
+        elif self.oda.get(kind) in _RT_PLUS_AIDS and c is not None:  # announced RT+ ODA group
+            self.rt_plus.append(_rt_plus(b, c, d))
+            result["rt_plus"] = list(self.rt_plus)
 
     def finish(self, result: Service) -> None:
         if len(self.station) == 4:
