@@ -16,6 +16,7 @@ import { heard, seekTurn, timed } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
 import { keep, settings } from "../core/settings.js";
+import { channelWho, possible, registerLookup } from "../core/suggestions.js";
 import { date, dateOf, full, time } from "../core/time.js";
 import { editTranscript } from "./edits.js";
 import { compare } from "./shared/readings.js";
@@ -578,13 +579,29 @@ export default {
       `${count(found.total - found.copies)} ${found.total - found.copies === 1 ? "call" : "calls"}`,
       found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, called(first.to),
     ].filter(Boolean);
+    const headerCall = selected || first;
+    const channelName = found.channel_name ?? headerCall?.channel_name ?? null;
+    const suggestion = found.suggestion ?? headerCall?.suggestion ?? null;
+    const hz = Number(headerCall?.freq_hz);
+    const type = headerCall?.type;
+    const targets = [];
+    if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz, channelName), label: "channel" });
+    if (first.to && String(first.to.scheme || "").endsWith("-group")) targets.push({ who: first.to, label: "talkgroup" });
+    const topActions = [
+      found.calls.some((call) => call.audio === "stored") && button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" }),
+      targets.length > 0 && button("Register lookup", () => registerLookup({ hz, type, targets, signal }), { cls: "small", name: "register lookup" }),
+    ].filter(Boolean);
     for (const side of remembered.sides.splice(0)) press(side); // as it was before the reader left
     if (same(wanted, item)) whole();
     forget();
     return h("div", { class: "conversation" },
       h("p", { class: "quiet small" }, facts_.join(", ")),
+      (channelName || suggestion) && h("p", { class: "quiet small conv-head" },
+        channelName && h("span", { class: "channel-name" }, channelName),
+        channelName && suggestion && " · ",
+        suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label))),
       h("p", { class: "quiet small" }, `Began ${full(found.start ?? first.t)}`),
-      found.calls.some((call) => call.audio === "stored") && h("div", { class: "acts" }, button(found.total - found.copies === 1 ? "Play call" : "Play conversation", whole, { cls: "main small", icon: "play", name: "play all" })),
+      topActions.length > 0 && h("div", { class: "acts" }, ...topActions),
       found.grouping && !found.calls.some((call) => call.encrypted || (!call.copy_of && call.audio !== "stored")) &&
         h("div", { class: "acts", role: "group", "aria-label": "Download conversation as MP3" },
           button("Download original", () => download("original"), { cls: "small", icon: "down" }),

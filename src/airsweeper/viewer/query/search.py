@@ -317,7 +317,26 @@ async def _items(
         conn,
         [str(Identity(one["scheme"], one["value"])) for row in rows for one in row["who"] or []],
     )
-    return [_public(match, row, named) for row in rows]
+    channels = [matching.channel_identities([row["type"]], row["freq_hz"]) for row in rows]
+    talkgroups = [
+        next(
+            (
+                str(Identity(one["scheme"], one["value"]))
+                for one in row["who"] or []
+                if one["role"] == "group"
+            ),
+            None,
+        )
+        for row in rows
+    ]
+    named_rows = await matching.named_or_suggested(conn, channels, talkgroups)
+    found = []
+    for row, (channel_name, suggestion) in zip(rows, named_rows, strict=True):
+        item = _public(match, row, named) | {"channel_name": channel_name}
+        if suggestion:
+            item["suggestion"] = suggestion
+        found.append(item)
+    return found
 
 
 def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[str, Any]:

@@ -324,18 +324,39 @@ async def _cards(
         else {}
     )
     words = [term.asked.text for term in match.terms if isinstance(term.asked, Word)]
-    return [
-        _card(
-            rows[name],
-            people.get(name, []),
-            named,
-            first[keys[rows[name]["first_match"]]],
-            spoken,
-            words,
-        )
-        | ({"matching_seconds": length} if length is not None else {})
-        for name, length in chosen.items()
+    order = list(chosen)
+    channels = [
+        matching.channel_identities([rows[name]["type"]], rows[name]["freq_hz"]) for name in order
     ]
+    talkgroups = [
+        next(
+            (
+                str(search.Identity(one["scheme"], one["value"]))
+                for one in people.get(name, [])
+                if one["role"] == "group"
+            ),
+            None,
+        )
+        for name in order
+    ]
+    named_rows = await matching.named_or_suggested(conn, channels, talkgroups)
+    cards = []
+    for name, (channel_name, suggestion) in zip(order, named_rows, strict=True):
+        length = chosen[name]
+        cards.append(
+            _card(
+                rows[name],
+                people.get(name, []),
+                named,
+                first[keys[rows[name]["first_match"]]],
+                spoken,
+                words,
+            )
+            | {"channel_name": channel_name}
+            | ({"suggestion": suggestion} if suggestion else {})
+            | ({"matching_seconds": length} if length is not None else {})
+        )
+    return cards
 
 
 def _card(

@@ -132,6 +132,13 @@ SCHEMAS = {
     # A role is a separate term from the identity it qualifies.
     "SearchTerm": obj(text=S, at=_OFFSETS, says=S, filter=either(ref("Filter"), obj(roles=arr(S)))),
     "SearchMatch": obj(asked=S, **{"in": arr(S)}, optional={"identities": arr(obj(id=S, role=S))}),
+    "NamePossibility": obj(
+        id=UUID,
+        subject=S,
+        label=nullable(S),
+        confidence=enum("name", "context"),
+    )
+    | {"description": "Top open name suggestion for a channel or active talkgroup."},
     "SearchItem": obj(
         **_ITEM,
         sound=B,
@@ -139,6 +146,8 @@ SCHEMAS = {
             "key_source": nullable(S),
             "unconfirmed": B,
             "call_metadata": ref("CallMetadata"),
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
             "transcript": enum("done", "no_speech", "waiting", "failed", "not_allowed")
             | {"description": "Calls only. Only done matches has:transcript."},
         },
@@ -150,6 +159,8 @@ SCHEMAS = {
             "key_source": nullable(S),
             "unconfirmed": B,
             "report": S,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
             "text_state": enum("available", "hidden", "absent"),
             "payload_state": nullable(enum("complete", "incomplete", "encrypted")),
         },
@@ -220,6 +231,8 @@ SCHEMAS = {
             "key_source": nullable(S),
             "call_metadata": ref("CallMetadata")
             | {"description": "Metadata of the call the card opens."},
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
             "matching_seconds": N
             | {
                 "minimum": 0,
@@ -258,6 +271,8 @@ SCHEMAS = {
             "key_source": nullable(S),
             "boundary": either(enum("start"), obj(key=KEY, recording=REC)),
             "voice_matching_off": B,
+            "channel_name": nullable(S),
+            "suggestion": ref("NamePossibility"),
             "turns": arr(
                 obj(
                     label=S,
@@ -322,6 +337,8 @@ SCHEMAS = {
                 "messages": arr(_MESSAGE) | {"maxItems": 100},
                 "more_messages": B,
                 "message_match": _MESSAGE,
+                "channel_name": nullable(S),
+                "suggestion": ref("NamePossibility"),
             },
         ),
     ),

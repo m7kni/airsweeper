@@ -2,12 +2,18 @@
 
 import json
 from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
 
+import numpy as np
+import pytest
 from starlette.testclient import TestClient
 
 from airsweeper.catalogue import Catalogue
 from airsweeper.config import Config
+from airsweeper.sigmf import write_meta
 from airsweeper.storage import Folder
+from airsweeper.synth.scene import mix, write_scene
 from airsweeper.viewer.import_sweep import main
 from airsweeper.web.app import create_app
 from tests.test_catalogue import recording
@@ -32,6 +38,61 @@ def scene(folder: Folder) -> None:
         db.execute("""INSERT INTO evidence(observation,detector,version,facts,error)
             SELECT min(id),'pocsag',1,'{}','TimeoutError' FROM observation""")
         recording(catalogue, 2)
+
+
+L_BAND = 1_542_000_000
+
+
+def _lband_noise(
+    tmp_path: Path,
+    *,
+    seconds: float = 9.0,
+    centre_hz: int = L_BAND,
+    gaps: tuple[tuple[int, int], ...] = (),
+) -> Folder:
+    folder = Folder(tmp_path / "lband")
+    folder.make()
+    iq = mix([], centre_hz, 48_000, seconds, np.random.default_rng(11))
+    meta = write_scene(folder.recordings, "noise", iq, centre_hz, 48_000)
+    if gaps:
+        write_meta(folder.recordings, replace(meta, gaps=gaps))
+    finish(folder)
+    return folder
+
+
+def _outcomes(world: World, folder: Folder) -> dict[str, dict]:
+    assert main([str(folder.root), "--config", str(world.config)]) == 0
+    viewer = world.browser()
+    snapshot = viewer.get("/api/v1/sweep").json()["snapshot"]["id"]
+    result = viewer.get(f"/api/v1/sweep/{snapshot}/outcomes").raise_for_status().json()
+    return {row["detector"]: row for row in result["outcomes"]}
+
+
+def test_inmarsat_recovery_outcome_without_candidate(world: World, tmp_path: Path) -> None:
+    folder = _lband_noise(tmp_path)
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        assert catalogue.db.execute("SELECT count(*) FROM observation").fetchone()[0] == 0
+    row = _outcomes(world, folder)["inmarsat-c"]
+    assert (row["state"], row["count"]) == ("ran", 0)
+
+
+@pytest.mark.parametrize("case", ["gaps", "deadline", "short", "out-of-band"])
+def test_inmarsat_recovery_outcome_stays_conservative(
+    world: World, tmp_path: Path, case: str
+) -> None:
+    if case == "gaps":
+        # The longest section is long enough to search, but gaps make a run uncertain.
+        folder = _lband_noise(tmp_path, seconds=12.0, gaps=((96_000, 5),))
+    elif case == "deadline":
+        folder = _lband_noise(tmp_path)
+        with closing(Catalogue(folder.catalogue)) as catalogue:
+            catalogue.db.execute("UPDATE analysis SET took_s=301")
+    elif case == "short":
+        folder = _lband_noise(tmp_path, seconds=8.0)
+    else:
+        folder = _lband_noise(tmp_path, centre_hz=433_000_000)
+    row = _outcomes(world, folder)["inmarsat-c"]
+    assert row["state"] == "not examined"
 
 
 def test_slice_outcomes(world: World, data: Folder) -> None:

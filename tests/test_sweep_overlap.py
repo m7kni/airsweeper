@@ -69,3 +69,58 @@ def test_ofdm_airtime_tracks_the_transmission(tmp_path: Path, duration: float) -
     assert signal.duty == pytest.approx(stop / survey.seconds, abs=0.04)
     assert signal.spans[0].start < 0.02
     assert signal.spans[-1].stop == pytest.approx(stop, abs=0.03)
+
+
+OWNER_HZ = 2_402_000_000
+
+
+def wide_owner(spans: tuple[Span, ...], type_id: str) -> Candidate:
+    return Candidate(
+        0,
+        OWNER_HZ - 1_000_000,
+        OWNER_HZ + 1_000_000,
+        OWNER_HZ,
+        24,
+        -30,
+        0.001,
+        spans,
+        origin="detector",
+    )
+
+
+def narrow_piece(index: int, spans: tuple[Span, ...]) -> Candidate:
+    return Candidate(
+        index,
+        OWNER_HZ - 100_000,
+        OWNER_HZ + 100_000,
+        OWNER_HZ,
+        10,
+        -40,
+        0.002,
+        spans,
+        origin="burst",
+    )
+
+
+@pytest.mark.parametrize("type_id", ["ble-adv", "dect"])
+def test_coarse_survey_row_does_not_leave_a_fragment(tmp_path: Path, type_id: str) -> None:
+    iq = mix([], CENTRE, 2_400_000, 0.1, np.random.default_rng(1))
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, 2_400_000)
+    with Reader(tmp_path, meta) as reader:
+        examiner = Examiner(reader, only=[])
+        owner = wide_owner((Span(0.5001, 0.5004),), type_id)
+        fragment = narrow_piece(1, (Span(0.498, 0.500),))
+        findings = {0: [Finding(type_id, 1, Evidence(type_id, Certainty.MEASURED))]}
+        assert examiner._covered([owner, fragment], findings, 0.002) == {1}
+
+
+@pytest.mark.parametrize("type_id", ["ble-adv", "dect"])
+def test_sustained_signal_inside_wide_band_stays_visible(tmp_path: Path, type_id: str) -> None:
+    iq = mix([], CENTRE, 2_400_000, 0.1, np.random.default_rng(1))
+    meta = write_scene(tmp_path, "scene", iq, CENTRE, 2_400_000)
+    with Reader(tmp_path, meta) as reader:
+        examiner = Examiner(reader, only=[])
+        owner = wide_owner((Span(0.5001, 0.5004),), type_id)
+        tone = narrow_piece(1, (Span(0.400, 0.600),))
+        findings = {0: [Finding(type_id, 1, Evidence(type_id, Certainty.MEASURED))]}
+        assert examiner._covered([owner, tone], findings, 0.002) == set()

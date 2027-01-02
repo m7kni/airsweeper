@@ -31,7 +31,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
 from airsweeper.viewer.query import conversations
-from airsweeper.viewer.query.match import names
+from airsweeper.viewer.query.match import channel_identities, named_or_suggested, names
 from airsweeper.viewer.refresh import identities
 
 HALF = 100  # calls on each side of the one that was asked for
@@ -317,6 +317,18 @@ async def conversation(
     named = await names(conn) if await refresh.existing(conn, "viewer.name") else {}
     uncertain = bool(group and group["uncertain"])
     calls = [_call(row, uncertain, readings.get(row["id"], []), named) for row in rows]
+    channels = [channel_identities([call["type"]], call["freq_hz"]) for call in calls]
+    talkgroups = [
+        call["to"]["id"]
+        if call["to"] and str(call["to"].get("scheme", "")).endswith("-group")
+        else None
+        for call in calls
+    ]
+    named_rows = await named_or_suggested(conn, channels, talkgroups)
+    for call, (channel_name, suggestion) in zip(calls, named_rows, strict=True):
+        call["channel_name"] = channel_name
+        if suggestion:
+            call["suggestion"] = suggestion
     for row, call in zip(rows, calls, strict=True):
         if row["id"] in membership.decisions:
             call["boundary"] = membership.decisions[row["id"]]
@@ -327,9 +339,23 @@ async def conversation(
         if messages is None
         else await during.messages(conn, membership.relation, group, item["id"], messages)
     )
+    chosen = next(
+        (call for row, call in zip(rows, calls, strict=True) if row["id"] == item["id"]), None
+    )
+    if chosen is None and calls:
+        chosen = calls[0]
+    header = (
+        {
+            "channel_name": chosen.get("channel_name"),
+            **({"suggestion": chosen["suggestion"]} if chosen.get("suggestion") else {}),
+        }
+        if chosen is not None
+        else {}
+    )
     return {
         **extra,
         "kind": "call",
+        **header,
         "grouping": await _grouping(conn, group, item["type"]) if group else None,
         "start": stamp(group["start"]) if group else None,
         "end": stamp(group["end"]) if group else None,
@@ -390,7 +416,11 @@ async def show(request: Request) -> JSONResponse:
 async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> list[Row]:
     """The busiest talkgroups or radios of all calls, or those with this number or name."""
     named = await names(conn)
-    called = [who for who, name in named.items() if text and text.lower() in name.lower()]
+    called = [
+        who
+        for who, name in named.items()
+        if text and text.lower() in name.lower() and not ids.Identity.parse(who).network
+    ]
     rows = await _rows(
         conn,
         """SELECT i.scheme,i.value,sum(h.events)::bigint AS calls FROM viewer_derived.identity_hour h

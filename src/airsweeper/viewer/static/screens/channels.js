@@ -3,7 +3,8 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
-import { anchor, field, note } from "../core/parts.js";
+import { anchor, button, field, note } from "../core/parts.js";
+import { adoptName, channelWho } from "../core/suggestions.js";
 import { message, region } from "../core/states.js";
 import { full } from "../core/time.js";
 
@@ -21,14 +22,22 @@ function table(label, headers, rows) {
       rest.map((value) => h("td", {}, value)))))));
 }
 
+function observed(row) {
+  if (row.tunings?.length) return row.tunings;
+  const protocol = row.types?.find((one) => one.type && one.kind !== "frame")?.type || row.types?.find((one) => one.type)?.type;
+  return row.low_hz != null ? [{ freq_hz: row.low_hz, type: protocol || "", events: row.events }] : [];
+}
+
 function actions(row) {
   const { low_hz: low, high_hz: high, recording, key } = row;
   const freq = low === high ? low : `${low}..${high + 1}`;
+  const [chosen] = observed(row);
+  const canRegister = chosen && chosen.freq_hz > 0 && chosen.freq_hz <= 6_000_000_000;
   return h("div", { class: "acts" },
     anchor("Search", link("search", { filters: { freq, routine: "yes" } }), { cls: "btn small" }),
     anchor("Calls", link("calls", { filters: { freq } }), { cls: "btn small" }),
     anchor("Sweep", link("sweep", { filters: { hz: low, hidden: "show" } }), { cls: "btn small" }),
-    low > 0 && low <= 6_000_000_000 && anchor("Register", link("channels", { tab: "register", filters: { hz: low } }), { cls: "btn small" }),
+    canRegister && anchor("Register", link("channels", { tab: "register", filters: { hz: chosen.freq_hz, ...(chosen.type && { type: chosen.type }) } }), { cls: "btn small" }),
     recording && key && anchor("Workbench", link("workbench", { filters: { recording, key } }), { cls: "btn small" }));
 }
 
@@ -58,12 +67,15 @@ function register(view, ctx) {
     view.append(note("Choose a channel up to 6 GHz."));
     return;
   }
+  const type = ctx.filters.type?.[0];
+  const who = type ? channelWho(type, hz) : null;
   const part = region({ ...ctx, address: { ...ctx.address, filters: {} } }, {
-    load: (signal) => get("/register", { hz }, signal),
+    load: (signal) => get("/register", { hz, ...(type && { type }) }, signal),
     show: ({ dated, possible_users: users, attribution }) => [h("h2", {}, `Register for ${mhz(hz)}`),
       note(dated ? `Register dated ${dated}. A licence does not identify a signal.` : "No register available."),
-      users.length ? table("Possible users", ["Organisation", "Licence", "Frequency"], users.map((row) =>
-        [row.name || "Not published", row.licence, mhz(row.hz)])) : dated && h("p", {}, "No matching licences."),
+      users.length ? table("Possible users", ["Organisation", "Licence", "Frequency", "Name"], users.map((row) =>
+        [row.name || "Not published", row.licence, mhz(row.hz),
+          who && button("Use as name...", () => adoptName(who, row.name || "", ctx.signal), { cls: "link small" })])) : dated && h("p", {}, "No matching licences."),
       attribution && h("p", { class: "small quiet" }, attribution)],
   });
   view.append(part.node);

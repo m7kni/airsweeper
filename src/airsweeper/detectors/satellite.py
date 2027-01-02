@@ -273,18 +273,37 @@ class InmarsatC:
                 yield fft.fft(row, overwrite_x=True), hz, self.TILE_RATE, steps
             del row, iq
 
-    def _recover(self, subject: SliceSubject, duration: float) -> Iterable[Evidence]:
-        seconds = min(duration, self.SEARCH_SECONDS)
-        if seconds * self.SYMBOLS < self.ROW * (self.SEARCH_ROWS + 1):
-            return
-        survey = subject.survey
-        edge_low = survey.centre_hz - survey.usable_hz / 2
-        edge_high = survey.centre_hz + survey.usable_hz / 2
+    @staticmethod
+    def _edges(centre_hz: int, usable_hz: int) -> tuple[float, float]:
+        return centre_hz - usable_hz / 2, centre_hz + usable_hz / 2
+
+    def _search_band(self, centre_hz: int, usable_hz: int) -> tuple[int, int] | None:
+        """The Inmarsat-C band inside a recording's usable passband, in hertz."""
+        edge_low, edge_high = self._edges(centre_hz, usable_hz)
         half = self.OCCUPIED_HALF_HZ
         low = max(self.BAND_HZ[0], math.ceil(edge_low + half))
         high = min(self.BAND_HZ[1], math.floor(edge_high - half))
-        if low > high:
+        return (low, high) if low <= high else None
+
+    def recovers(self, seconds: float, centre_hz: int, usable_hz: int, rate_hz: int) -> bool:
+        """Whether slice recovery searches this recording, apart from a deadline or sample gaps."""
+        if min(seconds, self.SEARCH_SECONDS) * self.SYMBOLS < self.ROW * (self.SEARCH_ROWS + 1):
+            return False
+        if self._search_band(centre_hz, usable_hz) is None:
+            return False
+        return rate_hz <= self.TILE_RATE or (rate_hz <= 50_000_000 and rate_hz % 1000 == 0)
+
+    def _recover(self, subject: SliceSubject, duration: float) -> Iterable[Evidence]:
+        seconds = min(duration, self.SEARCH_SECONDS)
+        survey = subject.survey
+        band = self._search_band(survey.centre_hz, survey.usable_hz)
+        if band is None or not self.recovers(
+            duration, survey.centre_hz, survey.usable_hz, survey.rate_hz
+        ):
             return
+        low, high = band
+        edge_low, edge_high = self._edges(survey.centre_hz, survey.usable_hz)
+        half = self.OCCUPIED_HALF_HZ
         step = self.INTERSTITIAL_HZ
         tunings = list(range(-(-low // step) * step, high + 1, step))
         # A usable-band edge need not line up with the raster. Close any gap left

@@ -1,12 +1,11 @@
 // What the item is, who it is from and what it says.
 import { link } from "../core/address.js";
-import { get } from "../core/api.js";
 import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { copyText } from "../core/hex-inspector.js";
-import { mhz } from "../core/format.js";
 import { roleHeading, statusName } from "../core/names.js";
 import { anchor, button, exactIdentity, note, protectionBadge } from "../core/parts.js";
+import { channelWho, registerLookup } from "../core/suggestions.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
 import { toast } from "../core/toast.js";
@@ -96,25 +95,6 @@ async function copyLink(found) {
   }
 }
 
-async function register(hz, type, signal) {
-  const result = h("div", { role: "status" }, "Checking the register…");
-  const box = inform("Register lookup", result);
-  const stop = new AbortController();
-  box.addEventListener("close", () => stop.abort(), { once: true });
-  const active = AbortSignal.any([signal, stop.signal]);
-  try {
-    const { dated, possible_users: users, attribution } = await get("/register", { hz, type }, active);
-    if (active.aborted) return;
-    result.replaceChildren(note(dated ? `Ofcom register dated ${dated}. A licence does not identify a signal.` : "No register available."));
-    if (users.length) result.append(h("ul", {}, users.map((row) =>
-      h("li", {}, `${row.name || "Organisation not published"} · ${row.licence} · ${mhz(row.hz)}`))));
-    else if (dated) result.append(h("p", {}, "No matching licences."));
-    if (attribution) result.append(h("p", { class: "small quiet" }, attribution));
-  } catch (error) {
-    if (!active.aborted) result.textContent = error.message;
-  }
-}
-
 export default {
   async render(item, ctx) {
     const found = await about(item, ctx);
@@ -123,11 +103,16 @@ export default {
     const { facts, fields, readings } = callParts(found);
     const hz = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
     const type = found.source.find((part) => part.name === "type")?.value;
-    ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }),
-      Number.isInteger(hz) && hz > 0 && hz <= 6e9 && button("Register lookup", () => register(hz, type, ctx.signal), { cls: "small" }));
+    ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }));
     const tier = protectionBadge(found.protection || (encrypted ? "encrypted" : "clear"), {
       headerOnly: found.header_only, keySource: found.key_source, detail: true,
     });
+    const targets = [];
+    // registerLookup resolves the saved channel name before askName so guarded writes carry was.
+    if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz), label: "channel" });
+    const group = identities.find((who) => String(who.scheme || "").endsWith("-group"));
+    if (group) targets.push({ who: group, label: "talkgroup" });
+    else if (!targets.length && identities[0]) targets.push({ who: identities[0], label: "identity" });
     ctx.head({
       icon: encrypted ? "lock" : found.protection === "default_key" ? "key" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
       type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
@@ -145,6 +130,7 @@ export default {
       h("div", { class: "acts" }, anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),
         hz > 0 && anchor("Tune live", link("live", { filters: { hz } }), { cls: "btn small" }),
+        targets.length > 0 && button("Register lookup", () => registerLookup({ hz, type, targets, signal: ctx.signal }), { cls: "small" }),
         !found.partial_decode && anchor("Create alert from item", link("alerts", { tab: "source", filters: { key: found.key, recording: found.recording } }),
           { cls: "btn small", icon: "bell" })),
       // A short text is the heading already.
