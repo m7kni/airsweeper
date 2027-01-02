@@ -99,6 +99,8 @@ Run the narrowest relevant check locally. [CI](.github/workflows/ci.yml) runs th
 
 Follow [Add a detector](docs/adding-a-detector.md) for the usual layout and how to add a separate reader. Use declared or shared measurement fields for detector facts, never identities. Keep message text in `content`, which the sweep drops by default. A sync word alone is `measured` at best; `decoded` needs a check that noise passes less than once in a million recordings.
 
+Show a leftover beside a stronger signal as unknown unless the evidence shows that it belongs to that signal. Overlap in time or frequency alone does not. Extra unknown rows are acceptable. A hidden real channel is not.
+
 ## Decoding and retention policy
 
 These rules govern private `listen` and `harvest --retain`. Default `sweep` stays unchanged (types, counts and measurements only).
