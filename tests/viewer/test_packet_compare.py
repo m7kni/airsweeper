@@ -404,3 +404,212 @@ def test_device_sequence_scopes_candidates_before_paging(
         if "FROM event e JOIN recording r" in sql and "ORDER BY abs(extract" in sql
     ]
     assert len(event_queries) == 1
+
+
+def test_inmarsat_sequence_uses_zero_based_packet_counts(world: World) -> None:
+    parties = [
+        {"scheme": "inmarsat-mes", "value": "EX-MES1", "role": "receiver"},
+        {"scheme": "inmarsat-les", "value": "1:4", "role": "sender"},
+    ]
+
+    # Complete 3-packet message heard by two receivers: packets 0..2 end at index 2.
+    first_rx = data.Recording("inm-complete-a", "EX-Inm-A", data.EMPTY_HOUR, data.SENSOR)
+    second_rx = data.Recording("inm-complete-b", "EX-Inm-B", data.EMPTY_HOUR, data.SENSOR)
+    for rec, second in ((first_rx, 10), (second_rx, 10.5)):
+        rec.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 42,
+                "number_of_packets": 3,
+                "last_count": 64,
+                "packet_numbers": [0, 1, 2],
+                "packet_number": 2,
+                "packet_sequence_number": 2,
+                "sequence": 2,
+            },
+            parties=parties,
+        )
+    # Single-packet complete message (index 0 of 1) and unspecified count with non-zero last_count
+    # (octet length in last packet, not a packet total).
+    for rec, second in ((first_rx, 20), (second_rx, 20.5)):
+        rec.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 43,
+                "number_of_packets": 1,
+                "last_count": 32,
+                "packet_numbers": [0],
+                "packet_number": 0,
+                "packet_sequence_number": 0,
+                "sequence": 0,
+            },
+            parties=parties,
+        )
+        rec.heard(
+            "inmarsat-c",
+            second + 10,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 44,
+                "number_of_packets": 0,
+                "last_count": 64,
+                "packet_numbers": [0],
+                "packet_number": 0,
+                "packet_sequence_number": 0,
+                "sequence": 0,
+            },
+            parties=parties,
+        )
+    load(world, first_rx)
+    load(world, second_rx)
+    client = world.browser()
+    a_keys = _keys(world, "EX-Inm-A", "inmarsat-c")
+    assert len(a_keys) == 3
+
+    complete = _item(client, a_keys[0][0], a_keys[0][1])["sequence"]
+    assert complete is not None
+    assert complete["field"] == "message_reference_number"
+    assert [entry["position"] for entry in complete["entries"]] == [2, 2]
+    assert complete["gaps"] == []
+
+    single = _item(client, a_keys[1][0], a_keys[1][1])["sequence"]
+    assert single is not None
+    assert [entry["position"] for entry in single["entries"]] == [0, 0]
+    assert single["gaps"] == []
+
+    unspecified = _item(client, a_keys[2][0], a_keys[2][1])["sequence"]
+    assert unspecified is not None
+    assert [entry["position"] for entry in unspecified["entries"]] == [0, 0]
+    assert unspecified["gaps"] == []
+
+    # Incomplete 3-packet messages still flag genuine interior and trailing zero-based gaps.
+    incomplete = data.Recording(
+        "inm-incomplete", "EX-Inm-Inc", data.EMPTY_HOUR + timedelta(minutes=10), data.SENSOR
+    )
+    for second, pos in ((1, 0), (2, 2)):
+        incomplete.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 51,
+                "number_of_packets": 3,
+                "packet_sequence_number": pos,
+            },
+            parties=parties,
+        )
+    for second in (10, 11):
+        incomplete.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 52,
+                "number_of_packets": 3,
+                "packet_sequence_number": 0,
+            },
+            parties=parties,
+        )
+    for second, pos in ((20, 0), (21, 1)):
+        incomplete.heard(
+            "inmarsat-c",
+            second,
+            decoded={
+                "variant": "message",
+                "message_reference_number": 53,
+                "number_of_packets": 3,
+                "packet_sequence_number": pos,
+            },
+            parties=parties,
+        )
+    load(world, incomplete)
+    inc_keys = _keys(world, "EX-Inm-Inc", "inmarsat-c")
+    assert len(inc_keys) == 6
+
+    middle_gap = _item(client, inc_keys[0][0], inc_keys[0][1])["sequence"]
+    assert middle_gap is not None
+    assert [entry["position"] for entry in middle_gap["entries"]] == [0, 2]
+    assert middle_gap["gaps"] == [{"after": 0, "before": 2, "missing": [1]}]
+
+    two_trailing = _item(client, inc_keys[2][0], inc_keys[2][1])["sequence"]
+    assert two_trailing is not None
+    assert [entry["position"] for entry in two_trailing["entries"]] == [0, 0]
+    assert two_trailing["gaps"] == [{"after": 0, "before": None, "missing": [1, 2]}]
+
+    one_trailing = _item(client, inc_keys[4][0], inc_keys[4][1])["sequence"]
+    assert one_trailing is not None
+    assert [entry["position"] for entry in one_trailing["entries"]] == [0, 1]
+    assert one_trailing["gaps"] == [{"after": 1, "before": None, "missing": [2]}]
+
+
+def test_sequence_totals_distinguish_counts_from_final_indices(world: World) -> None:
+    rec = data.Recording("seq-bounds", "EX-Seq-Bounds", data.EMPTY_HOUR, data.SENSOR)
+    party = [{"scheme": "example", "value": "EX-DEV1", "role": "device"}]
+    # 1-based count: parts 1 and 2 of 3 still miss part 3.
+    for second, part in ((1, 1), (2, 2)):
+        rec.heard(
+            "x3d",
+            second,
+            decoded={"type": "Standard", "msg_id": 101, "part": part, "parts": 3},
+            parties=party,
+        )
+    # 1-based complete count: parts 1, 2, 3 of 3 have no gaps.
+    for second, part in ((10, 1), (11, 2), (12, 3)):
+        rec.heard(
+            "x3d",
+            second,
+            decoded={"type": "Standard", "msg_id": 102, "part": part, "parts": 3},
+            parties=party,
+        )
+    # Observed 0-based count: segments 0 and 1 of 3 miss only 2, not 3.
+    for second, segment in ((20, 0), (21, 1)):
+        rec.heard(
+            "x3d",
+            second,
+            decoded={"type": "Standard", "msg_id": 103, "segment": segment, "blocks": 3},
+            parties=party,
+        )
+    # Explicit final index (not a count): ORBCOMM 0-based part 0, 1 with last=2 misses [2],
+    # and complete 0, 1, 2 with last=2 has no gap; boolean last flag is ignored.
+    for second, part, last in ((30, 0, 2), (31, 1, 2)):
+        rec.heard(
+            "orbcomm",
+            second,
+            decoded={"variant": "message", "message_id": 201, "part": part, "last": last},
+        )
+    for second, part in ((40, 0), (41, 1), (42, 2)):
+        rec.heard(
+            "orbcomm",
+            second,
+            decoded={"variant": "message", "message_id": 202, "part": part, "last": 2},
+        )
+    for second, part, last in ((50, 0, False), (51, 1, True)):
+        rec.heard(
+            "orbcomm",
+            second,
+            decoded={"variant": "message", "message_id": 203, "part": part, "last": last},
+        )
+    load(world, rec)
+    client = world.browser()
+
+    x3d_keys = _keys(world, "EX-Seq-Bounds", "x3d")
+    assert len(x3d_keys) == 7
+    assert _item(client, x3d_keys[0][0], x3d_keys[0][1])["sequence"]["gaps"] == [
+        {"after": 2, "before": None, "missing": [3]}
+    ]
+    assert _item(client, x3d_keys[2][0], x3d_keys[2][1])["sequence"]["gaps"] == []
+    assert _item(client, x3d_keys[5][0], x3d_keys[5][1])["sequence"]["gaps"] == [
+        {"after": 1, "before": None, "missing": [2]}
+    ]
+
+    orb_keys = _keys(world, "EX-Seq-Bounds", "orbcomm")
+    assert len(orb_keys) == 7
+    assert _item(client, orb_keys[0][0], orb_keys[0][1])["sequence"]["gaps"] == [
+        {"after": 1, "before": None, "missing": [2]}
+    ]
+    assert _item(client, orb_keys[2][0], orb_keys[2][1])["sequence"]["gaps"] == []
+    assert _item(client, orb_keys[5][0], orb_keys[5][1])["sequence"]["gaps"] == []

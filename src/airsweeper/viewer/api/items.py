@@ -1277,13 +1277,15 @@ _SEQUENCE_ROLE = {
     "address-2": 5,
 }
 # Each entry names one correlation field, its readable label and the fields that give the
-# position, total count and device that scopes it. The first field with a scalar value wins.
+# position, packet count, final index and device that scopes it. The first field with a scalar
+# value wins.
 _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
     {
         "field": "packet_id",
         "label": "Packet ID",
         "position": (),
-        "total": (),
+        "count": (),
+        "final": (),
         "device": ("source", "device", "address"),
         "position_label": "Hop",
         "hop": True,
@@ -1292,7 +1294,8 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "fcnt",
         "label": "Frame counter",
         "position": ("fcnt",),
-        "total": (),
+        "count": (),
+        "final": (),
         "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
         "position_label": "Frame counter",
         "same_value": False,
@@ -1301,7 +1304,8 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "frame_counter",
         "label": "Frame counter",
         "position": ("frame_counter",),
-        "total": (),
+        "count": (),
+        "final": (),
         "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
         "position_label": "Frame counter",
         "same_value": False,
@@ -1310,7 +1314,8 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "counter",
         "label": "Counter",
         "position": ("counter",),
-        "total": (),
+        "count": (),
+        "final": (),
         "device": ("source", "device", "address", "adva", "sender", "device_address", "dev_addr"),
         "position_label": "Counter",
         "same_value": False,
@@ -1319,7 +1324,9 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "message_reference_number",
         "label": "Message reference",
         "position": ("packet_sequence_number", "packet_number", "sequence", "block"),
-        "total": ("number_of_packets", "frame_2_count", "last_count", "blocks"),
+        "count": ("number_of_packets", "blocks"),
+        "final": (),
+        "start": 0,
         "device": (),
         "position_label": "Block",
     },
@@ -1327,7 +1334,9 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "message_id",
         "label": "Message ID",
         "position": ("part", "packet_number", "packet_sequence_number", "sequence"),
-        "total": ("last", "number_of_packets"),
+        "count": ("number_of_packets",),
+        "final": ("last",),
+        "start": 1,
         "device": (),
         "position_label": "Part",
     },
@@ -1335,11 +1344,19 @@ _SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
         "field": "msg_id",
         "label": "Message ID",
         "position": ("part", "segment", "block", "sequence"),
-        "total": ("blocks", "total", "parts", "number_of_packets"),
+        "count": ("blocks", "total", "parts", "number_of_packets"),
+        "final": (),
+        "start": 1,
         "device": (),
         "position_label": "Block",
     },
 )
+# First valid position index for zero-based sequence protocols. Count fields end at
+# start + count - 1, whereas final-index fields already name the last valid position.
+_SEQUENCE_START: dict[tuple[str, str], int] = {
+    ("inmarsat-c", "message_reference_number"): 0,
+    ("orbcomm", "message_id"): 0,
+}
 _COUNTER_FIELDS = frozenset({"fcnt", "frame_counter", "counter"})
 # Counter widths per protocol. A drop is read as rollover only when the modular step is less
 # than half the range; a larger drop, or a counter of unknown width, is a reset, not a gap.
@@ -1556,11 +1573,21 @@ def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
     return None
 
 
-def _sequence_total(spec: dict[str, Any], get: Any) -> int | None:
-    for name in spec["total"]:
+def _sequence_end(
+    spec: dict[str, Any], protocol: str, get: Any, positions: list[int]
+) -> int | None:
+    """Last valid position index for this sequence, respecting zero-based counts."""
+    start = _SEQUENCE_START.get((protocol, spec["field"]), spec.get("start", 1))
+    if 0 in positions:
+        start = 0
+    for name in spec["final"]:
+        value = _scalar(get(name))
+        if isinstance(value, int) and not isinstance(value, bool) and value >= start:
+            return value
+    for name in spec["count"]:
         value = _scalar(get(name))
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
+            return start + value - 1
     return None
 
 
@@ -1731,10 +1758,12 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
         return None
     positions = sorted({one["position"] for one in entries if one["position"] is not None})
     gaps = _sequence_gaps(spec, row["protocol"], entries)
-    total = _sequence_total(spec, lambda name: _field_scalar(item.row["fields"], name))
-    if total and positions and max(positions) < total:
+    end = _sequence_end(
+        spec, row["protocol"], lambda name: _field_scalar(item.row["fields"], name), positions
+    )
+    if end is not None and positions and max(positions) < end:
         after = max(positions)
-        missing = list(range(after + 1, min(total, after + 100) + 1))
+        missing = list(range(after + 1, min(end, after + 100) + 1))
         if missing:
             gaps.append({"after": after, "before": None, "missing": missing})
     return {
