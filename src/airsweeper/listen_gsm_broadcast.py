@@ -405,8 +405,15 @@ def search_gsm_broadcast(iq: _IQ, rate: int, centre_hz: float) -> tuple[float, B
                 found = fields
                 delay_out = delay
             elif fields.get("bsic") == found.get("bsic"):
+                if "neighbour_arfcn" in fields:
+                    found["neighbour_arfcn"] = sorted(
+                        {*found.get("neighbour_arfcn", ()), *fields["neighbour_arfcn"]}
+                    )
                 for key, value in fields.items():
-                    if key not in ("frame_number", "bsic", "arfcn") and key not in found:
+                    if (
+                        key not in ("frame_number", "bsic", "arfcn", "neighbour_arfcn")
+                        and key not in found
+                    ):
                         found.update({key: value})
     if found is None:
         return None

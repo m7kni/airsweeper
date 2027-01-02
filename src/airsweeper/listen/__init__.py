@@ -522,7 +522,7 @@ def rds_with_checks(
         blocks, (good, bad) = broadcast.blocks_with_checks(iq[first : first + size], rate)
         passed += good
         failed += bad
-        service = broadcast.metadata(blocks, include_text=include_text, public_fields=False)
+        service = broadcast.metadata(blocks, include_text=include_text)
         if not service:
             continue
         fields = {"type": "rds", "blocks": len(blocks), **service}

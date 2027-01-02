@@ -43,8 +43,18 @@ def test_rds_checks_count_complete_words_once(monkeypatch, tmp_path):
     assert checks == (88, 2)
     assert rows[0][1] == {**damaged[0][1], "blocks": 90}
     assert damaged[0][1]["blocks"] == 88
-    # The private listen path keeps public fields out of RDS output.
-    assert set(damaged[0][1]) == {"type", "blocks", "pi", "pty"}
+    assert set(damaged[0][1]) == {
+        "type",
+        "blocks",
+        "pi",
+        "pty",
+        "tp",
+        "ta",
+        "ms",
+        "station",
+        "di",
+    }
+    assert damaged[0][1]["station"] == "TEST FM1" and damaged[0][1]["ms"] is True
     cut = Cut(
         tmp_path / "test",
         datetime(2026, 1, 1, tzinfo=UTC),
