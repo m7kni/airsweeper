@@ -394,9 +394,7 @@ def test_ble_harvest_keeps_decoded_certainty_and_good_frames_across_windows(tmp_
     folder = tmp_path / "recordings"
     meta = write_scene(folder, "ble-windows", iq, hz, rate)
     requests = parse([f"{hz}:1000000:packet-ble-adv"])
-    work = decode.Work(
-        folder / "ble-windows.sigmf-meta", meta, requests, 0, False, tmp_path, False
-    )
+    work = decode.Work(folder / "ble-windows.sigmf-meta", meta, requests, 0, False, tmp_path, False)
     with patch.object(telemetry, "start") as start:
         rows, errors, _, _ = decode.scan(work, None)
     assert not errors

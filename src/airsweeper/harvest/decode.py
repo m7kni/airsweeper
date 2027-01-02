@@ -1930,9 +1930,7 @@ def _scan(
                         decoded_frames = (
                             0
                             if measured
-                            else sum(
-                                1 for kind, item in accepted if _decoded_frame(kind, item)
-                            )
+                            else sum(1 for kind, item in accepted if _decoded_frame(kind, item))
                         )
                         row.good_frames += decoded_frames
                         row.certainty = max(
