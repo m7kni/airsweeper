@@ -313,6 +313,10 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | 406 MHz emergency beacon | good | synthetic recordings | - | A burst from an emergency beacon on a ship, aircraft or person, for rescue satellites. |
 | Second-generation 406 MHz beacon | not measured | nothing | - | A spread-spectrum emergency beacon burst with a checked codeword. |
 | Inmarsat-C | good | synthetic recordings | - | Text messages and safety notices from a satellite to ships and vehicles. |
+| Inmarsat Aero at 600 bit/s | good | synthetic recordings | - | Aircraft messages by satellite at 600 bit/s. |
+| Inmarsat Aero at 1200 bit/s | good | synthetic recordings | - | Aircraft messages by satellite at 1200 bit/s. |
+| Inmarsat Aero at 10,500 bit/s | good | synthetic recordings | - | Aircraft messages by satellite at 10,500 bit/s. |
+| Inmarsat Aero C-channel at 8,400 bit/s | good | synthetic recordings | - | Aircraft voice call signalling by satellite at 8,400 bit/s. |
 | Iridium | good | synthetic recordings | - | Short bursts from Iridium satellite phones and the satellites that serve them. |
 | Weather satellite picture (LRPT) | good | synthetic recordings | - | Digital pictures of the Earth from a Meteor-M weather satellite as it passes over. |
 
@@ -453,7 +457,7 @@ NR reports an interval only when the gap repeats and accounts for most of the ob
 | HRPT | Reception usually needs a directional aerial that follows the satellite. | Full-quality weather satellite pictures near 1.7 GHz. |
 | iDEN | The mobile network checks do not cover iDEN signalling. | An older trunked phone and radio system. |
 | ILS marker beacon | The beam points upwards. The ILS check looks for guidance tones, not the marker’s keyed tone. | A beam at 75 MHz that aircraft pass over on approach. |
-| Inmarsat Aero | The sweep does not demodulate Aero. An explicit 1200 bit/s channel reader can count checked signal units with the file-only SatDump adapter. | Aircraft messages by satellite. |
+| Inmarsat Aero | Scans name Aero by bit rate (600, 1200, 10,500 and 8,400 bit/s) with the file-only SatDump adapter; this generic parent is kept only for older records. | Aircraft messages by satellite. |
 | Inmarsat BGAN | The Inmarsat-C check does not identify BGAN frames on the same band. | Satellite internet at 1.5 GHz. |
 | ISDB-T | The digital television checks cover DVB-T and DVB-T2, not ISDB-T. | Terrestrial digital television. |
 | LTE-M | Recognising an LTE carrier does not show whether it carries LTE-M traffic. | Mobile network service for devices, inside an LTE carrier. |

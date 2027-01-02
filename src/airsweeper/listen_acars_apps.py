@@ -157,6 +157,21 @@ def adsc_fix(envelope):
                 fix = {"latitude": lat, "longitude": lon}
                 if type(alt) is int and -131072 <= alt <= 131068:
                     fix["altitude_m"] = alt * 0.3048  # ARINC 622 reports feet.
+                timestamp = next(
+                    (
+                        value
+                        for value in (
+                            report.get("timestamp"),
+                            tag.get("timestamp"),
+                            envelope.get("timestamp"),
+                        )
+                        if type(value) in (int, float) and math.isfinite(value)
+                    ),
+                    None,
+                )
+                if timestamp is not None:
+                    fix["time"] = timestamp
+                    fix["timestamp"] = timestamp
                 return fix
     return {}
 

@@ -190,3 +190,29 @@ def test_voice_in_the_beacon_band_is_not_a_beacon() -> None:
     seen = analyse(placed, 406_300_000, 2.0, detectors=OWN)
     assert len(seen) >= 3
     assert _surest(seen) < Certainty.MEASURED
+
+
+@pytest.mark.parametrize(
+    "type_id",
+    [
+        "inmarsat-aero-600",
+        "inmarsat-aero-1200",
+        "inmarsat-aero-10500",
+        "inmarsat-aero-8400",
+    ],
+)
+def test_aero_rates_are_named_by_rate(type_id: str) -> None:
+    assert_named(type_id, Certainty.MEASURED, detectors=("aero",), rate_hz=600_000)
+
+
+def test_aero_detector_does_not_name_other_carriers_or_noise() -> None:
+    every = generators()
+    places = [
+        Placement(every["inmarsat-c"], 1_540_000_000, 20.0),
+        Placement(every["iridium"], 1_540_000_000, 20.0),
+    ]
+    seen = analyse(places, 1_540_000_000, 4.5, detectors=("aero",), rate_hz=600_000)
+    assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-1200"))]
+    assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-600"))]
+    assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-10500"))]
+    assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-8400"))]

@@ -67,6 +67,12 @@ FIELDS = frozenset(
     phase_corrected_words address_corrected payload_checked payload_crc_present
     modulation symbol_rate deviation_hz occupied_hz line_hz sync layout frame_bits repeat_seconds
     group_id factor coding_rate profile_hint
+    bit_rate channel_type aircraft_address ground_station flight flight_id call_details binary
+    announcement time timestamp registration label block_id ack more application mode
+    header_hex header_size text_encoding station satellite les_id mes_id mes_id_hex
+    logical_channel message_reference_number number_of_packets sub_address direction service
+    service_name downlink_mhz address_hex shape area latitude longitude altitude_m position_format
+    request clearance cpdlc_message arinc622 parties text_encoding
     decoder decoder_version radio
     """.split()  # noqa: SIM905 - easier to read
 )

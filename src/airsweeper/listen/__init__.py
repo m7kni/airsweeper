@@ -292,7 +292,10 @@ def _reader_revision(mode: str) -> int | str | None:
     if mode in (
         "orbcomm",
         "inmarsat-c",
+        "inmarsat-aero-600",
         "inmarsat-aero-1200",
+        "inmarsat-aero-10500",
+        "inmarsat-aero-8400",
         "lrpt",
         "hrpt",
     ):
@@ -754,13 +757,23 @@ def decode_channel(
                         "mode-s",
                         "uat",
                         "dumphfdl",
+                        "inmarsat-aero-600",
                         "inmarsat-aero-1200",
+                        "inmarsat-aero-10500",
+                        "inmarsat-aero-8400",
                     )
                     and "latitude" in fields
                 ):
                     format_ = (
                         fields.get("position_format") or mode
-                        if mode in ("dumphfdl", "inmarsat-aero-1200")
+                        if mode
+                        in (
+                            "dumphfdl",
+                            "inmarsat-aero-600",
+                            "inmarsat-aero-1200",
+                            "inmarsat-aero-10500",
+                            "inmarsat-aero-8400",
+                        )
                         else mode
                     )
                     positions.append(_packet_position(row, format_, fields))

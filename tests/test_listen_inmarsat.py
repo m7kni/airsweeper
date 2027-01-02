@@ -611,3 +611,145 @@ def test_egc_multipacket_continues_across_frames():
     assert rows2[0]["text"] == "PART ONE PART TWO"
     assert rows2[0]["packet_numbers"] == [1, 2]
     assert rows2[0]["frame_hex"] == (first + second).hex()
+
+
+def _iq_frames(seed, frames, *, prefix=419):
+    rng = np.random.default_rng(seed)
+    sps = RATE // 1200
+    pulse = rrc_taps(sps, 0.6, span=16)
+    pulse /= np.linalg.norm(pulse)
+    rows = np.concatenate([_wire(frame) for frame in frames])
+    wire = np.r_[rng.choice((-1, 1), prefix), rows, rng.choice((-1, 1), 317)]
+    samples = np.pad(shape(wire, sps, pulse), (7, 0))
+    t = np.arange(len(samples)) / RATE
+    samples = samples * np.exp(2j * np.pi * (167 * t + 0.37 * t**2) + 1.1j * seed)
+    sigma = np.sqrt(0.5 * 10 ** (-1 / 10))
+    noise = sigma * (rng.standard_normal(len(t)) + 1j * rng.standard_normal(len(t)))
+    return (samples + noise).astype("c8")
+
+
+def _announcement(
+    logical_channel=7,
+    count=2,
+    presentation=0,
+    *,
+    mes_id=b"\x12\x34\x56",
+    sat_les=0x44,
+    service=0,
+):
+    body = (
+        mes_id
+        + bytes((sat_les, 0x20, 0xD0, service << 4, logical_channel))
+        + bytes((0, 0, 1, 0, presentation, count, 1))
+    )
+    return _packet(bytes((0x81, len(body) + 2)) + body)
+
+
+def _message(logical_channel, sequence, payload, *, sat_les=0x44):
+    body = bytes((sat_les, logical_channel, sequence)) + payload
+    return _packet(bytes((0xAA, len(body) + 2)) + body)
+
+
+def test_single_ship_message_joins_across_frames_and_links_announcement():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    rows = list(listen_space.signalling(first + second, "inmarsat-c"))
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    row = messages[0]
+    assert row["text"] == "PART ONE PART TWO"
+    assert row["packet_numbers"] == [0, 1]
+    assert row["mes_id_hex"] == "123456"
+    assert row["announcement"]["message_reference_number"] == 1
+    assert row["parties"] == [
+        {"role": "receiver", "scheme": "inmarsat-mes", "value": "123456"},
+        {"role": "sender", "scheme": "inmarsat-les", "value": "1:4"},
+    ]
+    assert "incomplete" not in row
+    assert row["frame_hex"] == (_message(7, 0, b"PART ONE ") + _message(7, 1, b"PART TWO")).hex()
+
+
+def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():
+    packets = (
+        _bulletin()
+        + _message(7, 0, bytes((0x14, 0x01)))
+        + _message(7, 1, bytes((0x12, 0x12, 0x18)))
+    )
+    announcement = _announcement(presentation=6)
+    frame = (packets + announcement).ljust(640, b"\0")
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["text"] == "HELLO"
+    assert message["text_encoding"] == "ita2"
+    assert message["mes_id_hex"] == "123456"
+    assert message["packet_numbers"] == [0, 1]
+
+
+def test_single_ship_missing_part_is_marked_incomplete():
+    frame = (
+        _bulletin() + _announcement(count=3) + _message(7, 0, b"ONE ") + _message(7, 2, b"THREE")
+    ).ljust(640, b"\0")
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["packet_numbers"] == [0, 2]
+    assert message["incomplete"] is True
+    assert message["payload_state"] == "incomplete"
+    assert message["payload_reason"] == "missing message packet"
+    assert message["frame_hex"] == (_message(7, 0, b"ONE ") + _message(7, 2, b"THREE")).hex()
+
+
+def test_single_ship_bad_checksum_is_skipped_and_rest_is_incomplete():
+    damaged = bytearray(_message(7, 1, b"TWO"))
+    damaged[4] ^= 0x01
+    frame = (_bulletin() + _announcement(count=2) + _message(7, 0, b"ONE ") + bytes(damaged)).ljust(
+        640, b"\0"
+    )
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    assert messages[0]["packet_numbers"] == [0]
+    assert messages[0]["incomplete"] is True
+    assert messages[0]["payload_reason"] == "missing message packet"
+
+
+def test_single_ship_binary_keeps_clear_headers_and_payload():
+    payload = bytes((0x00, 0x01, 0x02, 0x03))
+    frame = (_bulletin() + _announcement(count=1, presentation=7) + _message(7, 0, payload)).ljust(
+        640, b"\0"
+    )
+    rows = list(listen_space.signalling(frame, "inmarsat-c"))
+    message = next(row for row in rows if row["variant"] == "message")
+    assert message["presentation"] == 7 and message["binary"] is True
+    assert "text" not in message
+    assert message["payload_hex"] == payload.hex()
+    assert message["mes_id_hex"] == "123456" and message["logical_channel"] == 7
+    assert message["frame_hex"] == _message(7, 0, payload).hex()
+
+
+def test_strong_and_weak_inmarsat_c_readings_give_the_same_fields():
+    frame = (
+        _bulletin() + _announcement(count=2) + _message(7, 0, b"HELLO ") + _message(7, 1, b"WORLD")
+    ).ljust(640, b"\0")
+    strong = list(listen_space.signalling(frame, "inmarsat-c"))
+    weak = [row for _, _, row in listen_inmarsat.read(_iq(2, frame), RATE)]
+    assert len(strong) == len(weak) == 3
+    for expected, actual in zip(strong, weak, strict=True):
+        for key in ("timing", "time_window_s", "duration_s"):
+            actual.pop(key)
+        assert actual == expected
+    message = next(row for row in weak if row["variant"] == "message")
+    assert message["text"] == "HELLO WORLD"
+    assert message["mes_id_hex"] == "123456"
+
+
+def test_strong_and_weak_inmarsat_c_join_across_frames():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    strong = list(listen_space.signalling(first + second, "inmarsat-c"))
+    weak = [row for _, _, row in listen_inmarsat.read(_iq_frames(2, [first, second]), RATE)]
+    strong_messages = [row for row in strong if row["variant"] == "message"]
+    weak_messages = [row for row in weak if row["variant"] == "message"]
+    assert len(strong_messages) == len(weak_messages) == 1
+    for key in ("timing", "time_window_s", "duration_s"):
+        weak_messages[0].pop(key)
+    assert weak_messages[0] == strong_messages[0]

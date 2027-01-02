@@ -208,7 +208,7 @@ def test_aero_cli_uses_file_adapter_and_saves_checked_units(
 ):
     assert cli.main(["listen", "modes"]) == 0
     supported = capsys.readouterr().out.split()
-    assert MODE in supported and "inmarsat-aero-600" not in supported
+    assert set(listen_aero.MODES) <= set(supported)
     decoded, positions, raw = _listen_cli(tmp_path, monkeypatch, _wave())
     assert len(decoded) == 2 and not positions
     assert {row["frame_hex"] for row in decoded} == {FIRST.hex(), SECOND.hex()}
@@ -304,7 +304,10 @@ def test_aero_acars_and_adsc_persist_through_listen_cli(tmp_path, monkeypatch):
     assert last["arinc622"] == envelope
     assert last["latitude"] == -0.5 and last["longitude"] == 0.25
     assert last["altitude_m"] == pytest.approx(121.92)
-    assert last["parties"] == [{"role": "receiver", "scheme": "registration", "value": "TEST1A"}]
+    assert last["parties"] == [
+        {"role": "receiver", "scheme": "registration", "value": "TEST1A"},
+        {"role": "sender", "scheme": "ground-station", "value": "TEST"},
+    ]
     assert positions == [("aero", -0.5, 0.25)]
 
 
@@ -478,8 +481,8 @@ def test_invented_noise_is_not_checked_signalling():
 
 
 def test_other_rates_are_not_supported():
-    with pytest.raises(ValueError, match="only 1200 bit/s"):
-        count_signal_units(BytesIO(FIRST), bit_rate=600)
+    with pytest.raises(ValueError, match="unsupported Aero bit rate"):
+        count_signal_units(BytesIO(FIRST), bit_rate=2400)
 
 
 def test_aero_opaque_payload_withholds_every_fragment(tmp_path, monkeypatch):
@@ -542,3 +545,190 @@ def test_aero_incomplete_fragments_do_not_decode_text(tmp_path, damage):
     assert all("text" not in row for row in invalid)
     assert all("incomplete" not in row for row in valid)
     assert valid[-1]["text"] == "CLEAR MESSAGE AFTER"
+
+
+@pytest.mark.parametrize(
+    ("mode", "rate"),
+    [
+        ("inmarsat-aero-600", 600),
+        ("inmarsat-aero-1200", 1_200),
+        ("inmarsat-aero-10500", 10_500),
+    ],
+)
+def test_each_aero_rate_keeps_checked_units(tmp_path, mode, rate):
+    damaged = b"!" + FIRST[1:]
+    (tmp_path / "units.frm").write_bytes(FIRST + damaged + SECOND)
+    rows = list(listen_aero.parse_output(tmp_path, mode=mode))
+    assert [row["frame_hex"] for row in rows] == [FIRST.hex(), SECOND.hex()]
+    assert all(row["bit_rate"] == rate for row in rows)
+    assert all(row["direction"] == "downlink" and row["channel_type"] for row in rows)
+    assert all("aircraft_address" not in row for row in rows)
+
+
+def test_aero_aircraft_address_is_kept_across_rates(tmp_path):
+    units = _user_data_units(_acars_payload("INVENTED TEXT", registration="TEST1A"))
+    for mode, rate in (
+        ("inmarsat-aero-600", 600),
+        ("inmarsat-aero-1200", 1_200),
+        ("inmarsat-aero-10500", 10_500),
+    ):
+        folder = tmp_path / mode
+        folder.mkdir()
+        (folder / "units.frm").write_bytes(b"".join(units))
+        rows = list(listen_aero.parse_output(folder, mode=mode))
+        assert len(rows) == len(units)
+        assert all(row["aircraft_address"] == "123456" for row in rows)
+        assert all(row["frame_hex"] for row in rows)
+        assert all(row["bit_rate"] == rate for row in rows)
+
+
+def test_aero_c_channel_keeps_signalling_and_call_details(tmp_path):
+    units = [
+        _wire(bytes([0x31]) + bytes(9)),
+        _wire(bytes([0x60]) + bytes(9)),
+        _wire(bytes([0x01]) + bytes(9)),
+    ]
+    voice = bytes(range(256)) + bytes(44)
+    record = b"".join(units) + voice
+    assert len(record) == 336
+    (tmp_path / "c.frm").write_bytes(record)
+    rows = list(listen_aero.parse_output(tmp_path, mode="inmarsat-aero-8400"))
+    assert [row["frame_hex"] for row in rows] == [unit.hex() for unit in units]
+    assert all(row["bit_rate"] == 8_400 for row in rows)
+    assert all(row["channel_type"] == "C" for row in rows)
+    assert all(row["call_details"]["packet_type"] == row["packet_type"] for row in rows)
+    assert all(row["call_details"]["signalling"] == row["packet_name"] for row in rows)
+    assert all("audio" not in row and "voice" not in row for row in rows)
+
+
+def test_aero_c_channel_skips_a_bad_checksum(tmp_path):
+    good = [
+        _wire(bytes([0x31]) + bytes(9)),
+        _wire(bytes([0x60]) + bytes(9)),
+        _wire(bytes([0x01]) + bytes(9)),
+    ]
+    bad = b"!" + good[1][1:]
+    record = good[0] + bad + good[2] + bytes(300)
+    (tmp_path / "c.frm").write_bytes(record)
+    rows = list(listen_aero.parse_output(tmp_path, mode="inmarsat-aero-8400"))
+    assert [row["frame_hex"] for row in rows] == [good[0].hex(), good[2].hex()]
+
+
+def test_aero_missing_final_acars_block_is_marked_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    units = _user_data_units(_acars_payload("INVENTED FIRST PART", block="A", more=True))
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    finals = [row for row in rows if "block_id" in row]
+    assert finals and all(row["incomplete"] is True for row in finals)
+    assert all(row["payload_state"] == "incomplete" for row in finals)
+
+
+def test_aero_ads_c_time_and_cpdlc_clearance(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    units = _user_data_units(_acars_payload(text))
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    adsc = {
+        "err": False,
+        "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400, "timestamp": 1234.5}}],
+    }
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope})
+    rows = list(listen_aero.parse_output(tmp_path))
+    last = rows[-1]
+    assert last["time"] == 1234.5 and last["timestamp"] == 1234.5
+    assert last["ground_station"] == "TEST"
+
+    cpdlc_text = "TEST.AT1.TEST01"
+    cpdlc_units = _user_data_units(_acars_payload(cpdlc_text, label="BA"))
+    (tmp_path / "units.frm").write_bytes(b"".join(cpdlc_units))
+    cpdlc = {"err": False, "header": {"msg_id": 2}, "msg_elements": [{"dM0": None}]}
+    cpdlc_envelope = {
+        "msg_type": "fans1a_cpdlc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "cpdlc": cpdlc,
+    }
+    _install_helper(tmp_path, "BA", cpdlc_text, {"arinc622": cpdlc_envelope})
+    cpdlc_rows = list(listen_aero.parse_output(tmp_path))
+    assert cpdlc_rows[-1]["application"] == "cpdlc"
+    assert cpdlc_rows[-1]["clearance"] == cpdlc["msg_elements"]
+    assert cpdlc_rows[-1]["cpdlc_message"] == cpdlc["msg_elements"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Aero uses the Linux offline sandbox")
+@pytest.mark.parametrize(
+    ("mode", "pipeline", "rate"),
+    [
+        ("inmarsat-aero-600", "inmarsat_aero_6", 600),
+        ("inmarsat-aero-1200", "inmarsat_aero_12", 1_200),
+        ("inmarsat-aero-10500", "inmarsat_aero_105", 10_500),
+        ("inmarsat-aero-8400", "inmarsat_aero_84", 8_400),
+    ],
+)
+def test_aero_cli_uses_the_pipeline_for_each_rate(tmp_path, monkeypatch, mode, pipeline, rate):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    if rate == 8_400:
+        units = [
+            _wire(bytes([0x31]) + bytes(9)),
+            _wire(bytes([0x60]) + bytes(9)),
+            _wire(bytes([0x01]) + bytes(9)),
+        ]
+        content = b"".join(units) + bytes(300)
+    else:
+        units = [FIRST, SECOND]
+        content = b"".join(units)
+    _tool(
+        tmp_path,
+        "satframe",
+        f"""import sys
+from pathlib import Path
+assert sys.argv[1:] == [{pipeline!r}]
+assert Path('in.f32').stat().st_size > 0
+Path('frame.frm').write_bytes({content!r})
+""",
+    )
+    monkeypatch.delenv("AIRSWEEPER_DMR_KEYRING", raising=False)
+    write_scene(tmp_path / "recordings", "invented", _wave(), HZ, 50_000)
+    db = tmp_path / "result.db"
+    assert (
+        cli.main(
+            [
+                "listen",
+                "1500",
+                "--mode",
+                mode,
+                "--data",
+                str(tmp_path),
+                "--out",
+                str(tmp_path / "out"),
+                "--database",
+                str(db),
+                "--save-data",
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute(
+            "SELECT protocol,passed,check_kind,fields FROM messages ORDER BY id"
+        ).fetchall()
+    assert len(rows) == len(units)
+    assert all(
+        (protocol, passed, check) == (mode, 1, "Aero signal unit CRC-16")
+        for protocol, passed, check, _ in rows
+    )
+    decoded = [json.loads(fields)["decoded"] for _, _, _, fields in rows]
+    assert [row["frame_hex"] for row in decoded] == [unit.hex() for unit in units]
+    assert all(row["bit_rate"] == rate for row in decoded)
+    if rate == 8_400:
+        assert all(row["channel_type"] == "C" and row["call_details"] for row in decoded)
