@@ -1307,6 +1307,29 @@ def test_saved_channel_names_and_open_suggestions(world: World, client: TestClie
     assert call["suggestion"]["subject"] == "dmr-group::EX-TG-Lamp"
 
 
+def test_scoped_talkgroup_matches_unscoped_suggestion(world: World, client: TestClient) -> None:
+    key = keys(world)["ex-lamp-one.mp3"]
+    unscoped = f"dmr-group::{calls.GROUP}"
+    _open_name(world, unscoped, "EX Lamps")
+    detail = ask(client, key)
+    [call] = [call for call in detail["calls"] if call["key"] == key]
+    scoped = call["to"]["id"]
+    assert scoped == "dmr-group:cc%3A3%40451000000:EX-TG-Lamp"
+
+    def match() -> dict[str, dict[str, Any]]:
+        found = client.get("/api/v1/edits/suggestions", params={"match": [scoped]}).json()
+        return {row["subject"]: row for row in found["suggestions"]}
+
+    assert match()[unscoped]["possible"] == "EX Lamps"
+    change(client, "name", "Scoped lamps", subject=scoped)
+    assert match() == {}
+    change(client, "name", None, subject=scoped, was="Scoped lamps")
+    assert match()[unscoped]["possible"] == "EX Lamps"
+    change(client, "name", "Group lamps", subject=unscoped)
+    assert match()[unscoped]["name"] == "Group lamps"
+    assert match()[unscoped]["possible"] is None
+
+
 def test_channel_names_follow_protocol_aliases(world: World, client: TestClient) -> None:
     made = Recording("ex-aliases", "EX-Receiver-1", calls.SIX, 452_000_000)
     for mode, channel, second, source, talkgroup, name in (

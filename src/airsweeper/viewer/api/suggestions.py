@@ -31,7 +31,17 @@ async def suggestions(request: Request) -> JSONResponse:
     matches = request.query_params.getlist("match")
     if subject is not None and matches:
         raise Problem("bad_target", "Choose one subject or a list of matches.")
-    wanted = [str(ids.Identity.parse(s)) for s in matches]
+    requested = [ids.Identity.parse(s) for s in matches]
+    wanted = [str(one) for one in requested]
+    explicit = set(wanted)
+    # A scoped identity also matches suggestions saved for its unscoped fallback.
+    fallbacks: dict[str, list[str]] = {}
+    for who in requested:
+        if who.scheme != "channel" and who.network:
+            plain = str(ids.Identity(who.scheme, who.value))
+            fallbacks.setdefault(plain, []).append(str(who))
+            if plain not in wanted:
+                wanted.append(plain)
     if subject is not None:
         subject = str(ids.Identity.parse(subject))
     source = request.query_params.get("source", "").strip()
@@ -83,8 +93,15 @@ async def suggestions(request: Request) -> JSONResponse:
             )
             batch = await rows.fetchall()
             if batch:
-                saved.update(await match.names(conn, [row["subject"] for row in batch]))
+                keys = [row["subject"] for row in batch]
+                saved.update(await match.names(conn, keys + wanted if requested else keys))
             for row in batch:
+                if (
+                    row["subject"] in fallbacks
+                    and row["subject"] not in explicit
+                    and all(scoped in saved for scoped in fallbacks[row["subject"]])
+                ):
+                    continue
                 if match.named_subject(saved, row["subject"]):
                     if not matches:
                         continue
