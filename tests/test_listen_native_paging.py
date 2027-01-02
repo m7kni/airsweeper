@@ -421,6 +421,40 @@ def test_flex_checked_address_short_numeric_succeeds():
     assert "_reason" not in item
 
 
+def _numbered_numeric_words(payload):
+    words: list[int | None] = [0] * 88
+    words[0] = paging._flex_sum(2 << 10)
+    words[1] = 0x8000 + 5
+    words[2] = paging._flex_sum(7 << 4 | 5 << 7)  # kind 7, start=5, count=1
+    words[5] = payload
+    return words
+
+
+def test_flex_numbered_numeric_special_display_is_not_checked():
+    special = 0x108E08  # first payload word bit 9 marks special display
+    assert special & (1 << 9)
+    words = _numbered_numeric_words(special)
+    assert list(listen_paging._flex_pages(words, {"routing": "02.017.A"})) == []
+    rows, _ = listen_paging.read_with_partials(_frame(words), RATE, "flex")
+    assert not any(
+        row.get("passed") is True or row.get("decoded", row).get("flags") == "K"
+        for _, _, row in rows
+    )
+
+
+def test_flex_numbered_numeric_without_special_display_decodes():
+    ordinary = 0x108C0A
+    assert not ordinary & (1 << 9)
+    [item] = list(
+        listen_paging._flex_pages(_numbered_numeric_words(ordinary), {"routing": "02.017.A"})
+    )
+    assert (item["type"], item["text"], item["flags"]) == ("NNM", "32", "K")
+    assert "_reason" not in item
+    rows, _ = listen_paging.read(_frame(_numbered_numeric_words(ordinary)), RATE, "flex")
+    [row] = [row for _, check, row in rows if check and row["type"] == "NNM"]
+    assert (row["text"], row["flags"]) == ("32", "K")
+
+
 def test_flex_numeric_vector_before_payload_area_is_not_checked():
     words: list[int | None] = [0] * 88
     words[0] = paging._flex_sum(2 << 10)

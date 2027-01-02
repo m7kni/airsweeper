@@ -674,6 +674,8 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             if not indices or any(index >= len(values) for index in indices):
                 continue
             body = [values[index] for index in indices]
+            if kind == 7 and body[0] is not None and body[0] & (1 << 9):
+                continue  # numbered numeric with special display format
             reason = None
             if None in body:
                 missing = [idx for idx, word in zip(indices, body, strict=True) if word is None]
