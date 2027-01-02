@@ -537,6 +537,7 @@ async def _named(conn: AsyncConnection, match: Match) -> int | None:
     people = {one.party: one for term in match.terms for one in term.people}
     if (
         not _only(given, "identities", "roles", "kinds")
+        or len(match.terms) != 1  # two identity filters must both fit the same item
         or not people
         or any(one.number is None for one in people.values())
         or (await _behind(conn, summaries.PARTIES))[0]

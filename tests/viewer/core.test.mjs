@@ -155,6 +155,9 @@ class Element extends EventTarget {
   focus() {
     if (this.isConnected) focused = this;
   }
+  blur() {
+    if (focused === this) focused = null;
+  }
   showModal() {
     this.open = true;
   }
@@ -180,6 +183,9 @@ Object.assign(document, {
 globalThis.FormData = class {
   constructor(form) {
     this.fields = form.querySelectorAll("input").map((input) => [input.getAttribute("name"), input.value]);
+  }
+  get(name) {
+    return this.fields.find(([key]) => key === name)?.[1] ?? null;
   }
   [Symbol.iterator]() {
     return this.fields[Symbol.iterator]();
@@ -806,6 +812,87 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(notice.textContent, /There is nothing to undo/);
   assert.equal(document.getElementById("toast-status"), announcement);
   assert.match(announcement.textContent, /There is nothing to undo/);
+});
+
+test("calls selector labels scoped talkgroup choices by their network", async (t) => {
+  const { default: screen } = await load("screens/calls.js");
+  const north = {
+    id: "dmr-group:sys%3A72:EX-TG1", scheme: "dmr-group", value: "EX-TG1", network: "sys:72",
+    name: "Shared lamps", stored: null, calls: 1,
+  };
+  const south = {
+    id: "dmr-group:sys%3A73:EX-TG1", scheme: "dmr-group", value: "EX-TG1", network: "sys:73",
+    name: "Shared lamps", stored: null, calls: 1,
+  };
+  const labels = [
+    "Shared lamps (EX-TG1) on DMR (sys:72)",
+    "Shared lamps (EX-TG1) on DMR (sys:73)",
+  ];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = url.split("?")[0];
+    if (path === "/api/v1/calls/choices") {
+      return Response.json({ talkgroups: [north, south], radios: [], types: [{ type: "dmr", title: "DMR", calls: 2 }] });
+    }
+    if (path === "/api/v1/calls/conversations") {
+      return Response.json({
+        read: [], filter: { kinds: ["call"] }, titles: {}, writable: false, items: [], after: null,
+        marker: "example-marker", complete: true, empty: null, captured: true, last_recorded: null,
+        notes: [], indexing: false, state: "exact",
+      });
+    }
+    if (path.endsWith("/count") || path.endsWith("/arrivals")) {
+      return Response.json({ count: 0, state: "exact", after: null });
+    }
+    if (path === "/api/v1/summary/channels") return Response.json({ channels: [] });
+    if (path === "/api/v1/calls/voices") return Response.json({ writable: false });
+    return Response.json({});
+  });
+  const previous = {
+    window: globalThis.window, matchMedia: globalThis.matchMedia, location: globalThis.location,
+    scrollY: globalThis.scrollY, innerHeight: globalThis.innerHeight, scrollTo: globalThis.scrollTo,
+    documentElement: document.documentElement,
+  };
+  globalThis.window = { addEventListener() {} };
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+  globalThis.location = { hash: "#/calls" };
+  globalThis.scrollY = 0;
+  globalThis.innerHeight = 800;
+  globalThis.scrollTo = () => {};
+  document.documentElement = new Element("html");
+  document.documentElement.clientHeight = 800;
+  document.documentElement.scrollHeight = 800;
+  const stop = new AbortController();
+  const view = h("div");
+  const bars = ["top", "strip", "player"].map((id) => h("div", { id }));
+  document.body.replaceChildren(...bars, view);
+  try {
+    screen.render(view, { address: parse("#/calls"), signal: stop.signal, head: () => [], go() {} });
+    const options = () => view.querySelectorAll("option").map((one) => one.textContent).filter((one) => one.includes("Shared lamps"));
+    for (let i = 0; i < 20 && options().length < 2; i++) await settle();
+    assert.deepEqual(options(), labels, "suggestions did not include the network");
+    const input = view.querySelectorAll("input").find((one) => one.getAttribute("name") === "talkgroup");
+    input.value = "EX-TG1";
+    input.closest("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    const choices = () => view.querySelectorAll("button").filter((one) => one.getAttribute("aria-label")?.startsWith("Use "));
+    for (let i = 0; i < 20 && choices().length < 2; i++) await settle();
+    assert.deepEqual(choices().map((one) => one.textContent), labels);
+    assert.deepEqual(choices().map((one) => one.getAttribute("aria-label")), labels.map((one) => `Use ${one}`));
+  } finally {
+    try {
+      screen.leave(view);
+    } finally {
+      stop.abort();
+      view.remove();
+      for (const bar of bars) bar.remove();
+      if (previous.window === undefined) delete globalThis.window; else globalThis.window = previous.window;
+      if (previous.matchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = previous.matchMedia;
+      if (previous.location === undefined) delete globalThis.location; else globalThis.location = previous.location;
+      if (previous.scrollY === undefined) delete globalThis.scrollY; else globalThis.scrollY = previous.scrollY;
+      if (previous.innerHeight === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = previous.innerHeight;
+      if (previous.scrollTo === undefined) delete globalThis.scrollTo; else globalThis.scrollTo = previous.scrollTo;
+      if (previous.documentElement === undefined) delete document.documentElement; else document.documentElement = previous.documentElement;
+    }
+  }
 });
 
 test("message threads group by recipient or party pair", async () => {

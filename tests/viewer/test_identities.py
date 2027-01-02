@@ -745,6 +745,29 @@ def test_scoped_talkgroups_are_distinct_and_named_independently(world: World) ->
     assert len(by_name.json()["items"]) == 1
 
 
+def test_disjoint_scoped_identity_filters_count_zero(world: World) -> None:
+    made = data.Recording(
+        "ex-disjoint-scoped", "EX-Receiver-1", datetime(2025, 10, 26, 5, tzinfo=UTC), data.TRUNKED
+    )
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    made.heard("dmr", 1, frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4})  # fmt: skip
+    made.heard("dmr", 2, frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5})  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG1"
+    south = "dmr-group:sys%3A73:EX-TG1"
+    given = {"identities": [{"id": north}, {"id": south}], "routine": True}
+    page = client.get("/api/v1/search", params={"filter": json.dumps(given)})
+    assert page.status_code == 200, page.text
+    assert page.json()["items"] == []
+    count = client.get("/api/v1/search/count", params={"filter": json.dumps(given)})
+    assert count.status_code == 200, count.text
+    assert count.json() == {"count": 0, "state": "exact", "after": None}
+
+
 def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
     made = data.Recording(
         "ex-scoped-fallback", "EX-Receiver-1", datetime(2025, 10, 26, 6, tzinfo=UTC), data.TRUNKED
