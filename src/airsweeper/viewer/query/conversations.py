@@ -297,11 +297,13 @@ async def _cards(
     }
     numbers = await _dicts(
         conn,
-        """SELECT e.id,e.event_key,r.uid FROM event e JOIN recording r ON r.id=e.recording_id
+        """SELECT e.id,e.event_key,r.uid,c.slot,c.colour,e.fields FROM event e
+        JOIN recording r ON r.id=e.recording_id LEFT JOIN call c ON c.event_id=e.id
         WHERE e.kind='call' AND e.id=ANY(%(_e)s)""",
         {"_e": events},
     )
     keys = {one["id"]: (one["event_key"], one["uid"].hex) for one in numbers}
+    metadata = {one["id"]: one for one in numbers}
     spoken = (
         await _said(conn, {row["first_said"] for row in rows.values()} - {None} | set(events))
         if previews
@@ -327,6 +329,7 @@ async def _cards(
     cards = []
     for name, (channel_name, suggestion) in zip(order, named_rows, strict=True):
         length = chosen[name]
+        opening = metadata[rows[name]["first_match"]]
         cards.append(
             _card(
                 rows[name],
@@ -336,7 +339,12 @@ async def _cards(
                 spoken,
                 words,
             )
-            | {"channel_name": channel_name}
+            | {
+                "channel_name": channel_name,
+                "slot": opening["slot"],
+                "colour": opening["colour"],
+                **content.call_access(opening["fields"]),
+            }
             | ({"suggestion": suggestion} if suggestion else {})
             | ({"matching_seconds": length} if length is not None else {})
         )
@@ -359,7 +367,7 @@ def _card(
         if one["role"] in ("sender", "source", "device"):
             speakers.setdefault(str(who), said)
         elif one["role"] in ("group", "receiver") and not to:
-            to = said
+            to = said | {"scheme": one["scheme"]}
     secret = row["encrypted"]
     begins, matched = spoken.get(row["first_said"]), spoken.get(row["first_match"])
     return {

@@ -60,15 +60,17 @@ def exercise(page: Page, viewer: Viewer, *, keyboard_only: bool) -> None:
     def channel(value: str) -> None:
         control = side.get_by_role("combobox", name="Single channel")
         expect(control).to_be_enabled()
-        choices = control.locator("option").evaluate_all("all => all.map(one => one.value)")
+        choices = page.locator("#c-channel-list option").evaluate_all(
+            "all => all.map(one => one.value)"
+        )
         assert value in choices
         if keyboard_only:
             viewer.tab_to(page, control)
-            # This is the first recorded Marine FM frequency, below the neighbouring hertz.
-            page.keyboard.press("ArrowDown")
+            page.keyboard.insert_text(value)
         else:
-            control.select_option(value)
-        expect(control).to_have_value(value)
+            control.fill(value)
+        control.press("Enter")
+        expect(control).to_have_value(re.compile(r"452\.123451"))
         expect(count(page)).to_have_text("1 item")
 
     visit(page, viewer, "#/calls?tab=calls&type=marine-fm&field.slot=1&field.colour=3")

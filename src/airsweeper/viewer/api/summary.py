@@ -22,6 +22,7 @@ from airsweeper.viewer.errors import Problem
 from airsweeper.viewer.ids import Identity
 from airsweeper.viewer.names import title
 from airsweeper.viewer.paging import stamp
+from airsweeper.viewer.query.match import channel_identities, named_or_suggested
 from airsweeper.viewer.query.walk import Clock
 from airsweeper.viewer.refresh import identities as activity
 from airsweeper.viewer.refresh import summaries
@@ -449,6 +450,17 @@ async def show_channels(request: Request) -> JSONResponse:
     async with _open(request) as conn:
         rows = await channels(conn, values)
         state = await refresh.status(conn, summaries.CHANNELS)
+        if rows:
+            channels_ = [
+                channel_identities([one["type"] for one in row["types"]], row["freq_hz"])
+                for row in rows
+            ]
+            named = await named_or_suggested(conn, channels_, [None] * len(rows))
+            for row, (channel_name, suggestion) in zip(rows, named, strict=True):
+                if channel_name:
+                    row["channel_name"] = channel_name
+                if suggestion:
+                    row["suggestion"] = suggestion
         if directory:
             state["activity_mhz"] = await _channel_details(conn, rows[:limit])
         else:

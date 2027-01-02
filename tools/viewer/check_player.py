@@ -617,11 +617,28 @@ def words(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(marked).to_have_count(0, timeout=300)
     expect(marked).to_have_text("to EX-Mill")
     expect(line(page, key["three"])).to_have_class("mine now")
+    until(
+        page,
+        """() => {
+          const c = document.querySelector('#player canvas');
+          if (!c || !c.width || !c.height) return false;
+          const ctx = c.getContext('2d');
+          const alpha = x => ctx.getImageData(Math.round(x * c.width), c.height / 2, 1, 1).data[3];
+          return alpha(.1) > alpha(.8) + 20;
+        }""",
+    )
     page.evaluate(f"{AUDIO}.pause()")
     seek = player(page).get_by_role("slider", name="Place in the call")
     seek.press("Home")
     assert place(page) == 0
     expect(marked).to_have_text("bring the lantern")
+    # Clicking a timed word seeks to its start and starts playing.
+    word = said.get_by_role("button", name="to EX-Mill", exact=True)
+    expect(word).to_be_visible()
+    word.click()
+    until(page, f"{AUDIO}.currentTime >= 1.9 && !{AUDIO}.paused")
+    assert 1.9 <= place(page) < 3.5
+    page.evaluate(f"{AUDIO}.pause()")
     for bad in (
         [],
         [{"start": 2, "end": 1, "text": "x"}],

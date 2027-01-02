@@ -196,6 +196,7 @@ def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str])
     names_ = ("key", "copy_of", "seconds", "freq_hz", "type", "status", "slot", "colour")
     return {
         **{name: row[name] for name in (*names_, "receiver", "encrypted")},
+        **content.call_access(row["fields"]),
         "recording": row["recording"].hex,
         "t": stamp(row["t"]),
         "title": row["title"] or title(row["type"]),
@@ -432,6 +433,50 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
     return [one | {"name": named.get(one["id"])} for one in found]
 
 
+async def _filter_choices(conn: AsyncConnection) -> Row:
+    """Receivers, tags and access codes that calls have, busiest first."""
+    most = {"most": _CHOICES}
+    receivers = await _rows(
+        conn,
+        """SELECT r.radio AS receiver,count(*)::bigint AS calls FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id WHERE e.kind='call' AND r.radio<>''
+        GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+        most,
+    )
+    tags = (
+        await _rows(
+            conn,
+            """SELECT t.name AS tag,count(DISTINCT e.id)::bigint AS calls FROM viewer.item_tag t
+            JOIN radio.recording r ON r.uid=t.recording
+            JOIN radio.event e ON e.recording_id=r.id AND e.event_key=t.key AND e.kind='call'
+            GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+            most,
+        )
+        if await refresh.existing(conn, "viewer.item_tag")
+        else []
+    )
+    network = """coalesce(e.fields->>'network',e.fields#>>'{decoded,network}',
+        e.fields->>'system',e.fields#>>'{decoded,system}',
+        CASE WHEN coalesce(e.fields->>'mcc',e.fields#>>'{decoded,mcc}') IS NOT NULL
+            AND coalesce(e.fields->>'mnc',e.fields#>>'{decoded,mnc}') IS NOT NULL
+        THEN coalesce(e.fields->>'mcc',e.fields#>>'{decoded,mcc}')||':'||
+            coalesce(e.fields->>'mnc',e.fields#>>'{decoded,mnc}') END)"""
+    access: Row = {}
+    for name, expr in (
+        ("ran", "coalesce(e.fields->>'ran',e.fields#>>'{decoded,ran}')"),
+        ("nac", "coalesce(e.fields->>'nac',e.fields#>>'{decoded,nac}')"),
+        ("network", network),
+    ):
+        access[name] = await _rows(
+            conn,
+            f"""SELECT {expr} AS value,count(*)::bigint AS calls FROM radio.event e
+            WHERE e.kind='call' AND {expr} IS NOT NULL AND {expr}<>''
+            GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+            most,
+        )
+    return {"receivers": receivers, "tags": tags, "access": access}
+
+
 async def choices(request: Request) -> JSONResponse:
     """List the types, talkgroups and radios of the calls, the busiest first.
 
@@ -455,6 +500,7 @@ async def choices(request: Request) -> JSONResponse:
                 {},
             )
             found["types"] = [one | {"title": title(one["type"])} for one in types]
+            found.update(await _filter_choices(conn))
     return JSONResponse(found)
 
 

@@ -951,6 +951,23 @@ test("short pauses and empty buffers leave no gaps to skip", async () => {
   assert.deepEqual(measure(new Float32Array(0), 8000).gaps, []);
 });
 
+test("transcript quality becomes compact pills with full detail", async () => {
+  const { transcriptPill, segmentPill } = await load("panel/shared/transcript-quality.js");
+  assert.deepEqual(transcriptPill({ state: "done", model: "model-a", version: "1", score: 0 }, "Opening call"), {
+    label: "Confidence 0",
+    detail: "Opening call: Transcript score 0 (model-a, version 1)",
+  });
+  assert.equal(transcriptPill({ state: "failed", score: 0 }), null);
+  assert.deepEqual(segmentPill({ confidence: 0.625 }), {
+    label: "Confidence 0.625",
+    detail: "Segment confidence 0.625",
+  });
+  assert.deepEqual(segmentPill({ confidence: null }), {
+    label: "Confidence n/a",
+    detail: "Segment confidence not reported",
+  });
+});
+
 test("every screen, section and action loads", async () => {
   for (const folder of ["screens", "panel", "actions"]) {
     const files = readdirSync(new URL(folder, STATIC)).filter((name) => name.endsWith(".js"));

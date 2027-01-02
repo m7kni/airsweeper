@@ -5,6 +5,16 @@
 
 .call-evidence-controls { margin-top: 10px; }
 .call-evidence-controls form { padding-block: 4px; }
+.call-access-controls { margin-top: 10px; }
+.call-access-controls form { padding-block: 4px; }
+.calls-results .row.conv .row-sub { align-items: center; gap: 4px 6px; }
+.speaker-chip, .call-access, .confidence-pill { font-size: 12px; padding: 0 6px; border-radius: 9px; white-space: nowrap; }
+.calls-results.compact .row.conv { margin-bottom: 5px; padding-right: 6px; }
+.calls-results.compact .row.conv .row-main { padding-block: 3px; }
+.calls-results.compact .row.conv .row-title { -webkit-line-clamp: 1; }
+.calls-results.compact .row.conv .words { -webkit-line-clamp: 1; margin-top: 2px; }
+.call-group { list-style: none; margin: 12px 0 6px; }
+.call-group h3 { margin: 0; font-size: 0.95rem; color: var(--ink-2); }
 .call-evidence-badges { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
 .call-evidence-badges .badge {
   border: 1px solid var(--grid); border-radius: 8px; padding: 0 6px;

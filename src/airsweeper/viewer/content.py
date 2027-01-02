@@ -126,6 +126,54 @@ def call_metadata(row: dict[str, Any], protocol: str | None) -> dict[str, Any]:
     )
 
 
+def _access_code(value: Any, limit: int) -> int | None:
+    if type(value) is int and 0 <= value <= limit:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,4}", value):
+        number = int(value)
+        if 0 <= number <= limit:
+            return number
+    return None
+
+
+def call_access(fields: Any) -> dict[str, Any]:
+    """Access codes and network identity from typed decoder fields, obeying field redaction."""
+    if not isinstance(fields, dict):
+        return {}
+    levels = [level for level in (fields, fields.get("decoded")) if isinstance(level, dict)]
+    found: dict[str, Any] = {}
+    for name, limit in (("ran", 1023), ("nac", 4095)):
+        for level in levels:
+            value = _access_code(level.get(name), limit)
+            if value is not None and shows((name,), value):
+                found[name] = value
+                break
+    for level in levels:
+        for name in ("network", "system"):
+            value = level.get(name)
+            if isinstance(value, str | int) and not isinstance(value, bool):
+                text = str(value).strip()
+                if text and len(text) <= 60 and shows((name,), text):
+                    found["network"] = text
+                    break
+        if "network" in found:
+            break
+    if "network" not in found:
+        for level in levels:
+            mcc, mnc = level.get("mcc"), level.get("mnc")
+            if all(isinstance(v, str | int) and not isinstance(v, bool) for v in (mcc, mnc)):
+                text = f"{mcc}:{mnc}"
+                if (
+                    len(text) <= 60
+                    and shows(("mcc",), mcc)
+                    and shows(("mnc",), mnc)
+                    and shows(("network",), text)
+                ):
+                    found["network"] = text
+                    break
+    return found
+
+
 def partial_decode(fields: Any, places: Sequence[str]) -> dict[str, Any] | None:
     """Return only the marker metadata, never arbitrary content from a protected row."""
     marker = fields.get("partial_decode") if isinstance(fields, dict) else None
