@@ -1213,7 +1213,7 @@ def read(iq, rate):
                     dict(
                         row,
                         timing="window",
-                        time_window_s=window,
+                        time_window_s=min(_FRAME_S, max(0.0, window - delay)),
                         duration_s=_FRAME_S,
                     ),
                 )
@@ -1224,7 +1224,7 @@ def read(iq, rate):
             dict(
                 row,
                 timing="window",
-                time_window_s=window,
+                time_window_s=min(_FRAME_S, max(0.0, window - delay)),
                 duration_s=_FRAME_S,
             ),
         )

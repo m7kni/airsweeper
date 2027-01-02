@@ -68,14 +68,14 @@ def _wire(frame, *, step=23):
     return rows.ravel()
 
 
-def _iq(seed, frame, *, wrong=False, prefix=419, repeat=1):
+def _iq(seed, frame, *, wrong=False, prefix=419, repeat=1, suffix=317):
     rng = np.random.default_rng(seed)
     sps = RATE // 1200
     pulse = rrc_taps(sps, 0.6, span=16)
     pulse /= np.linalg.norm(pulse)
     # The wrong control has the same carrier and marker but a different row order.
     rows = _wire(frame, step=1 if wrong else 23)
-    wire = np.r_[rng.choice((-1, 1), prefix), np.tile(rows, repeat), rng.choice((-1, 1), 317)]
+    wire = np.r_[rng.choice((-1, 1), prefix), np.tile(rows, repeat), rng.choice((-1, 1), suffix)]
     samples = np.pad(shape(wire, sps, pulse), (7, 0))
     t = np.arange(len(samples)) / RATE
     samples = samples * np.exp(2j * np.pi * (167 * t + 0.37 * t**2) + 1.1j * seed)
@@ -613,6 +613,13 @@ def test_egc_multipacket_continues_across_frames():
     assert rows2[0]["frame_hex"] == (first + second).hex()
 
 
+def _iq_with_frame_at(seed, frame, *, at_s=10.0, seconds=20.0):
+    prefix = round(at_s * 1200)
+    suffix = round(seconds * 1200) - prefix - 64 * 162
+    assert suffix >= 0
+    return _iq(seed, frame, prefix=prefix, suffix=suffix)
+
+
 def _iq_frames(seed, frames, *, prefix=419):
     rng = np.random.default_rng(seed)
     sps = RATE // 1200
@@ -904,3 +911,30 @@ def test_strong_and_weak_inmarsat_c_join_across_frames():
     for key in ("timing", "time_window_s", "duration_s"):
         weak_messages[0].pop(key)
     assert weak_messages[0] == strong_messages[0]
+
+
+def test_native_inmarsat_frame_window_is_relative_to_onset():
+    samples = _iq_with_frame_at(2, _bulletin())
+    ((delay, check, row),) = listen_inmarsat.read(samples, RATE)
+    assert check == "Fletcher-16" and row["variant"] == "bulletin"
+    assert delay == pytest.approx(10.0, abs=0.01)
+    assert row["timing"] == "window"
+    # An STD-C frame lasts 8.64 seconds, and the event window starts at delay.
+    assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+    assert delay + row["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_inmarsat_flush_window_is_relative_to_onset():
+    fragment = _egc_packet(
+        0x31, bytes((0x31, 12, 0, 0)), b"INVENTED", sequence=20, packet_number=1, continuation=True
+    )
+    frame = _bulletin() + fragment + _announcement(count=2) + _message(7, 0, b"PART ONE ")
+    samples = _iq_with_frame_at(2, frame)
+    rows = list(listen_inmarsat.read(samples, RATE))
+    flushed = [row for _, _, row in rows if row["variant"] in ("SafetyNET", "message")]
+    assert {row["variant"] for row in flushed} == {"SafetyNET", "message"}
+    for delay, check, row in rows:
+        assert check == "Fletcher-16" and row["timing"] == "window"
+        assert delay == pytest.approx(10.0, abs=0.01)
+        assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
+        assert delay + row["time_window_s"] <= len(samples) / RATE
