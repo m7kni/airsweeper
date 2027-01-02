@@ -3,10 +3,12 @@ import { link } from "../core/address.js";
 import { get } from "../core/api.js";
 import { bars } from "../core/chart.js";
 import { h } from "../core/dom.js";
+import { editEvents } from "../core/editing.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { systemName } from "../core/names.js";
 import { anchor, badge, button, facts, field, note, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
+import { channelWho, possible, registerLookup } from "../core/suggestions.js";
 import { message, region } from "../core/states.js";
 import { tableExport } from "../core/table_export.js";
 import { full } from "../core/time.js";
@@ -170,9 +172,18 @@ function overview(data, href, sort) {
 
 const showsClearCalls = (rows) => rows[0]?.clear_calls != null;
 
+function channelCell(x, href) {
+  const who = x.protocol && Number.isInteger(x.freq_hz) ? channelWho(x.protocol, x.freq_hz, x.channel_name) : null;
+  return h("span", { class: "trunk-channel" },
+    anchor(channelLabel(x.freq_hz), href("timeline", { freq: x.freq_hz, system: x.system }), { cls: "" }),
+    x.channel_name && [" · ", h("span", { class: "channel-name" }, x.channel_name)],
+    x.suggestion && [" ", h("span", { class: "tag suggestion" }, possible(x.suggestion.label))],
+    who && [" ", button("Register lookup", () => registerLookup({ hz: x.freq_hz, type: x.protocol, targets: [{ who, label: "channel" }] }), { cls: "link small" })]);
+}
+
 function channels(rows, href, who, ctx, scope) {
   return table({ label: "Trunked channels", rows, columns: [
-    col("Channel", (x) => anchor(channelLabel(x.freq_hz), href("timeline", { freq: x.freq_hz, system: x.system }), { cls: "" }), true),
+    col("Channel", (x) => channelCell(x, href), true),
     col("System", (x) => x.system),
     col("Calls", (x) => count(x.calls), true), col("Control and other frames", (x) => count(x.frames), true),
     col("Items", (x) => count(x.events), true), ...heard,
@@ -185,9 +196,13 @@ function channels(rows, href, who, ctx, scope) {
 }
 
 function groups(rows, href, who, ctx, scope) {
-  return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, clear_calls, events, first, last, freq_hz, system }) =>
+  return h("ul", { class: "cards trunk-groups" }, rows.map(({ who: person, calls, frames, encrypted, clear_calls, events, first, last, freq_hz, system, protocol, channel_name, suggestion }) =>
     h("li", { class: "card" }, h("h2", {}, who(person)),
-      h("p", { class: "acts small" }, system && badge(system), freq_hz != null && channelLabel(freq_hz), quantity(events, "item")),
+      h("p", { class: "acts small" }, system && badge(system), freq_hz != null && channelLabel(freq_hz),
+        channel_name && h("span", { class: "channel-name" }, channel_name),
+        suggestion && h("span", { class: "tag suggestion" }, possible(suggestion.label)),
+        freq_hz != null && protocol && button("Register lookup", () => registerLookup({ hz: freq_hz, type: protocol, targets: [{ who: channelWho(protocol, freq_hz, channel_name), label: "channel" }] }), { cls: "link small" }),
+        quantity(events, "item")),
       h("div", { class: "trunk-stats" }, facts([["Calls", calls ? anchor(count(calls), href("groups", { group: person.id, kind: "call" }),
         { cls: "", aria: `${quantity(calls, "call")} for ${called(person)}` }) : "0"],
         ["Unencrypted calls", count(clear_calls)], ["Frames", count(frames)], ["Encrypted", count(encrypted)],
@@ -401,7 +416,11 @@ function itemTable(rows, frames, ctx) {
       col(frames ? "Frame type" : "Activity", (x) => h("div", { class: "trunk-activity" },
         frames ? x.frame_type || "Unspecified" : activityName(x.activity), x.encrypted && badge("Encrypted", { icon: "lock" }))),
       col("Detail", (x) => h("span", { class: "trunk-detail" }, x.detail || "–")),
-      col("Channel", (x) => mhz(x.freq_hz), true), col("From", (x) => names(x.from)), col("To", (x) => names(x.to)),
+      col("Channel", (x) => h("span", { class: "trunk-channel" }, mhz(x.freq_hz),
+        x.channel_name && [" · ", h("span", { class: "channel-name" }, x.channel_name)],
+        x.suggestion && [" ", h("span", { class: "tag suggestion" }, possible(x.suggestion.label))],
+        x.protocol && Number.isInteger(x.freq_hz) && [" ", button("Register lookup", () => registerLookup({ hz: x.freq_hz, type: x.protocol, targets: [{ who: channelWho(x.protocol, x.freq_hz, x.channel_name), label: "channel" }] }), { cls: "link small" })]), true),
+      col("From", (x) => names(x.from)), col("To", (x) => names(x.to)),
       col("Slot", (x) => x.slot ?? "–", true),
       col(frames ? "Grant" : "Audio or grant", (x) => x.activity === "grant" ? grant(x) : x.kind === "call" &&
         h("div", { class: "trunk-audio" }, playable(x) && button("Play", () => play([x]), { cls: "small" }),
@@ -449,6 +468,7 @@ function activity(view, ctx, selected, href, filters) {
       }
     },
     show(page) {
+      run?.stop();
       const { marker } = page;
       ctx.freeze(marker);
       const summary = h("div", { class: "trunk-breakdown", "aria-live": "polite" });
@@ -681,6 +701,9 @@ function render(view, source) {
   }), "Voice calls only");
   view.append(...ctx.head("Follow a system, channel, talkgroup or radio down to the individual frames."),
     nav, h("div", { class: "trunked" }, controls(filters, apply, ctx.signal), voice, timeline && h("h2", {}, title), chosen.node));
+  editEvents.addEventListener("edited", () => {
+    if (view.isConnected) chosen.reload();
+  }, { signal: ctx.signal });
   views.set(view, chosen);
   chosen.reload();
 }

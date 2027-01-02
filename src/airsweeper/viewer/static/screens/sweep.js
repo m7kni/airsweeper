@@ -149,7 +149,9 @@ function events(freq, signal, type) {
 }
 
 function identificationWarnings(r, detail = false) {
-  return [r.disputed && "Disputed identification",
+  const disputed = r.disputed && (r.rivals?.length ?
+    `Disputed identification: ${r.rivals.join(", ")}` : "Disputed identification");
+  return [disputed,
     r.suspect && (detail ? `Possible receiver interference: ${r.suspect}` : "Possible receiver interference"),
     r.capped && "An experimental detector limited a reading to likely",
     r.hint && `Possible type only: ${r.hint}`].filter(Boolean);

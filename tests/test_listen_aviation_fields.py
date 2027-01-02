@@ -7,6 +7,7 @@ import pytest
 
 from airsweeper import listen_devices, listen_metadata, listen_modes
 from airsweeper.harvest.events import packet_events
+from airsweeper.sigmf import Meta
 from airsweeper.synth import listen_modes as tx
 from airsweeper.synth import modes, uat
 from airsweeper.synth.base import bits_of
@@ -317,7 +318,7 @@ def test_clear_aviation_uat_airborne_velocity_and_status():
         fields["sil"],
     ) == (6, 2, 9, 3, 3)
     assert fields["frame_hex"] == corrected
-    meta = SimpleNamespace(rate_hz=uat.RATE, start="2000-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", uat.RATE, 978_000_000, 0, "2000-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=978_000_000)
     )

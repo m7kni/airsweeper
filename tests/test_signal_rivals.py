@@ -57,6 +57,16 @@ def taxonomy(monkeypatch: pytest.MonkeyPatch) -> Taxonomy:
     types["meshcore"] = SignalType(
         "meshcore", "MeshCore", "fixture", "signal", "", parent="lora", settings=True
     )
+    types["dtmf"] = SignalType("dtmf", "DTMF tones", "fixture", "signal", "", parent="nfm-voice")
+    types["zvei"] = SignalType("zvei", "ZVEI five-tone call", "fixture", "signal", "")
+    for key, label, general in (
+        ("dab", "DAB digital radio", False),
+        ("dvb-t", "DVB-T television", False),
+        ("ofdm", "OFDM signal", True),
+    ):
+        types[key] = SignalType(
+            key, label, "fixture", "signal", "", wide=True, general=general, told_by="prefix"
+        )
     quality = {key: Quality(experimental=key == "invented-experimental") for key in types}
     table = Taxonomy(types, quality)
     monkeypatch.setattr(merge, "load", lambda: table)

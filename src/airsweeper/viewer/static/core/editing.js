@@ -109,10 +109,10 @@ export async function turn(id, action, status) {
   }
 }
 
-export function askName(who) {
+export function askName(who, proposed) {
   edit({
     title: `Name ${who.value} on ${schemeName(who.scheme)}`,
-    body: field("Name", { name: "name", value: who.name || "", maxlength: 120, hint: "Leave blank to remove the name." }),
+    body: field("Name", { name: "name", value: proposed ?? who.name ?? "", maxlength: 120, hint: "Leave blank to remove the name." }),
     onSave: ({ name }) => apply({ kind: "name", subject: who.id, value: name.trim() || null, was: who.name || null }),
   });
 }

@@ -7,7 +7,7 @@ import os
 import tempfile
 import wave
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from airsweeper import listen
@@ -199,7 +199,7 @@ class Calls:
                     if clock and (start or onset < left):
                         stamp = next(clock.pieces(start, end, left, right))[0]
                     at = round(stamp * self.meta.rate_hz / RATE)
-                    utc = datetime.fromisoformat(self.meta.start) + timedelta(seconds=stamp / RATE)
+                    utc = self.meta.utc_at(at)
                     row = {**item, "sample_offset": at, "utc": utc.isoformat(), "file": ""}
                     if link is not None:
                         row["previous_part_sample"] = link
