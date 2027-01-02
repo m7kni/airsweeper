@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from scipy.signal import resample_poly
 
-from airsweeper import decoder_programs, listen_aero, listen_inmarsat
+from airsweeper import decoder_programs, listen_aero
 from airsweeper.listen.decoder import capture
 from airsweeper.listen_readers import ReaderError
 from airsweeper.picture_rules import MIN_SATELLITE_FRAMES, SATELLITE_CHECK, SATELLITE_VARIANTS
@@ -440,7 +440,6 @@ def _satdump_inmarsat(iq, rate):
                     item,
                     timing="window",
                     time_window_s=len(iq) / rate,
-                    duration_s=listen_inmarsat._FRAME_S,
                 ),
             )
 

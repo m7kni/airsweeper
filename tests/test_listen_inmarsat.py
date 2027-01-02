@@ -248,6 +248,31 @@ def test_inmarsat_preserves_satdump_results(tmp_path, monkeypatch):
     assert row["frame"] == 42 and row["services"] == 258
     assert row["frame_hex"] == packet.hex() and row["safetynet"] == []
     assert row["timing"] == "window" and row["time_window_s"] == len(samples) / RATE
+    assert "duration_s" not in row
+
+
+def test_satdump_uncertainty_window_survives_packet_events(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
+
+    packet = _bulletin()
+    _satdump(tmp_path, monkeypatch, packet.ljust(640, b"\0"))
+    samples = _iq(2, packet + _egc(), repeat=7)
+    rows = list(listen_space.read(samples, RATE, MODE))
+    assert rows
+    meta = Meta("generated", "cf32_le", RATE, 1_542_000_000, 0, "2000-01-01T00:00:00Z", "gen")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0)],
+        candidate=SimpleNamespace(centre_hz=1_542_000_000, width_hz=4_000),
+        seconds=len(samples) / RATE,
+    )
+    events = packet_events(meta, channel, f"packet-{MODE}", True, rows)
+    assert events
+    duration = events[0][1]["duration_s"]
+    assert duration == pytest.approx(len(samples) / RATE, abs=0.01)
+    assert duration > 30
 
 
 def test_weak_inmarsat_cli_saves_checked_fields_and_frames(tmp_path, monkeypatch):
@@ -938,3 +963,17 @@ def test_native_inmarsat_flush_window_is_relative_to_onset():
         assert delay == pytest.approx(10.0, abs=0.01)
         assert row["time_window_s"] == pytest.approx(8.64, abs=0.01)
         assert delay + row["time_window_s"] <= len(samples) / RATE
+
+
+def test_native_joined_message_keeps_first_fragment_onset_and_window():
+    first = (_bulletin() + _announcement() + _message(7, 0, b"PART ONE ")).ljust(640, b"\0")
+    second = _message(7, 1, b"PART TWO").ljust(640, b"\0")
+    samples = _iq_frames(2, [first, second])
+    rows = list(listen_inmarsat.read(samples, RATE))
+    messages = [(delay, row) for delay, _, row in rows if row["variant"] == "message"]
+    assert len(messages) == 1
+    delay, message = messages[0]
+    assert message["text"] == "PART ONE PART TWO"
+    assert delay == pytest.approx(419 / 1200 + 7 / RATE, abs=0.002)
+    assert message["time_window_s"] == pytest.approx(2 * listen_inmarsat._FRAME_S, abs=0.01)
+    assert delay + message["time_window_s"] <= len(samples) / RATE

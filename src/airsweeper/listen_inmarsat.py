@@ -510,6 +510,16 @@ class StdcParser:
         self.satellite: int | None = None
         self.les_id: int | None = None
         self.anchored = False
+        self._timings: dict[int, tuple[float, float]] = {}
+
+    def _remember_timing(self, row: dict, onset: float | None, last: float | None) -> dict:
+        if onset is not None and last is not None:
+            self._timings[id(row)] = (onset, last)
+        return row
+
+    def timing(self, row: dict) -> tuple[float, float] | None:
+        """Return the first and last frame delays of an assembled row, if timed."""
+        return self._timings.pop(id(row), None)
 
     def _base(self, packet: bytes, header_size: int, variant: str) -> dict:
         row = {
@@ -584,6 +594,7 @@ class StdcParser:
         if self.les_id is not None:
             row["les_id"] = self.les_id
             row["station"] = self.les_id
+        self._remember_timing(row, assembly.get("delay"), assembly.get("last_delay"))
         return row
 
     def _egc(
@@ -621,6 +632,7 @@ class StdcParser:
                 "raw": {},
                 "double": False,
                 "delay": delay,
+                "last_delay": delay,
                 "last_header_size": header_size,
                 "last_packet_number": packet_number,
                 "last_continuation": continuation,
@@ -639,6 +651,8 @@ class StdcParser:
         assembly["last_continuation"] = continuation
         if assembly["delay"] is None and delay is not None:
             assembly["delay"] = delay
+        if delay is not None:
+            assembly["last_delay"] = delay
         if continuation or part == 1:
             return None
         reason = self._egc_coverage(assembly, packet_number)
@@ -871,6 +885,7 @@ class StdcParser:
         first_packet = state["raw"][numbers[0]]
         header_size = 2 if first_packet[0] & 0x40 == 0 else 3
         row = self._base(first_packet, header_size, "message")
+        self._remember_timing(row, state.get("delay"), state.get("last_delay"))
         row.update(
             {
                 "satellite": satellite,
@@ -979,6 +994,7 @@ class StdcParser:
                 "parts": {},
                 "raw": {},
                 "delay": delay,
+                "last_delay": delay,
                 "presentation": announcement.get("presentation") if announcement else None,
                 "announcement": announcement,
             }
@@ -988,6 +1004,8 @@ class StdcParser:
         state["raw"][sequence] = packet
         if state["delay"] is None and delay is not None:
             state["delay"] = delay
+        if delay is not None:
+            state["last_delay"] = delay
         if announcement is not None:
             state["announcement"] = announcement
             state["presentation"] = announcement.get("presentation")
@@ -1191,6 +1209,25 @@ def read(iq, rate):
     frame_samples = ceil(_FRAME_S * rate)
     parser = StdcParser()
     window = len(iq) / rate
+
+    def timed(row, delay):
+        timing = parser.timing(row)
+        if timing is None:
+            span = _FRAME_S
+        else:
+            delay, last = timing
+            span = max(_FRAME_S, last - delay + _FRAME_S)
+        return (
+            delay,
+            "Fletcher-16",
+            dict(
+                row,
+                timing="window",
+                time_window_s=min(span, max(0.0, window - delay)),
+                duration_s=_FRAME_S,
+            ),
+        )
+
     for begin in range(0, len(iq) - frame_samples + 1, step):
         start = max(0, begin - margin)
         end = min(len(iq), begin + step + frame_samples + margin)
@@ -1207,24 +1244,6 @@ def read(iq, rate):
             if not rows:
                 continue
             for row in rows:
-                yield (
-                    delay,
-                    "Fletcher-16",
-                    dict(
-                        row,
-                        timing="window",
-                        time_window_s=min(_FRAME_S, max(0.0, window - delay)),
-                        duration_s=_FRAME_S,
-                    ),
-                )
+                yield timed(row, delay)
     for delay, row in parser.flush_timed():
-        yield (
-            delay,
-            "Fletcher-16",
-            dict(
-                row,
-                timing="window",
-                time_window_s=min(_FRAME_S, max(0.0, window - delay)),
-                duration_s=_FRAME_S,
-            ),
-        )
+        yield timed(row, delay)
