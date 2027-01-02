@@ -706,11 +706,96 @@ def test_aero_flight_prefix_requires_a_downlink_block(tmp_path):
     assert not any(party.get("scheme") == "flight" for party in ordinary_final["parties"])
     prefixed_final = next(row for row in rows if row.get("block_id") == "1")
     assert prefixed_final["direction"] == "downlink"
+    assert prefixed_final["text"] == "TEST"
     assert prefixed_final["message_number"] == "M01"
     assert prefixed_final["message_number_seq"] == "A"
     assert prefixed_final["flight"] == "ZZ0001"
     assert prefixed_final["flight_id"] == "ZZ0001"
     assert {"role": "sender", "scheme": "flight", "value": "ZZ0001"} in prefixed_final["parties"]
+
+
+def test_aero_prefixed_downlink_decodes_adsc_cpdlc_and_multiblock(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    adsc_body = "TEST.ADS.TEST01"
+    adsc = {
+        "err": False,
+        "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400, "timestamp": 1234.5}}],
+    }
+    adsc_envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", adsc_body, {"arinc622": adsc_envelope}, direction="d")
+
+    single = tmp_path / "single"
+    single.mkdir()
+    (single / "units.frm").write_bytes(
+        b"".join(_user_data_units(_acars_payload(f"M01AZZ0001{adsc_body}", label="B6", block="1")))
+    )
+    last = list(listen_aero.parse_output(single))[-1]
+    assert last["direction"] == "downlink"
+    assert last["text"] == adsc_body
+    assert last["message_number"] == "M01"
+    assert last["message_number_seq"] == "A"
+    assert last["flight"] == "ZZ0001"
+    assert last["flight_id"] == "ZZ0001"
+    assert last["application"] == "adsc"
+    assert last["latitude"] == -0.5 and last["longitude"] == 0.25
+    assert last["altitude_m"] == pytest.approx(400 * 0.3048)
+    assert last["ground_station"] == "TEST"
+    assert last["parties"] == [
+        {"role": "sender", "scheme": "registration", "value": "TEST1A"},
+        {"role": "sender", "scheme": "flight", "value": "ZZ0001"},
+        {"role": "receiver", "scheme": "ground-station", "value": "TEST"},
+    ]
+
+    # Multi-block prefixed downlink strips the prefix from every block before joining.
+    joined = tmp_path / "joined"
+    joined.mkdir()
+    (joined / "units.frm").write_bytes(
+        b"".join(
+            _user_data_units(
+                _acars_payload("M01AZZ0001TEST.ADS.", label="B6", block="1", more=True),
+                q_no=1,
+                ref_no=1,
+            )
+            + _user_data_units(
+                _acars_payload("M01BZZ0001TEST01", label="B6", block="2", more=False),
+                q_no=1,
+                ref_no=2,
+            )
+        )
+    )
+    joined_last = list(listen_aero.parse_output(joined))[-1]
+    assert joined_last["text"] == adsc_body
+    assert joined_last["flight"] == "ZZ0001"
+    assert joined_last["application"] == "adsc"
+    assert joined_last["latitude"] == -0.5 and joined_last["longitude"] == 0.25
+
+    # Prefixed downlink CPDLC resolves to a request rather than failing application_hint.
+    cpdlc_body = "TEST.AT1.TEST01"
+    cpdlc = {"err": False, "header": {"msg_id": 2}, "msg_elements": [{"dM0": None}]}
+    cpdlc_envelope = {
+        "msg_type": "fans1a_cpdlc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "cpdlc": cpdlc,
+    }
+    _install_helper(tmp_path, "BA", cpdlc_body, {"arinc622": cpdlc_envelope}, direction="d")
+    cpdlc_dir = tmp_path / "cpdlc"
+    cpdlc_dir.mkdir()
+    (cpdlc_dir / "units.frm").write_bytes(
+        b"".join(_user_data_units(_acars_payload(f"M02AZZ0001{cpdlc_body}", label="BA", block="1")))
+    )
+    cpdlc_last = list(listen_aero.parse_output(cpdlc_dir))[-1]
+    assert cpdlc_last["text"] == cpdlc_body
+    assert cpdlc_last["flight"] == "ZZ0001"
+    assert cpdlc_last["application"] == "cpdlc"
+    assert cpdlc_last["request"] == cpdlc["msg_elements"]
 
 
 def test_aero_ground_station_role_follows_message_direction(tmp_path, monkeypatch):

@@ -317,7 +317,7 @@ def _block_gap(previous: str, current: str) -> bool:
     return _BLOCK_IDS.index(current.upper()) > _BLOCK_IDS.index(previous.upper()) + 1
 
 
-_FLIGHT_PREFIX = re.compile(r"^([A-Z0-9]{3})([A-Z0-9])([A-Z0-9 ]{6})(.*)$")
+_FLIGHT_PREFIX = re.compile(r"^([A-Z0-9]{3})([A-Z0-9])([A-Z0-9 ]{6})")
 
 
 def _parse_acars(payload: bytes) -> dict | None:
@@ -358,7 +358,6 @@ def _parse_acars(payload: bytes) -> dict | None:
         "parties": [{"role": role, "scheme": "registration", "value": tail}],
     }
     if text:
-        fields["text"] = text
         if downlink and (match := _FLIGHT_PREFIX.match(text)):
             fields["message_number"] = match.group(1)
             fields["message_number_seq"] = match.group(2)
@@ -367,6 +366,9 @@ def _parse_acars(payload: bytes) -> dict | None:
                 fields["flight"] = flight
                 fields["flight_id"] = flight
                 fields["parties"].append({"role": role, "scheme": "flight", "value": flight})
+            text = text[match.end() :]
+        if text:
+            fields["text"] = text
     return fields
 
 
@@ -467,6 +469,19 @@ def _acars(payload: bytes) -> tuple[dict, bool] | None:
     return _decode_acars(fields)
 
 
+def _carry_flight(previous: dict, current: dict) -> None:
+    """Keep flight metadata from an earlier downlink block if a continuation omits it."""
+    if "flight" in current or "flight" not in previous:
+        return
+    current["flight"] = previous["flight"]
+    if "flight_id" in previous:
+        current["flight_id"] = previous["flight_id"]
+    parties = current.setdefault("parties", [])
+    for party in previous.get("parties", []):
+        if party.get("scheme") == "flight" and party not in parties:
+            parties.append(dict(party))
+
+
 class _AcarsChain:
     """Consecutive ACARS blocks of one message, held until the ETX block."""
 
@@ -487,7 +502,9 @@ class _AcarsChain:
 
     def append(self, fields: dict, context: _Message) -> None:
         self.block_id = fields["block_id"]
-        self.fields = dict(fields)
+        merged = dict(fields)
+        _carry_flight(self.fields, merged)
+        self.fields = merged
         self.text += fields.get("text", "")
         self.rows.extend(context.rows)
         self.contexts.append(context)
@@ -613,6 +630,7 @@ class Parser:
             final_row.update(fields)
             return out + context.rows
         self._acars.pop(key)
+        _carry_flight(pending.fields, fields)
         combined = pending.text + fields.get("text", "")
         if combined:
             fields["text"] = combined
