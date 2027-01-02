@@ -28,6 +28,22 @@ function fieldsOf(found) {
   return map;
 }
 
+/** Extracted position parts are separate from `fields`, so compare them under a stable key. */
+function positionsOf(found) {
+  const map = new Map();
+  for (const part of Array.isArray(found?.position) ? found.position : []) {
+    if (!part || typeof part !== "object" || !part.name) continue;
+    const key = `position.${part.name}`;
+    map.set(key, { ...part, path: key, label: part.label || String(part.name) });
+  }
+  return map;
+}
+
+function addPositions(left, right, a, b) {
+  for (const [key, part] of positionsOf(a)) left.set(key, part);
+  for (const [key, part] of positionsOf(b)) right.set(key, part);
+}
+
 function readingsOf(found) {
   const map = new Map();
   for (const part of Array.isArray(found?.readings) ? found.readings : []) {
@@ -119,16 +135,20 @@ export function compareItems(a, b) {
   const snrB = parseNumber(heard(b, "snr_db")?.value);
   const left = fieldsOf(a), right = fieldsOf(b);
   addIdentities(left, right, a, b);
+  addPositions(left, right, a, b);
   const names = [...new Set([...left.keys(), ...right.keys()])].sort((x, y) => x.localeCompare(y));
   const fields = names.map((name) => {
     const one = left.get(name), two = right.get(name);
     const status = !one ? "added" : !two ? "removed" : sameValue(one, two) ? "same" : "changed";
+    const valueA = number(one?.value), valueB = number(two?.value);
     return {
       name,
       label: two?.label || one?.label || name,
       a: one,
       b: two,
       status,
+      delta: valueA !== null && valueB !== null ? valueB - valueA : null,
+      unit: two?.unit || one?.unit || "",
     };
   });
   const leftReadings = readingsOf(a), rightReadings = readingsOf(b);

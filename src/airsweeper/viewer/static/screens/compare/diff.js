@@ -46,10 +46,14 @@ export function packetDiffView(a, b) {
   const measureBody = h("tbody");
   function fillTables() {
     const fields = found.fields.filter((row) => !changedOnly || row.status !== "same");
-    fieldBody.replaceChildren(...(fields.length ? fields.map((row) =>
-      h("tr", { "data-field": row.name, "data-status": row.status, class: row.status === "same" ? "" : "is-changed" },
+    fieldBody.replaceChildren(...(fields.length ? fields.map((row) => {
+      const delta = row.status !== "same" && row.delta !== null && row.delta !== undefined
+        ? h("small", { class: "quiet" }, ` ${signedUnit(row.delta, row.name.startsWith("position.") ? 5 : 2, row.unit)}`)
+        : null;
+      return h("tr", { "data-field": row.name, "data-status": row.status, class: row.status === "same" ? "" : "is-changed" },
         h("th", { scope: "row" }, row.label, h("small", { class: "quiet" }, ` ${row.name}`)),
-        h("td", {}, partText(row.a)), h("td", {}, partText(row.b)), h("td", {}, STATUS[row.status])))
+        h("td", {}, partText(row.a)), h("td", {}, partText(row.b)), h("td", {}, STATUS[row.status], delta));
+    })
       : [h("tr", {}, h("td", { colspan: 4, class: "quiet" }, "No decoded fields to compare."))]));
     const readings = found.measurements.filter((row) => !changedOnly || row.status !== "same");
     measureBody.replaceChildren(...(readings.length ? readings.map((row) => {

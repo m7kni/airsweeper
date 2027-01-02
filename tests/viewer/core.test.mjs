@@ -1150,6 +1150,52 @@ test("packet diff keys repeated identity roles in a stable order", async () => {
   assert.equal(diff.fields[1].b.value, "EX-C");
 });
 
+test("packet diff includes extracted position parts and their deltas", async () => {
+  const { compareItems } = await load("core/packet-diff.js");
+  const a = {
+    type: "APRS", encrypted: false,
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 144_800_000 },
+    ],
+    source: [{ name: "type", value: "aprs" }],
+    fields: [{ name: "hop_limit", label: "Hop limit", value: 4 }],
+    position: [
+      { name: "latitude", label: "Latitude", value: 51.5, unit: "°" },
+      { name: "longitude", label: "Longitude", value: -0.1, unit: "°" },
+      { name: "altitude_m", label: "Height", value: 100, unit: "m" },
+      { name: "speed_kmh", label: "Speed", value: 20, unit: "km/h" },
+      { name: "course_deg", label: "Course", value: 90, unit: "°" },
+      { name: "format", label: "Sent as", value: "APRS" },
+    ],
+  };
+  const b = {
+    ...a,
+    position: a.position.map((part) => (
+      part.name === "latitude" ? { ...part, value: 51.6 } : part
+    )),
+  };
+  const diff = compareItems(a, b);
+  const rows = Object.fromEntries(diff.fields.map((row) => [row.name, row]));
+  assert.equal(rows["position.latitude"].status, "changed");
+  assert.equal(rows["position.latitude"].label, "Latitude");
+  assert.equal(rows["position.latitude"].a.value, 51.5);
+  assert.equal(rows["position.latitude"].b.value, 51.6);
+  assert.ok(Math.abs(rows["position.latitude"].delta - 0.1) < 1e-9);
+  assert.equal(rows["position.latitude"].unit, "°");
+  assert.equal(rows["position.longitude"].status, "same");
+  assert.equal(rows["position.longitude"].delta, 0);
+  assert.equal(rows["position.altitude_m"].status, "same");
+  assert.equal(rows["position.speed_kmh"].status, "same");
+  assert.equal(rows["position.course_deg"].status, "same");
+  assert.equal(rows["position.format"].status, "same");
+  assert.equal(rows["position.format"].delta, null);
+  assert.equal(rows["hop_limit"].status, "same");
+  const only = compareItems(a, { ...a, position: a.position.filter((part) => part.name !== "course_deg") });
+  const onlyRows = Object.fromEntries(only.fields.map((row) => [row.name, row.status]));
+  assert.equal(onlyRows["position.course_deg"], "removed");
+});
+
 test("packet diff bounds a huge byte shift to the frame sizes", async () => {
   const { hexDiff } = await load("core/packet-diff.js");
   const started = performance.now();
@@ -1288,6 +1334,31 @@ test("burst collapsing joins consecutive repeats and uses best SNR", async () =>
   const fallback = collapseBursts([rows[4], row("2025-01-01T00:01:38.000Z", 3, null, "abc123")]);
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].items.length, 2);
+});
+
+test("burst collapsing keeps rows without an identity or raw digest separate", async () => {
+  const { burstKey, collapseBursts } = await load("core/bursts.js");
+  const row = (key, t, primary = null, raw_hash = null) =>
+    ({ key, type: "signal", freq_hz: 433_000_000, t, snr_db: 10, primary_party: primary, raw_hash });
+  const rows = [
+    row("a", "2025-01-01T00:00:10.000Z"),
+    row("b", "2025-01-01T00:00:10.500Z"),
+    row("c", "2025-01-01T00:00:11.000Z"),
+  ];
+  assert.equal(burstKey(rows[0]), null);
+  const groups = collapseBursts(rows, { windowSeconds: 5 });
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map((group) => group.items.map((item) => item.key)), [["a"], ["b"], ["c"]]);
+  const repeated = collapseBursts([
+    row("d", "2025-01-01T00:00:12.000Z"),
+    row("e", "2025-01-01T00:00:12.500Z"),
+    row("f", "2025-01-01T00:00:12.600Z", null, "abc123"),
+    row("g", "2025-01-01T00:00:13.000Z", null, "abc123"),
+  ]);
+  assert.deepEqual(
+    repeated.map((group) => group.items.map((item) => item.key)),
+    [["d"], ["e"], ["f", "g"]],
+  );
 });
 
 test("collapsed burst rows keep search grouping headings and item counts", async (t) => {

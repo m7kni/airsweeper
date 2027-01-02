@@ -1,11 +1,12 @@
 // Collapse consecutive repeated receptions into one burst row. Pure, so Node tests can use it.
 export const BURST_WINDOW_SECONDS = 5;
 
-/** What must match for two rows to count as one burst. */
+/** What must match for two rows to count as one burst, or null when nothing can repeat. */
 export function burstKey(row) {
+  const identity = row.primary_party || row.raw_hash || null;
+  if (identity === null) return null;
   const protocol = row.type ?? row.protocol ?? "";
   const frequency = row.freq_hz ?? "";
-  const identity = row.primary_party || row.raw_hash || "";
   return `${protocol}\u0000${frequency}\u0000${identity}`;
 }
 
@@ -20,7 +21,7 @@ export function collapseBursts(rows, { windowSeconds = BURST_WINDOW_SECONDS } = 
     const key = burstKey(row);
     const at = Date.parse(row.t);
     const last = made.at(-1);
-    if (last && last.key === key && Number.isFinite(at) && Number.isFinite(last.firstTime)
+    if (key !== null && last && last.key === key && Number.isFinite(at) && Number.isFinite(last.firstTime)
         && Math.abs(at - last.firstTime) <= windowMs) {
       last.items.push(row);
       continue;

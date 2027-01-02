@@ -74,6 +74,28 @@ def _identity_recording() -> data.Recording:
     return rec
 
 
+def _position_recording() -> data.Recording:
+    rec = data.Recording("packet-position", "EX-Pos", datetime(2026, 4, 1, tzinfo=UTC), data.SENSOR)
+    for second, latitude in ((30, 51.5), (31, 51.6)):
+        rec.add(
+            "positions", "dmr-lrrp", second,
+            passed=True, check="example",
+            decoded={"source": "EX-POS", "altitude_m": 100, "speed_kmh": 20, "course_deg": 90},
+            longitude=-0.1, latitude=latitude,
+        )  # fmt: skip
+    return rec
+
+
+def _signal_recording() -> data.Recording:
+    rec = data.Recording("packet-signals", "EX-Sig", datetime(2026, 4, 1, tzinfo=UTC), data.SENSOR)
+    for second in (40, 41, 42):
+        rec.add(
+            "observations", "unknown", second,
+            width_hz=9000, duration_s=0.5, level_db=-70, snr_db=10, modulation="fsk",
+        )  # fmt: skip
+    return rec
+
+
 def _keys(viewer: Viewer, uid: str, protocol: str) -> list[str]:
     return [
         key
@@ -87,11 +109,13 @@ def _keys(viewer: Viewer, uid: str, protocol: str) -> list[str]:
     ]
 
 
-def _load(viewer: Viewer) -> tuple[str, list[str], list[str], str, list[str]]:
+def _load(viewer: Viewer) -> tuple[str, list[str], list[str], str, list[str], str, list[str]]:
     rec = _recording()
     identity = _identity_recording()
+    position = _position_recording()
+    signal = _signal_recording()
     with TemporaryDirectory() as folder:
-        for made in (rec, identity):
+        for made in (rec, identity, position, signal):
             path = Path(folder) / f"{made.name}.db"
             with listen_store.run(path, {}) as (db, run):
                 listen_store.insert(db, run, data.AUDIO, made.rows, made.source)
@@ -99,12 +123,15 @@ def _load(viewer: Viewer) -> tuple[str, list[str], list[str], str, list[str]]:
     prepare(viewer)
     uid = rec.source["uid"][:32]
     ident_uid = identity.source["uid"][:32]
+    pos_uid = position.source["uid"][:32]
     return (
         uid,
         _keys(viewer, uid, "meshtastic"),
         _keys(viewer, uid, "lora"),
         ident_uid,
         _keys(viewer, ident_uid, "meshtastic"),
+        pos_uid,
+        _keys(viewer, pos_uid, "dmr-lrrp"),
     )
 
 
@@ -183,6 +210,33 @@ def _check_identity_diff(page: Page, viewer: Viewer, uid: str, keys: list[str]) 
     expect(receiver).to_be_visible()
 
 
+def _check_position_diff(page: Page, viewer: Viewer, uid: str, keys: list[str]) -> None:
+    first, second = keys
+    visit(page, viewer, f"#/compare?key={first}&recording={uid}&other={second}&second={uid}")
+    latitude = page.locator('tr[data-field="position.latitude"]')
+    expect(latitude).to_contain_text("Changed")
+    expect(latitude).to_contain_text("51.5 °")
+    expect(latitude).to_contain_text("51.6 °")
+    expect(latitude).to_contain_text("+0.1 °")
+    longitude = page.locator('tr[data-field="position.longitude"]')
+    expect(longitude).to_contain_text("Same")
+    page.get_by_role("button", name="Changed only", exact=True).click()
+    expect(longitude).to_have_count(0)
+    expect(latitude).to_be_visible()
+
+
+def _check_unidentified_bursts(page: Page, viewer: Viewer) -> None:
+    visit(page, viewer, "#/search?q=kind%3Asignal%20receiver%3AEX-Sig")
+    settled(page)
+    expect(page.locator("#view .rows [data-key]")).to_have_count(3)
+    collapse = page.get_by_role("checkbox", name="Collapse repeated bursts", exact=True)
+    expect(collapse).to_be_visible()
+    collapse.check()
+    settled(page)
+    expect(page.locator("#view .rows [data-key]")).to_have_count(3)
+    expect(page.locator("#view .rows > li.burst-group")).to_have_count(0)
+
+
 def _check_shortcut(page: Page, viewer: Viewer, uid: str, mesh: list[str]) -> None:
     hop1, hop2, _hop4 = mesh
     requests: list[str] = []
@@ -258,16 +312,18 @@ def _check_bursts(page: Page, viewer: Viewer, uid: str, burst: list[str]) -> Non
 
 
 def check(page: Page, viewer: Viewer) -> None:
-    uid, mesh, burst, ident_uid, ident = _load(viewer)
+    uid, mesh, burst, ident_uid, ident, pos_uid, pos = _load(viewer)
     _check_diff(page, viewer, uid, mesh)
     _check_identity_diff(page, viewer, ident_uid, ident)
+    _check_position_diff(page, viewer, pos_uid, pos)
+    _check_unidentified_bursts(page, viewer)
     _check_shortcut(page, viewer, uid, mesh)
     _check_sequence(page, viewer, uid, mesh)
     _check_bursts(page, viewer, uid, burst)
 
 
 def keyboard(page: Page, viewer: Viewer) -> None:
-    uid, mesh, _burst, _ident_uid, _ident = _load(viewer)
+    uid, mesh, _burst, _ident_uid, _ident, _pos_uid, _pos = _load(viewer)
     hop1, hop2, _hop4 = mesh
     page.goto(f"{viewer.url}#/compare?key={hop1}&recording={uid}&other={hop2}&second={uid}")
     views = page.get_by_role("navigation", name="Compare views")
