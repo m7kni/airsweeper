@@ -214,6 +214,28 @@ class _Public:
         other["tp"] = bool(b & 16)
         return other
 
+    def _tmc_alert(self, result: Service, b: int, c: int, d: int) -> None:
+        x = b & 31
+        if x == 0:
+            return
+        if x & 0x10:  # tuning information, not a traffic message
+            return
+        if not x & 8:  # multi-group traffic message
+            return
+        alert: dict[str, object] = {
+            "duration": x & 7,
+            "diversion": bool(c & 0x8000),
+            "direction": "-" if c & 0x4000 else "+",
+            "extent": c >> 11 & 7,
+            "event_codes": [c & 0x7FF],
+        }
+        if self.tmc_encrypted:
+            alert["encrypted"] = True
+        else:
+            alert["location"] = d
+        self.tmc_alerts.append(alert)
+        result["tmc_alerts"] = list(self.tmc_alerts)
+
     def add(self, result: Service, b: int, c: int | None, d: int | None) -> None:
         result["tp"] = bool(b & 0x400)
         kind = b >> 11
@@ -272,26 +294,7 @@ class _Public:
             # takes precedence over the legacy TMC meaning of the group.
             if aid is not None and aid not in _TMC_AIDS:
                 return
-            x = b & 31
-            if x == 0:
-                return
-            if x & 0x10:  # tuning information, not a traffic message
-                return
-            if not x & 8:  # multi-group traffic message
-                return
-            alert: dict[str, object] = {
-                "duration": x & 7,
-                "diversion": bool(c & 0x8000),
-                "direction": "-" if c & 0x4000 else "+",
-                "extent": c >> 11 & 7,
-                "event_codes": [c & 0x7FF],
-            }
-            if self.tmc_encrypted:
-                alert["encrypted"] = True
-            else:
-                alert["location"] = d
-            self.tmc_alerts.append(alert)
-            result["tmc_alerts"] = list(self.tmc_alerts)
+            self._tmc_alert(result, b, c, d)
         elif kind == 20 and c is not None and d is not None:  # 10A
             cycle, segment = b & 16, b & 1
             part = c.to_bytes(2) + d.to_bytes(2)
@@ -330,9 +333,13 @@ class _Public:
                 other["broadcaster_data"] = f"{c:04X}"
         elif kind == 29 and d is not None:  # 14B EON traffic announcement
             self._eon(d, b)["ta"] = bool(b & 8)
-        elif self.oda.get(kind) in _RT_PLUS_AIDS and c is not None:  # announced RT+ ODA group
-            self.rt_plus.append(_rt_plus(b, c, d))
-            result["rt_plus"] = list(self.rt_plus)
+        else:  # announced ODA group (TMC or RT+)
+            aid = self.oda.get(kind)
+            if aid in _RT_PLUS_AIDS and c is not None:
+                self.rt_plus.append(_rt_plus(b, c, d))
+                result["rt_plus"] = list(self.rt_plus)
+            elif aid in _TMC_AIDS and c is not None and d is not None:
+                self._tmc_alert(result, b, c, d)
 
     def finish(self, result: Service) -> None:
         if len(self.station) == 4:

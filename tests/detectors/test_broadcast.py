@@ -414,6 +414,62 @@ def test_legacy_8a_tmc_decodes_without_oda_claim() -> None:
     ]
 
 
+def test_announced_tmc_oda_group_decodes_alerts() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    # 3A announces 11A as RDS-TMC (AID CD46 or CD47, location table 7); its
+    # user-group payload carries a clear alert dispatched through that group.
+    for aid in (0xCD46, 0xCD47):
+        groups = [
+            (0xFACE, (3 << 12) | 22, 7 << 6, aid),
+            (0xFACE, (11 << 12) | 0x09, 0x0282, 0x2142),
+        ]
+        fields = metadata(
+            list(enumerate(value for group in groups for value in group)), public_fields=True
+        )
+        assert fields["oda"] == [{"group": "11A", "aid": f"{aid:04X}", "message": 7 << 6}]
+        assert fields["tmc_system"] == {
+            "encrypted": False,
+            "is_on_alt_freqs": False,
+            "location_table": 7,
+        }
+        assert fields["tmc_alerts"] == [
+            {
+                "duration": 1,
+                "diversion": False,
+                "direction": "+",
+                "extent": 0,
+                "event_codes": [0x282],
+                "location": 0x2142,
+            }
+        ]
+
+
+def test_announced_tmc_oda_group_keeps_unassigned_8a_fallback() -> None:
+    from airsweeper.detectors.broadcast import metadata
+
+    # 11A is announced for TMC while 8A stays unassigned and still decodes as
+    # the legacy TMC user group.
+    groups = [
+        (0xFACE, (3 << 12) | 22, 7 << 6, 0xCD46),
+        (0xFACE, (8 << 12) | 0x09, 0x0282, 0x2142),
+    ]
+    fields = metadata(
+        list(enumerate(value for group in groups for value in group)), public_fields=True
+    )
+    assert fields["oda"] == [{"group": "11A", "aid": "CD46", "message": 7 << 6}]
+    assert fields["tmc_alerts"] == [
+        {
+            "duration": 1,
+            "diversion": False,
+            "direction": "+",
+            "extent": 0,
+            "event_codes": [0x282],
+            "location": 0x2142,
+        }
+    ]
+
+
 def test_rt_plus_uses_announced_oda_group() -> None:
     from airsweeper.detectors.broadcast import metadata
 
