@@ -1053,6 +1053,7 @@ are these:
 ### Shape of the system
 
 Three kinds of process share one data folder. They do not call each other.
+[From recording to search](../workflow.md) shows how their results reach a shared harvest and the viewer.
 
 ```text
  radio(s)                         data folder                              browser

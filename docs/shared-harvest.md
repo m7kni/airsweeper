@@ -9,6 +9,7 @@ reader: operator
 Try this on one Linux machine first. Two containers share the work through
 PostgreSQL. The recordings are invented. You need no radio or extra decoder.
 For a [local harvest](operations.md#check-known-channels) you can use SQLite alone.
+See [from recording to search](workflow.md) for where a harvest fits.
 
 ## Start one worker
 

@@ -1,0 +1,181 @@
+{
+ "schema_version": 3,
+ "diagram_type": "lifecycle",
+ "meta": {
+  "title": "Harvest job states",
+  "locale": "en",
+  "output": "job.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/m7kni/airsweeper",
+   "revision": "074aac75d747bb828625efee7bdbd629bc6d9853"
+  }
+ },
+ "mainPath": [
+  "ready",
+  "running",
+  "done",
+  "loaded"
+ ],
+ "states": [
+  {
+   "id": "ready",
+   "type": "start",
+   "label": "Ready",
+   "sublabel": "queue starts paused",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 128
+    }
+   ]
+  },
+  {
+   "id": "running",
+   "type": "active",
+   "label": "Running",
+   "sublabel": "worker holds a lease",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 208
+    }
+   ]
+  },
+  {
+   "id": "done",
+   "type": "waiting",
+   "label": "Done",
+   "sublabel": "sealed and accepted",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 285
+    }
+   ]
+  },
+  {
+   "id": "loaded",
+   "type": "success",
+   "label": "Loaded",
+   "sublabel": "in the search copy",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/replica.py",
+     "line": 251
+    }
+   ]
+  },
+  {
+   "id": "error",
+   "type": "failure",
+   "label": "Error",
+   "sublabel": "needs a decision",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 285
+    }
+   ]
+  }
+ ],
+ "transitions": [
+  {
+   "id": "ready-running",
+   "from": "ready",
+   "to": "running",
+   "label": "claim after resume",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 214
+    }
+   ]
+  },
+  {
+   "id": "running-done",
+   "from": "running",
+   "to": "done",
+   "label": "digest accepted",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 285
+    }
+   ]
+  },
+  {
+   "id": "done-loaded",
+   "from": "done",
+   "to": "loaded",
+   "label": "load commits",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/replica.py",
+     "line": 251
+    }
+   ]
+  },
+  {
+   "id": "running-ready",
+   "from": "running",
+   "to": "ready",
+   "label": "stop or early crash",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 285
+    }
+   ]
+  },
+  {
+   "id": "running-error",
+   "from": "running",
+   "to": "error",
+   "label": "error or third crash",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/recording.py",
+     "line": 96
+    }
+   ]
+  },
+  {
+   "id": "error-ready",
+   "from": "error",
+   "to": "ready",
+   "label": "retry",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 430
+    }
+   ]
+  },
+  {
+   "id": "done-ready",
+   "from": "done",
+   "to": "ready",
+   "label": "reject",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 376
+    }
+   ]
+  },
+  {
+   "id": "loaded-ready",
+   "from": "loaded",
+   "to": "ready",
+   "label": "reject",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/leases.py",
+     "line": 376
+    }
+   ]
+  }
+ ]
+}

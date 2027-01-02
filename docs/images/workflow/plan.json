@@ -1,0 +1,259 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "How a scan becomes a harvest plan",
+  "locale": "en",
+  "output": "plan.html",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/m7kni/airsweeper",
+   "revision": "074aac75d747bb828625efee7bdbd629bc6d9853"
+  },
+  "legend": {
+   "entries": {
+    "backend": {
+     "label": "Step"
+    },
+    "database": {
+     "label": "Stored data"
+    },
+    "security": {
+     "label": "Held back"
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "input",
+   "label": "Scan results"
+  },
+  {
+   "id": "choose",
+   "label": "Choose channels"
+  },
+  {
+   "id": "EX",
+   "label": "Reported, not planned",
+   "variant": "exception"
+  }
+ ],
+ "mainPath": [
+  "valid",
+  "sort",
+  "readers",
+  "write"
+ ],
+ "nodes": [
+  {
+   "id": "valid",
+   "lane": "input",
+   "col": 1,
+   "type": "backend",
+   "icon": "lock",
+   "label": "Check the scan",
+   "sublabel": "Complete, no errors",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 67
+    }
+   ]
+  },
+  {
+   "id": "sort",
+   "lane": "choose",
+   "col": 1,
+   "type": "backend",
+   "icon": "filter",
+   "label": "Check each signal",
+   "sublabel": "Named and covered",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 114
+    }
+   ]
+  },
+  {
+   "id": "readers",
+   "lane": "choose",
+   "col": 2,
+   "type": "backend",
+   "icon": "tool",
+   "label": "Choose readers",
+   "sublabel": "By signal type",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 114
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 182
+    }
+   ]
+  },
+  {
+   "id": "write",
+   "lane": "choose",
+   "col": 3,
+   "type": "database",
+   "icon": "doc",
+   "label": "Apply rules, save",
+   "sublabel": "Add, then exclude",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 220
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 469
+    }
+   ]
+  },
+  {
+   "id": "rescan",
+   "lane": "EX",
+   "col": 0,
+   "type": "security",
+   "icon": "sync",
+   "label": "Scan again",
+   "sublabel": "Recording left out",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 72
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 75
+    }
+   ]
+  },
+  {
+   "id": "skipped",
+   "lane": "EX",
+   "col": 1,
+   "type": "security",
+   "icon": "eye",
+   "label": "Signal skipped",
+   "sublabel": "Unknown or no reader",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 123
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 129
+    }
+   ]
+  },
+  {
+   "id": "none",
+   "lane": "EX",
+   "col": 3,
+   "type": "security",
+   "icon": "stop",
+   "label": "Not in the plan",
+   "sublabel": "No channel left",
+   "sources": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 356
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1-valid-sort",
+   "from": "valid",
+   "to": "sort",
+   "label": "Trusted",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 83
+    }
+   ]
+  },
+  {
+   "id": "e2-sort-readers",
+   "from": "sort",
+   "to": "readers",
+   "label": "Readable",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 129
+    }
+   ]
+  },
+  {
+   "id": "e3-readers-write",
+   "from": "readers",
+   "to": "write",
+   "label": "Channels",
+   "variant": "emphasis",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 220
+    }
+   ]
+  },
+  {
+   "id": "e4-valid-rescan",
+   "from": "valid",
+   "to": "rescan",
+   "label": "Failed or changed",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 75
+    },
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 83
+    }
+   ]
+  },
+  {
+   "id": "e5-sort-skipped",
+   "from": "sort",
+   "to": "skipped",
+   "label": "Cannot read",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 123
+    }
+   ]
+  },
+  {
+   "id": "e6-write-none",
+   "from": "write",
+   "to": "none",
+   "label": "None left",
+   "role": "error",
+   "variant": "security",
+   "citations": [
+    {
+     "path": "src/airsweeper/harvest/planner.py",
+     "line": 356
+    }
+   ]
+  }
+ ],
+ "cards": []
+}
