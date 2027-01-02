@@ -119,7 +119,9 @@ const bitsInByte = (value) => {
 export function hexDiff(aHex, bHex, shift = 0) {
   const a = bytesOf(aHex), b = bytesOf(bHex);
   if (a === null || b === null) return { bytes: [], differing: 0, xorBits: 0, invalid: true };
-  const at = Number.isInteger(shift) ? shift : 0;
+  // Beyond touching either frame, a shift only adds empty positions.
+  const asked = Number.isInteger(shift) ? shift : 0;
+  const at = Math.max(-b.length, Math.min(a.length, asked));
   const start = Math.min(0, at), end = Math.max(a.length, at + b.length);
   const bytes = [];
   let differing = 0, xorBits = 0;

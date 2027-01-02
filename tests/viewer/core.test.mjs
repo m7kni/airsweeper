@@ -1056,6 +1056,77 @@ test("packet diff computes header deltas, field changes, readings and XOR bytes"
   assert.equal(hexDiff("zz", "00").invalid, true);
 });
 
+test("packet diff bounds a huge byte shift to the frame sizes", async () => {
+  const { hexDiff } = await load("core/packet-diff.js");
+  const started = performance.now();
+  const huge = hexDiff("aa", "bb", 10_000);
+  const elapsed = performance.now() - started;
+  assert.equal(huge.invalid, false);
+  assert.equal(huge.bytes.length, 2);
+  assert.deepEqual(huge, hexDiff("aa", "bb", 1));
+  const negative = hexDiff("aa", "bb", -10_000);
+  assert.equal(negative.bytes.length, 2);
+  assert.deepEqual(negative, hexDiff("aa", "bb", -1));
+  assert.ok(elapsed < 100, `huge shift took ${elapsed} ms`);
+});
+
+test("compare with previous follows an empty page cursor to the earlier item", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32),
+    identities: [{ id: "meshtastic::EX-ONE", scheme: "meshtastic", value: "EX-ONE", role: "sender" }],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const previous = { key: "c".repeat(64), recording: "d".repeat(32) };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (calls.length === 1) return Response.json({ items: [], after: "cursor-1", complete: false });
+    return Response.json({ items: [previous], after: null, complete: true });
+  });
+  const result = await findPrevious(found, new AbortController().signal);
+  assert.deepEqual(result.item, previous);
+  assert.equal(calls.length, 2);
+  const first = new URL(calls[0], "https://example.invalid").searchParams;
+  const second = new URL(calls[1], "https://example.invalid").searchParams;
+  assert.equal(first.get("after"), null);
+  assert.equal(second.get("after"), "cursor-1");
+  assert.deepEqual(JSON.parse(second.get("filter")), {
+    to: "2025-01-01T00:00:10.000Z", routine: true, identities: [{ id: "meshtastic::EX-ONE" }],
+  });
+});
+
+test("compare with previous stops following cursors when cancelled or bounded", async (t) => {
+  const { findPrevious } = await load("panel/summary.js");
+  const found = {
+    key: "a".repeat(64), recording: "b".repeat(32), identities: [],
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+  };
+  const stop = new AbortController();
+  let calls = 0;
+  let cancel = true;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls += 1;
+    if (cancel) stop.abort();
+    return Response.json({ items: [], after: "cursor", complete: false });
+  });
+  assert.deepEqual(await findPrevious(found, stop.signal), { cancelled: true });
+  assert.equal(calls, 1);
+
+  cancel = false;
+  calls = 0;
+  assert.deepEqual(await findPrevious(found, new AbortController().signal), { bounded: true });
+  assert.ok(calls > 1 && calls <= 25, `followed ${calls} pages`);
+});
+
 test("burst collapsing joins consecutive repeats and uses best SNR", async () => {
   const { burstFacts, burstKey, collapseBursts } = await load("core/bursts.js");
   const row = (t, snr, primary = "lora::EX-BURST", raw_hash = null) =>

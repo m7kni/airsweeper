@@ -1451,63 +1451,78 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
         matching = """AND (e.fields->>%(field)s IS NOT NULL
             OR e.fields->'decoded'->>%(field)s IS NOT NULL
             OR e.fields->'facts'->>%(field)s IS NOT NULL)"""
-    rows = await _all(
-        conn,
-        f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.snr_db,e.fields
-        FROM event e JOIN recording r ON r.id=e.recording_id
-        LEFT JOIN protocol p ON p.id=e.protocol_id
-        WHERE p.name IS NOT DISTINCT FROM %(protocol)s
-            AND e.t>=%(start)s AND e.t<=%(end)s
-            {matching}
-        ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid
-        LIMIT %(limit)s""",
-        {
-            "protocol": row["protocol"],
-            "start": start,
-            "end": end,
-            "id": row["id"],
-            "field": spec["field"],
-            "text": text,
-            "t": row["t"],
-            "limit": SEQUENCE_LIMIT + 1,
-        },
-    )
-    truncated = len(rows) > SEQUENCE_LIMIT
+    rows: list[dict[str, Any]] = []
+    truncated = False
+    offset = 0
+    while True:
+        batch = await _all(
+            conn,
+            f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.snr_db,e.fields
+            FROM event e JOIN recording r ON r.id=e.recording_id
+            LEFT JOIN protocol p ON p.id=e.protocol_id
+            WHERE p.name IS NOT DISTINCT FROM %(protocol)s
+                AND e.t>=%(start)s AND e.t<=%(end)s
+                {matching}
+            ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid,e.id
+            LIMIT %(limit)s OFFSET %(offset)s""",
+            {
+                "protocol": row["protocol"],
+                "start": start,
+                "end": end,
+                "id": row["id"],
+                "field": spec["field"],
+                "text": text,
+                "t": row["t"],
+                "limit": SEQUENCE_LIMIT + 1,
+                "offset": offset,
+            },
+        )
+        ids = [one["id"] for one in batch]
+        party_rows = (
+            await _all(
+                conn,
+                """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
+                JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
+                {"ids": ids},
+            )
+            if ids and current_device
+            else []
+        )
+        parties: dict[int, list[dict[str, Any]]] = {}
+        for one in party_rows:
+            parties.setdefault(one["event_id"], []).append(one)
+        for one in batch:
+            fields = one["fields"]
+            found = _field_scalar(fields, spec["field"])
+            is_current = one["id"] == current["id"]
+            if same_value:
+                if found is None:
+                    if not is_current:
+                        continue
+                    found = value
+                elif not _same_scalar(found, value) and not is_current:
+                    continue
+            party = _primary_party(parties.get(one["id"], ()))
+            if (
+                current_device
+                and _device_key(
+                    spec, lambda name, fields=fields: _field_scalar(fields, name), party
+                )
+                != current_device
+            ):
+                continue
+            rows.append(one)
+            if len(rows) > SEQUENCE_LIMIT:
+                truncated = True
+                break
+        if truncated or len(batch) < SEQUENCE_LIMIT + 1:
+            break
+        offset += len(batch)
     if truncated:
         rows = rows[:SEQUENCE_LIMIT]
-    ids = [one["id"] for one in rows]
-    party_rows = (
-        await _all(
-            conn,
-            """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
-            JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
-            {"ids": ids},
-        )
-        if ids
-        else []
-    )
-    parties: dict[int, list[dict[str, Any]]] = {}
-    for one in party_rows:
-        parties.setdefault(one["event_id"], []).append(one)
     entries: list[dict[str, Any]] = []
     for one in sorted(rows, key=lambda row: (row["t"], row["key"])):
         fields = one["fields"]
-        found = _field_scalar(fields, spec["field"])
-        is_current = one["id"] == current["id"]
-        if same_value:
-            if found is None:
-                if not is_current:
-                    continue
-                found = value
-            elif not _same_scalar(found, value) and not is_current:
-                continue
-        party = _primary_party(parties.get(one["id"], ()))
-        if (
-            current_device
-            and _device_key(spec, lambda name, fields=fields: _field_scalar(fields, name), party)
-            != current_device
-        ):
-            continue
         snr = one["snr_db"]
         entries.append(
             {
@@ -1518,7 +1533,7 @@ async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any]
                 "position": _sequence_position(
                     spec, lambda name, fields=fields: _field_scalar(fields, name)
                 ),
-                "current": is_current,
+                "current": one["id"] == current["id"],
             }
         )
     if len(entries) < 2:

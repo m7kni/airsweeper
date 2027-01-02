@@ -104,6 +104,39 @@ function readingCard(part) {
     h("dd", {}, text, text !== exact && h("span", { class: "quiet small" }, ` (${exact})`)))));
 }
 
+const PREVIOUS_PAGES = 20; // A page can be empty while the search is still running.
+
+/** The nearest earlier item for this device or frequency, following empty search pages. */
+export async function findPrevious(found, signal) {
+  const protocol = found.source?.find((part) => part.name === "type")?.value;
+  const at = found.heard.find((part) => part.name === "t")?.value;
+  const hzValue = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
+  const primary = found.identities.find((who) =>
+    ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role));
+  if (!at || !protocol) return { error: "This item has no time or protocol to compare." };
+  const filter = { to: at, routine: true };
+  if (primary) filter.identities = [{ id: primary.id }];
+  else if (Number.isFinite(hzValue)) {
+    filter.types = [protocol];
+    filter.frequencies = [{ hz: hzValue, tolerance: 0 }];
+  } else {
+    return { error: "This item has no device or frequency to compare." };
+  }
+  let after;
+  for (let page = 0; page < PREVIOUS_PAGES; page += 1) {
+    if (signal?.aborted) return { cancelled: true };
+    const ask = { filter: JSON.stringify(filter), sort: "newest", limit: 5 };
+    if (after) ask.after = after;
+    const reply = await get("/search", ask, signal);
+    if (signal?.aborted) return { cancelled: true };
+    const previous = reply.items.find((row) => !(row.key === found.key && row.recording === found.recording));
+    if (previous) return { item: previous };
+    if (!reply.after) return { complete: true };
+    after = reply.after;
+  }
+  return { bounded: true };
+}
+
 const PARTIAL = {
   __proto__: null,
   check_failed: "The payload check failed.",
@@ -197,32 +230,19 @@ export default {
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }));
     const comparePrevious = async () => {
-      const protocol = found.source?.find((part) => part.name === "type")?.value;
-      const at = found.heard.find((part) => part.name === "t")?.value;
-      const hzValue = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
-      const primary = identities.find((who) =>
-        ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role));
-      if (!at || !protocol) {
-        toast("This item has no time or protocol to compare.");
-        return;
-      }
-      const filter = { to: at, routine: true };
-      if (primary) filter.identities = [{ id: primary.id }];
-      else if (Number.isFinite(hzValue)) {
-        filter.types = [protocol];
-        filter.frequencies = [{ hz: hzValue, tolerance: 0 }];
-      } else {
-        toast("This item has no device or frequency to compare.");
-        return;
-      }
       try {
-        const reply = await get("/search", { filter: JSON.stringify(filter), sort: "newest", limit: 5 }, ctx.signal);
-        const previous = reply.items.find((row) => !(row.key === found.key && row.recording === found.recording));
-        if (!previous) {
-          toast("No earlier item was found for this device.");
+        const result = await findPrevious(found, ctx.signal);
+        if (result.cancelled) return;
+        if (result.error) {
+          toast(result.error);
           return;
         }
-        openPair({ key: previous.key, rec: previous.recording }, { key: found.key, rec: found.recording }, "packet");
+        if (result.item) {
+          openPair({ key: result.item.key, rec: result.item.recording }, { key: found.key, rec: found.recording }, "packet");
+          return;
+        }
+        if (result.bounded) toast("The search did not reach an earlier item. Try again.");
+        else toast("No earlier item was found for this device.");
       } catch (error) {
         if (!ctx.signal.aborted) toast(error.message);
       }

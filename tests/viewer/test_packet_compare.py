@@ -137,3 +137,37 @@ def test_counter_and_fcnt_sequences_flag_missing_steps(world: World) -> None:
     assert (found["field"], found["position_label"]) == ("fcnt", "Frame counter")
     assert [entry["position"] for entry in found["entries"]] == [5, 6, 8]
     assert found["gaps"] == [{"after": 6, "before": 8, "missing": [7]}]
+
+
+def test_device_sequence_ignores_nearby_frames_from_other_devices(world: World) -> None:
+    rec = data.Recording("sequence-crowded", "EX-Seq-Crowded", data.EMPTY_HOUR, data.SENSOR)
+    party = [{"scheme": "bidcos", "value": "EX-CTR-A", "role": "device"}]
+    other_party = [{"scheme": "bidcos", "value": "EX-CTR-B", "role": "device"}]
+    rec.heard(
+        "e9ca", 10,
+        decoded={"subtype": "sensor_data", "counter": 1, "source": "EX-CTR-A"},
+        parties=party,
+    )  # fmt: skip
+    # More than the sequence limit of nearer frames from another device must not crowd out the
+    # selected device's neighbour two seconds away.
+    for i in range(120):
+        rec.heard(
+            "e9ca", 10.001 + i * 0.001,
+            decoded={"subtype": "sensor_data", "counter": 50 + i, "source": "EX-CTR-B"},
+            parties=other_party,
+        )  # fmt: skip
+    rec.heard(
+        "e9ca", 12,
+        decoded={"subtype": "sensor_data", "counter": 2, "source": "EX-CTR-A"},
+        parties=party,
+    )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Crowded", "e9ca")
+    assert len(keys) == 122
+    current, neighbour = keys[0], keys[-1]
+    found = _item(client, current[0], current[1])["sequence"]
+    assert found["field"] == "counter"
+    assert [entry["key"] for entry in found["entries"]] == [current[0], neighbour[0]]
+    assert [entry["position"] for entry in found["entries"]] == [1, 2]
+    assert found["truncated"] is False
