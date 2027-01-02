@@ -245,7 +245,8 @@ class Examiner:
             if detector.scope != "slice":
                 continue
             wanted = tuple(c for c in found if detector.wants(c))
-            for finding in self.ask(detector, SliceSubject(survey, wanted, self.reader)):
+            subject = SliceSubject(survey, wanted, self.reader, all_candidates=tuple(found))
+            for finding in self.ask(detector, subject):
                 target = finding.evidence.candidate if finding.evidence else None
                 if target is None:
                     continue
@@ -509,6 +510,18 @@ class Examiner:
         inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
+        sidebands = {
+            index: level
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index, level in row.evidence.sidebands.items()
+        }
+        # A matched mirror of the reader modulation is a piece of the reader,
+        # unless another detector already proved it is a signal of its own.
+        inside |= {
+            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
+        }
         protected = {index for index, rows in findings.items() if self._own(rows)}
         inside |= candidates.companions(
             [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
@@ -585,13 +598,6 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         inside |= self._paired_duplicates(found, findings, paired_checks, inside)
-        sidebands = {
-            index: level
-            for rows in findings.values()
-            for row in rows
-            if isinstance(row.evidence, Inventory)
-            for index, level in row.evidence.sidebands.items()
-        }
         self.step("naming")
         observations = []
         combs = [c for c in found if c.teeth]
