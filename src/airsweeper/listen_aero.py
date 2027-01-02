@@ -417,11 +417,14 @@ def _decode_acars(fields: dict) -> tuple[dict, bool]:
             if isinstance(ground, str) and ground:
                 fields["ground_station"] = ground
                 parties = fields.setdefault("parties", [])
+                role = "receiver" if fields.get("direction") == "downlink" else "sender"
                 if not any(
-                    party.get("scheme") == "ground-station" and party.get("value") == ground
+                    party.get("scheme") == "ground-station"
+                    and party.get("value") == ground
+                    and party.get("role") == role
                     for party in parties
                 ):
-                    parties.append({"role": "sender", "scheme": "ground-station", "value": ground})
+                    parties.append({"role": role, "scheme": "ground-station", "value": ground})
             flight = envelope.get("flight")
             if isinstance(flight, str) and flight:
                 fields["flight"] = flight

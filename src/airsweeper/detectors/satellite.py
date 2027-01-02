@@ -659,7 +659,7 @@ class Aero:
             starts = (0.0, survey.seconds - window)
         else:
             starts = (0.0, survey.seconds - window, (survey.seconds - window) / 2)
-        detected: list[float] = []
+        detected: list[tuple[float, float]] = []
         for start in starts:
             if not subject.checkpoint():
                 return
@@ -669,7 +669,7 @@ class Aero:
             for hz, target in targets:
                 if not low <= hz <= high:
                     continue
-                if any(abs(hz - seen) <= 6_000 for seen in detected):
+                if any(seen_low <= hz <= seen_high for seen_low, seen_high in detected):
                     continue
                 if not subject.checkpoint():
                     return
@@ -680,8 +680,8 @@ class Aero:
                     score, count = self._detect(tuned, self.SAMPLE_RATE, bit_rate)
                     if not score or not count:
                         continue
-                    detected.append(hz)
                     width = 15_000 if bit_rate >= 8_400 else 2_500
+                    detected.append((hz - width / 2, hz + width / 2))
                     if target is not None:
                         candidate = target
                     else:

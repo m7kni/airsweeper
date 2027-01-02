@@ -151,13 +151,13 @@ Path('frame.frm').write_bytes({units!r})
     )
 
 
-def _install_helper(tmp_path, label, text, result):
+def _install_helper(tmp_path, label, text, result, *, direction="u"):
     _tool(
         tmp_path,
         "decode_acars_apps",
         f"""import json, sys
 assert sys.argv[1:] == []
-assert sys.stdin.read() == {f"u {label} {text}\n"!r}
+assert sys.stdin.read() == {f"{direction} {label} {text}\n"!r}
 print({text!r})
 print({json.dumps(result)!r})
 """,
@@ -711,6 +711,37 @@ def test_aero_flight_prefix_requires_a_downlink_block(tmp_path):
     assert prefixed_final["flight"] == "ZZ0001"
     assert prefixed_final["flight_id"] == "ZZ0001"
     assert {"role": "sender", "scheme": "flight", "value": "ZZ0001"} in prefixed_final["parties"]
+
+
+def test_aero_ground_station_role_follows_message_direction(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    text = "TEST.ADS.TEST01"
+    adsc = {"err": False, "tags": [{"basic_report": {"lat": -0.5, "lon": 0.25, "alt": 400}}]}
+    envelope = {
+        "msg_type": "adsc_msg",
+        "crc_ok": True,
+        "gs_addr": "TEST",
+        "air_addr": "TEST1A",
+        "adsc": adsc,
+    }
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope}, direction="d")
+    downlink = _user_data_units(_acars_payload(text, block="1"), q_no=1, ref_no=2)
+    (tmp_path / "units.frm").write_bytes(b"".join(downlink))
+    last = list(listen_aero.parse_output(tmp_path))[-1]
+    assert last["direction"] == "downlink"
+    assert last["parties"] == [
+        {"role": "sender", "scheme": "registration", "value": "TEST1A"},
+        {"role": "receiver", "scheme": "ground-station", "value": "TEST"},
+    ]
+    _install_helper(tmp_path, "B6", text, {"arinc622": envelope}, direction="u")
+    uplink = _user_data_units(_acars_payload(text, block="A"), q_no=1, ref_no=2)
+    (tmp_path / "units.frm").write_bytes(b"".join(uplink))
+    last = list(listen_aero.parse_output(tmp_path))[-1]
+    assert last["direction"] == "uplink"
+    assert last["parties"] == [
+        {"role": "receiver", "scheme": "registration", "value": "TEST1A"},
+        {"role": "sender", "scheme": "ground-station", "value": "TEST"},
+    ]
 
 
 def test_aero_c_channel_skips_a_bad_checksum(tmp_path):

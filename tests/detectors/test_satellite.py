@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 from airsweeper.catalogue import Observed
-from airsweeper.model import Certainty
+from airsweeper.detectors.base import Context, SliceSubject
+from airsweeper.detectors.satellite import Aero
+from airsweeper.model import Candidate, Certainty, Span
+from airsweeper.survey import make_survey
 from airsweeper.synth import generators, satellite
 from airsweeper.synth.base import (
     IQ,
@@ -22,6 +25,7 @@ from airsweeper.synth.base import (
 )
 from airsweeper.synth.scene import Placement
 from tests.harness import analyse, assert_named, evidence
+from tests.helpers import record
 
 OWN = ("lrpt", "inmarsat-c", "iridium", "beacon-406")
 RATE = 48_000.0
@@ -216,3 +220,24 @@ def test_aero_detector_does_not_name_other_carriers_or_noise() -> None:
     assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-600"))]
     assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-10500"))]
     assert not [e for o in seen if (e := evidence(o, "inmarsat-aero-8400"))]
+
+
+def test_aero_keeps_distinct_narrow_channels_five_khz_apart(tmp_path) -> None:
+    centre, rate = 1_540_000_000, 600_000
+    generator = generators()["inmarsat-aero-1200"]
+    first, second = centre - 2_500, centre + 2_500
+    placed = [Placement(generator, first, 20.0), Placement(generator, second, 20.0)]
+    _, reader = record(tmp_path, placed, 3.0, centre_hz=centre, rate_hz=rate)
+    span = (Span(0.0, 3.0),)
+    with reader:
+        survey = make_survey(reader)
+        candidates = tuple(
+            Candidate(-1, hz - 1_250, hz + 1_250, hz, 20.0, 0.0, 1.0, span)
+            for hz in (first, first + 1_000, second)
+        )
+        subject = SliceSubject(survey, candidates, reader)
+        found = list(Aero().examine(subject, Context(centre, rate, 3.0)))
+    assert [(e.type, e.candidate.centre_hz) for e in found if e.candidate] == [
+        ("inmarsat-aero-1200", first),
+        ("inmarsat-aero-1200", second),
+    ]
