@@ -477,6 +477,49 @@ def test_batched_merge_group_scopes_all_commits_since_base(tmp_path: Path) -> No
     assert _run_scope(tmp_path, "merge_group", base) == {"browser"}
 
 
+def test_headgreen_merge_group_uses_main_sha_union_when_base_is_prior_queue_entry(
+    tmp_path: Path,
+) -> None:
+    """When HEADGREEN sets BASE to an earlier queue entry, MAIN_SHA ensures the full batch union runs."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    commit = ["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-qm", "test"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True, timeout=10)
+    for rel, content in ((SCREEN, "body{}\n"), ("docs/guide.md", "v0\n")):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    main_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    # Entry 1 touches viewer static CSS; entry 2 touches only docs.
+    (tmp_path / SCREEN).write_text("body{color:red}\n")
+    subprocess.run(["git", "add", SCREEN], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    entry1_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env, text=True, timeout=10
+    ).strip()
+    (tmp_path / "docs/guide.md").write_text("v1\n")
+    subprocess.run(["git", "add", "docs/guide.md"], cwd=tmp_path, env=env, check=True, timeout=10)
+    subprocess.run(["git", *commit], cwd=tmp_path, env=env, check=True, timeout=10)
+    shutil.copy(WORKFLOW.parents[2] / ".dockerignore", tmp_path)
+    out = subprocess.check_output(
+        ["python3", "-I", str(WORKFLOW.parents[2] / "tools/ci_scope.py")],
+        cwd=tmp_path,
+        env={
+            **env,
+            "EVENT": "merge_group",
+            "BASE": entry1_sha,
+            "MAIN_SHA": main_sha,
+        },
+        text=True,
+        timeout=10,
+    )
+    flags = dict(line.split("=", 1) for line in out.splitlines())
+    assert flags["browser"] == "full"
+
+
 @pytest.mark.parametrize(
     ("paths", "expected_families"),
     [
