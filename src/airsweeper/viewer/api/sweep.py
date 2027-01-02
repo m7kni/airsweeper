@@ -292,16 +292,24 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
             WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
                 AND o.detail IS NOT NULL
         ), visits AS (
-            SELECT key,type,count(DISTINCT recording) AS visits
-            FROM readings WHERE type IS NOT NULL AND certainty=confidence
+            SELECT key,type,
+                max(CASE certainty WHEN 'decoded' THEN 3 WHEN 'measured' THEN 2
+                    WHEN 'likely' THEN 1 ELSE 0 END) AS sure,
+                count(DISTINCT recording) AS visits
+            FROM readings WHERE type IS NOT NULL
             GROUP BY key,type
         ), top AS (
-            SELECT key,max(visits) AS visits FROM visits GROUP BY key
+            SELECT key,max(sure) AS sure FROM visits GROUP BY key
+        ), best AS (
+            SELECT v.key,v.type,v.visits
+            FROM visits v JOIN top t ON (t.key,t.sure)=(v.key,v.sure)
+        ), champions AS (
+            SELECT key,max(visits) AS visits FROM best GROUP BY key
         ), rivals AS (
-            SELECT v.key,w.winner,v.type AS rival
-            FROM visits v JOIN top t ON (t.key,t.visits)=(v.key,v.visits)
-            JOIN (SELECT DISTINCT key,winner FROM readings) w ON w.key=v.key
-            WHERE v.type<>w.winner
+            SELECT b.key,w.winner,b.type AS rival
+            FROM best b JOIN champions c ON (c.key,c.visits)=(b.key,b.visits)
+            JOIN (SELECT DISTINCT key,winner FROM readings) w ON w.key=b.key
+            WHERE b.type<>w.winner
             UNION
             SELECT r.key,r.winner,value AS rival
             FROM readings r CROSS JOIN LATERAL jsonb_array_elements_text(

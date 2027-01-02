@@ -81,6 +81,33 @@ def test_observation_parity(
     assert sum(bool(row["detail"]["rivals"]) for row in rows) == 2
 
 
+def test_disputed_rivals_match_merger_visit_ranking(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "ranking")
+    folder.make()
+    hz = CENTRE + 80_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, heard(taxonomy, hz, ("invented-a", MEASURED, 0.8)))
+        visit(catalogue, 1, heard(taxonomy, hz, ("invented-a", LIKELY, 0.8)))
+        visit(catalogue, 2, heard(taxonomy, hz, ("invented-a", LIKELY, 0.8)))
+        visit(catalogue, 3, heard(taxonomy, hz, ("invented-b", MEASURED, 0.9)))
+        visit(catalogue, 4, heard(taxonomy, hz, ("invented-b", LIKELY, 0.9)))
+        visit(catalogue, 5, heard(taxonomy, hz, ("invented-b", LIKELY, 0.9)))
+        visit(catalogue, 6, heard(taxonomy, hz, ("invented-c", MEASURED, 0.9)))
+        visit(catalogue, 7, heard(taxonomy, hz, ("invented-c", MEASURED, 0.9)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    signal = listed[hz]
+    assert (signal["type"], signal["disputed"]) == ("Invented A", True)
+    assert signal.get("rivals") == ["Invented B"], (
+        "rivals must use each type's maximum certainty and total distinct visits"
+    )
+
+
 def test_disputed_signal_rivals_named_on_list_and_history(
     world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
