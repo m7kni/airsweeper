@@ -562,6 +562,7 @@ OPERATIONS = {
                 "payload_checked": enum("true", "false", "absent", "unknown"),
                 "freq": S,
                 "encrypted": enum("true", "false"),
+                "protection": enum(*content.TIERS),
                 "from": S,
                 "to": S,
             }

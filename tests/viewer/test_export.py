@@ -2096,3 +2096,53 @@ def test_packet_filters_freeze_and_export_full_rows(exports: Exports) -> None:
     assert first["measurements"]["level"]["value"] == 3
     assert {one["value"] for one in first["identities"]} == {"EX01", "EX02"}
     assert exports.client.post("/api/v1/exports/packets", json={"nope": "x"}).status_code == 400
+
+
+def test_packet_export_applies_protection_filter(exports: Exports) -> None:
+    tiers = {
+        "clear": {"type": "UI", "source": "EX-Clear"},
+        "default_key": {
+            "type": "UI", "source": "EX-Default", "protected": True, "key_source": "default",
+        },
+        "obfuscated": {"type": "UI", "source": "EX-Obfuscated", "protection": "obfuscated"},
+        "scrambled": {"type": "UI", "source": "EX-Scrambled", "protection": "scrambled"},
+        "access_restricted": {
+            "type": "UI", "source": "EX-Access", "access_restricted": True,
+        },
+        "encrypted": {
+            "type": "UI", "source": "EX-Sealed", "protected": True, "encrypted": True,
+            "header_only": True,
+        },
+    }  # fmt: skip
+    _load_extra(
+        exports,
+        "packet-export-protection",
+        [
+            ("ax25", {"second": 10 + index, "passed": True, "check": "example", "decoded": decoded})
+            for index, decoded in enumerate(tiers.values())
+        ],
+    )
+    for tier in tiers:
+        listed = exports.client.get("/api/v1/packets", params={"type": "ax25", "protection": tier})
+        assert listed.status_code == 200, listed.text
+        shown = listed.json()["items"]
+        assert [row["protection"] for row in shown] == [tier]
+        reply = exports.client.post(
+            "/api/v1/exports/packets", json={"type": "ax25", "protection": tier}
+        )
+        assert reply.status_code == 200, reply.text
+        frozen = reply.json()
+        assert frozen["items"] == len(shown) == 1
+        made = exports.ask(format="json", selection=frozen["selection"])
+        assert exports.claim() == UUID(made["id"])
+        rows = json.loads(exports.finish(made))["items"]
+        assert [row["key"] for row in rows] == [row["key"] for row in shown]
+        assert [row["protection"] for row in rows] == [tier]
+        if tier == "default_key":
+            assert rows[0]["key_source"] == "default"
+        if tier == "encrypted":
+            assert rows[0]["header_only"] is True
+    bad = exports.client.post(
+        "/api/v1/exports/packets", json={"type": "ax25", "protection": "weak"}
+    )
+    assert bad.status_code == 400

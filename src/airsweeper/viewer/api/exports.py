@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from airsweeper.viewer import export, refresh
+from airsweeper.viewer import content, export, refresh
 from airsweeper.viewer.api import packets as packet_list
 from airsweeper.viewer.api.changes import _uuid, body, tables
 from airsweeper.viewer.api.items import _all
@@ -48,7 +48,7 @@ async def make(request: Request) -> JSONResponse:
 
 _PACKET_KEYS = frozenset(
     """sort type check tag symbol_rate tolerance variant address path receiver payload_checked
-    freq encrypted from to""".split()  # noqa: SIM905 - easier to read
+    freq encrypted protection from to""".split()  # noqa: SIM905 - easier to read
 )
 
 
@@ -102,12 +102,15 @@ async def freeze_packets(request: Request) -> JSONResponse:
     encrypted = _packet_text(asked, "encrypted")
     if encrypted not in (None, "true", "false"):
         raise Problem("bad_filter", "Encrypted must be true or false.")
+    protection = _packet_text(asked, "protection")
+    if protection is not None and protection not in content.TIERS:
+        raise Problem("bad_filter", "Protection must be one of the six tiers.")
     span = Filter.read(
         {key: value for key in ("from", "to") if (value := _packet_text(asked, key)) is not None}
     )
     scope = None
     if sort != "newest" or any(
-        (freq, encrypted, tag, filters.get("receiver"), filters.get("payload_checked"))
+        (freq, encrypted, protection, tag, filters.get("receiver"), filters.get("payload_checked"))
     ):
         selected = (
             sort,
@@ -117,6 +120,7 @@ async def freeze_packets(request: Request) -> JSONResponse:
             check,
             freq,
             encrypted,
+            protection,
             tag,
             filters,
             tolerance,
@@ -146,6 +150,9 @@ async def freeze_packets(request: Request) -> JSONResponse:
         if encrypted is not None:
             where = f"{where} AND {packet_list._ENCRYPTED}=%(encrypted)s"
             values["encrypted"] = encrypted == "true"
+        if protection is not None:
+            where = f"{where} AND ({packet_list._PROTECTION})=%(protection)s"
+            values["protection"] = protection
         if receiver := filters.get("receiver"):
             where = f"{where} AND r.radio=%(receiver)s"
             values["receiver"] = receiver
