@@ -376,6 +376,36 @@ def test_ble_withheld_payload_keeps_clear_outer_fields_in_harvest(tmp_path):
     assert "frame_hex" not in decoded
 
 
+def test_ble_harvest_keeps_decoded_certainty_and_good_frames_across_windows(tmp_path):
+    from unittest.mock import patch
+
+    from airsweeper import telemetry
+    from airsweeper.harvest import decode, parse
+    from airsweeper.model import Certainty
+    from airsweeper.synth.scene import write_scene
+
+    rate, hz = 4_000_000, 2_426_000_000
+    clear_iq, _ = _ble_frame(38, b"\x03\x09QA")
+    encrypted_iq, _ = _ble_frame(38, b"\x03\x31\x00\x01\x03\x03\x34\x12\x04\x09ENC")
+    iq = np.zeros(round(4.5 * rate), dtype=np.complex64)
+    for at_s, wave in ((0.5, clear_iq), (2.5, encrypted_iq)):
+        at = round(at_s * rate)
+        iq[at : at + len(wave)] += wave.astype(np.complex64)
+    folder = tmp_path / "recordings"
+    meta = write_scene(folder, "ble-windows", iq, hz, rate)
+    requests = parse([f"{hz}:1000000:packet-ble-adv"])
+    work = decode.Work(
+        folder / "ble-windows.sigmf-meta", meta, requests, 0, False, tmp_path, False
+    )
+    with patch.object(telemetry, "start") as start:
+        rows, errors, _, _ = decode.scan(work, None)
+    assert not errors
+    [result] = rows.values()
+    assert result.frames == 2
+    assert result.certainty == Certainty.DECODED
+    assert start.return_value.stage.call_args.kwargs["passed"] == 1
+
+
 def test_ble_ead_and_clear_bthome_text_reaches_listen_store(tmp_path):
     ad = b"\x03\x31\x00\x01" + _ad_element(0x16, b"\xd2\xfc\x40\x53\x02OK")
     read = import_module("airsweeper.listen_ble").read
