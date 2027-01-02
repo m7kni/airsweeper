@@ -802,8 +802,8 @@ def filters(page: Page, viewer: Viewer) -> None:
         ("Status", "failed", IN_CALLS.format("c.status='failed'")),
         ("Slot", "2", IN_CALLS.format("c.slot=2")),
         ("Colour code", "3", IN_CALLS.format("c.colour=3")),
-        ("Encrypted", "yes", "e.encrypted"),
-        ("Encrypted", "no", "NOT e.encrypted"),
+        ("Protection", "encrypted", "e.encrypted"),
+        ("Protection", "clear", "NOT e.encrypted"),
     ):
         side.get_by_role("combobox", name=label, exact=True).select_option(value)
         expects(where)

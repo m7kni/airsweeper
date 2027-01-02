@@ -37,12 +37,15 @@ _SPEAKERS = 6
 # What a card says. Each call of these conversations is read once, and "fits" is the filter.
 # On a monthly copy, "event" is a union that a join cannot look into by id. LATERAL with OFFSET 0
 # asks for one id at a time, and the kind leaves out the frames.
-_CARDS = """WITH line AS MATERIALIZED (
+_CARDS = (
+    """WITH line AS MATERIALIZED (
         SELECT m.conversation AS id,m.ordinal,m.call,m.copy_of FROM {members} m
             WHERE m.conversation=ANY(%(_groups)s)
         UNION ALL SELECT 'call '||one,0,one,NULL FROM unnest(%(_alone)s::bigint[]) one),
     known AS MATERIALIZED (SELECT line.*,e.event_key AS key,r.uid AS recording,e.uid,e.t,e.seconds,e.freq_hz,
-            {encrypted} AS encrypted,coalesce(p.name,'') AS type,
+            {encrypted} AS encrypted,{protection} AS protection,
+            {header_only} AS header_only,{key_source} AS key_source,
+            coalesce(p.name,'') AS type,
             p.title,w_c.mp3 IS NOT NULL AS stored,({said}) AS said,
             ({done}) AS transcribed,({where}) AS fits
         FROM line CROSS JOIN LATERAL (SELECT * FROM event WHERE id=line.call AND kind='call' OFFSET 0) e
@@ -56,6 +59,9 @@ _CARDS = """WITH line AS MATERIALIZED (
         (array_agg(call ORDER BY ordinal))[1] AS first_call,min(t) AS start,
         max(t+coalesce(seconds,0)*interval '1 second') AS end,bool_and(encrypted) AS encrypted,
         bool_or(encrypted) AS some_encrypted,
+        (array_agg(protection ORDER BY t,uid,recording) FILTER (WHERE fits))[1] AS protection,
+        (array_agg(header_only ORDER BY t,uid,recording) FILTER (WHERE fits))[1] AS header_only,
+        (array_agg(key_source ORDER BY t,uid,recording) FILTER (WHERE fits))[1] AS key_source,
         bool_or(stored AND copy_of IS NULL AND NOT encrypted) AS stored,(array_agg(freq_hz ORDER BY ordinal))[1] AS freq_hz,
         (array_agg(type ORDER BY ordinal))[1] AS type,(array_agg(title ORDER BY ordinal))[1] AS title,
         (array_agg(call ORDER BY ordinal) FILTER (WHERE said AND NOT encrypted))[1] AS first_said,
@@ -64,7 +70,17 @@ _CARDS = """WITH line AS MATERIALIZED (
         array_agg(CASE WHEN stored AND NOT encrypted THEN type END ORDER BY ordinal)
             FILTER (WHERE copy_of IS NULL) AS audio_types
     FROM known GROUP BY id""".replace(
-    "{encrypted}", content.ENCRYPTED.replace("c.status", "w_c.status")
+        "{encrypted}", content.ENCRYPTED.replace("c.status", "w_c.status")
+    )
+    .replace(
+        "{protection}",
+        content.protection_sql(content.ENCRYPTED.replace("c.status", "w_c.status")),
+    )
+    .replace(
+        "{header_only}",
+        content.header_only_sql(content.ENCRYPTED.replace("c.status", "w_c.status")),
+    )
+    .replace("{key_source}", content.KEY_SOURCE)
 )
 # One call for each speaker is enough to know who it is, however long they talked.
 _PEOPLE = """SELECT o.id,o.first,q.scheme,q.value,x.role FROM (
@@ -373,6 +389,9 @@ def _card(
     return {
         "key": call["key"],
         "recording": call["recording"],
+        "protection": row["protection"],
+        "header_only": bool(row["header_only"]),
+        **({"key_source": row["key_source"]} if row["key_source"] is not None else {}),
         "start": stamp(row["start"]),
         "seconds": (row["end"] - row["start"]).total_seconds(),
         "calls": row["calls"],

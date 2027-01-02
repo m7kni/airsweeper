@@ -50,6 +50,9 @@ clear outer headers stay scoped by slot, frequency and a finite time. DMR RAS bl
 BPTC errors are unpacked without a non-default word, a keyring word keeps the received check bytes
 with the decoded frame, and `dsd-fme` receives `-F` when a non-default keyring is configured.
 Viewer content, device totals and telemetry replay keep decoded weak-protection rows visible.
+The viewer projects each item into one of six protection tiers (`clear`, `default_key`,
+`obfuscated`, `scrambled`, `access_restricted` or `encrypted`) and keeps clear outer headers for
+header-only encrypted rows, while keeping `encrypted` as the boolean for the last tier only.
 The adapter reports sample offsets on the 48 kHz channel clock. The exporter dates these from SigMF
 capture times and recorded gaps. Neither the catalogue nor a detector fact receives the exports.
 `listen.decode_channel` accepts a contiguous voice channel at 48 kHz, except for mono

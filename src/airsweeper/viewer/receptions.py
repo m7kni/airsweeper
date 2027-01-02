@@ -78,7 +78,7 @@ _LINKS = """WITH wanted(id) AS MATERIALIZED ({targets}),known AS ({known}),
         WHERE NOT EXISTS(SELECT FROM known k WHERE k.call=w.id)),
     received AS {batch} (
         SELECT b.call,e.id,b.t,b.recording,b.evidence,b.signature,e.encrypted,e.fields,
-            e.snr_db,CASE WHEN r.seconds>0 AND r.rate>0 AND r.centre_hz IS NOT NULL
+            e.protocol_id,e.snr_db,CASE WHEN r.seconds>0 AND r.rate>0 AND r.centre_hz IS NOT NULL
                 THEN tstzrange(r.start,r.start+r.seconds*interval '1 second') END AS span
         FROM nearby b JOIN recording r ON r.uid=b.recording
         CROSS JOIN LATERAL (SELECT * FROM event WHERE recording_id=r.id

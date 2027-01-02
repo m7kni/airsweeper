@@ -106,6 +106,7 @@ _WHO = """address destination destination_id group id receiver sender source sou
     target"""
 
 _ENCRYPTED = "This {} is encrypted, so its content was not kept and there is nothing to play."
+_ENCRYPTED_HEADERS = "This {} is encrypted, so only its clear outer headers were kept."
 _STATES = {
     "encrypted": "left_out",
     "left_out": "left_out",
@@ -1027,9 +1028,12 @@ _CORRECTED_COLUMNS = _names(
     symbol_rate deviation_hz sync layout frame_bits repeat_seconds"""
 )
 
-_ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e.freq_hz,e.seconds,
+_ROW = (
+    """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e.freq_hz,e.seconds,
     e.bandwidth_hz,e.snr_db,e.level_db,p.name AS protocol,p.title,d.name AS decoder,d.version,
-    e.kind::text AS kind,e.checked::text AS checked,{encrypted} AS encrypted,e.frame_type,e.fields,
+    e.kind::text AS kind,e.checked::text AS checked,{encrypted} AS encrypted,
+    {protection} AS protection,{header_only} AS header_only,{key_source} AS key_source,
+    e.frame_type,e.fields,
     encode(e.raw,'hex') AS raw,r.path,r.radio,r.stage,r.start,r.seconds AS recording_seconds,
     r.centre_hz,r.rate,r.setup,c.status,c.slot,c.colour,c.mp3,c.audio_seconds,c.restricted,
     c.historical_reason,c.observed_available,c.observed_encrypted,
@@ -1043,7 +1047,11 @@ _ROW = """SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.sample_start,e
     LEFT JOIN position o ON o.event_id=e.id LEFT JOIN signal_shape s ON s.event_id=e.id
     LEFT JOIN signal_group g ON g.id=s.group_id
     WHERE e.uid=left(%(key)s,32)::uuid AND e.event_key=%(key)s AND r.uid=%(recording)s""".replace(
-    "{encrypted}", content.ENCRYPTED
+        "{encrypted}", content.ENCRYPTED
+    )
+    .replace("{protection}", content.protection_sql(content.ENCRYPTED))
+    .replace("{header_only}", content.header_only_sql(content.ENCRYPTED))
+    .replace("{key_source}", content.KEY_SOURCE)
 )
 _MORE = {
     "parties": """SELECT x.role,y.scheme,y.value FROM event_party x JOIN party y ON y.id=x.party_id
@@ -1875,7 +1883,13 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "kind": item.kind,
         "type": row["title"] or title(row["protocol"]),
         "encrypted": encrypted,
-        "reason": _ENCRYPTED.format(item.kind) if encrypted else None,
+        "protection": row["protection"],
+        "header_only": row["header_only"],
+        "reason": (
+            (_ENCRYPTED_HEADERS if row["header_only"] else _ENCRYPTED).format(item.kind)
+            if encrypted
+            else None
+        ),
         "identities": [] if item.partial else await _parties(conn, item),
         "texts": list(_texts(item)),
         "transcripts": _transcripts(item),
@@ -1891,6 +1905,8 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "spans": spans,
         "sequence": await related_sequence(conn, item),
     }  # fmt: skip
+    if row.get("key_source") is not None:
+        reply["key_source"] = row["key_source"]
     if unconfirmed_sensor(row["protocol"], row["fields"]):
         reply["unconfirmed"] = True
     if encrypted:

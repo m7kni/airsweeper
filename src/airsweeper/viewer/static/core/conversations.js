@@ -3,7 +3,7 @@ import { playButton } from "../panel/conversation.js";
 import { transcriptPill } from "../panel/shared/transcript-quality.js";
 import { h } from "./dom.js";
 import { count, mhz, seconds } from "./format.js";
-import { chip } from "./parts.js";
+import { badge, chip, protectionBadge } from "./parts.js";
 import { reasons } from "./results.js";
 import { itemRow } from "./rows.js";
 import { possible } from "./suggestions.js";
@@ -87,7 +87,7 @@ export const conversations = (filtered) => ({
       item,
       cls: "conv",
       members: members(row),
-      icon: row.encrypted ? "lock" : "call",
+      icon: row.encrypted ? "lock" : row.protection === "default_key" ? "key" : "call",
       title: main,
       sub: [
         !isGroup(row.to) && row.to && h("b", {}, called(row.to)),
@@ -99,7 +99,10 @@ export const conversations = (filtered) => ({
         ...accessPills(row),
         filtered && row.calls > 1 ? `${count(row.matching)} of ${calls(row.calls)} ${row.matching === 1 ? "matches" : "match"}` : calls(row.calls),
         row.seconds > 0 && seconds(row.seconds),
-        row.encrypted ? "Encrypted" : row.some_encrypted && "Partly encrypted",
+        protectionBadge(row.protection || (row.encrypted ? "encrypted" : "clear"), {
+          headerOnly: row.header_only, keySource: row.key_source,
+        }),
+        !row.encrypted && row.some_encrypted && badge("Partly encrypted", { icon: "lock" }),
         ...row.tags.map((tag) => chip(tag)),
         ...reasons(row),
       ].filter(Boolean),

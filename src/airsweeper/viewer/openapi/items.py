@@ -1,6 +1,6 @@
 """Item details, media, reception choices, identities and satellite pictures."""
 
-from airsweeper.viewer.content import DMR_PRIVACY_EVIDENCE, PARTIAL_REASONS
+from airsweeper.viewer.content import DMR_PRIVACY_EVIDENCE, PARTIAL_REASONS, TIERS
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -160,6 +160,7 @@ SCHEMAS = {
             "unconfirmed": B,
             "call_metadata": ref("CallMetadata"),
             "call_observation": ref("CallObservation"),
+            "key_source": nullable(S),
         },
         several=B | {"const": False},
         moved=B,
@@ -168,6 +169,8 @@ SCHEMAS = {
         kind=enum("call", "message", "frame", "signal"),
         type=S,
         encrypted=B,
+        protection=enum(*TIERS),
+        header_only=B,
         reason=nullable(S),
         copies=arr(
             obj(

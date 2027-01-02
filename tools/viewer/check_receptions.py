@@ -164,6 +164,9 @@ def keyboard(page: Page, viewer: Viewer) -> None:
     page.reload()
     expect(box).to_contain_text("2 receptions, 2 transmissions")
     box.scroll_into_view_if_needed()
+    # Reloading the Search screen redraws its Kind filters before they can be measured.
+    expect(signals).to_be_visible()
+    expect(frames).to_be_visible()
     # Scrolling Details can bring either target right up against the sticky header.
     for target in (signals, frames):
         bounds = target.bounding_box()

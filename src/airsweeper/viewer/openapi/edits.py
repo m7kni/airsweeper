@@ -1,5 +1,6 @@
 """Owner edits, automatic tags and background work, including the two export formats."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -135,6 +136,8 @@ _ROW = obj(
     level_db=nullable(N),
     checked=S,
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
     sample_start=nullable(I),
     position=nullable(
         obj(
@@ -244,6 +247,7 @@ _ROW = obj(
         spectrum=nullable(S),
         receptions=nullable(arr(obj(key=KEY, recording=REC, preferred=B, match=S))),
     ),
+    optional={"key_source": nullable(S)},
 )
 
 SCHEMAS = {
@@ -558,10 +562,24 @@ OPERATIONS = {
                 "payload_checked": enum("true", "false", "absent", "unknown"),
                 "freq": S,
                 "encrypted": enum("true", "false"),
+                "protection": enum(*content.TIERS),
                 "from": S,
                 "to": S,
+                "q": S
+                | {"description": "Words to find in clear decoded fields, text or protocol."},
+                "id": S | {"description": "A whole identity or its value."},
+                "snr_min": S | {"description": "Minimum signal-to-noise ratio in dB."},
             }
-        ),
+        )
+        | {
+            "patternProperties": {
+                "^field\\.": S
+                | {
+                    "description": "Decoder field equality or numeric comparison: name, "
+                    "name>=N, name>N, name<=N or name<N."
+                }
+            }
+        },
         description="Freeze every packet that matches the packet filters into a selection for an export.",
     ),
     "GET /exports/{id}": op(ref("Export")),

@@ -686,6 +686,8 @@ def test_speech_worklist_strict_schema(tmp_path: Path) -> None:
         "title": "DMR",
         "freq_hz": data.TRUNKED,
         "encrypted": False,
+        "protection": "clear",
+        "header_only": False,
         "matched": [],
         "tags": [],
     }

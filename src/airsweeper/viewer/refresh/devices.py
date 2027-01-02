@@ -36,17 +36,12 @@ _NAVIGATION = "('nav-ident','dme')"
 OBSERVATION = f"(e.kind='signal' AND k.name IN {_NAVIGATION})"
 LEGACY_DEVICE = f"({FRAME} AND 'device'=ANY(x.roles))"
 IS_DEVICE = f"({LEGACY_DEVICE} OR (({FRAME} OR {OBSERVATION}) AND {EXTRA_DEVICE}))"
-METERS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
+METERS = content.METER_PROTOCOLS
 METER = "(p.scheme='wmbus' OR coalesce(k.name=ANY(%(meter_types)s),false))"
 # The M-Bus transport header marks protected readings independently of the link check.
-# Decoded default-key, obfuscated or scrambled readings remain visible.
-WEAK = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}','')
-        IN ('obfuscated','scrambled')
-    OR coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}','')
-        IN ('default','published')
-    OR coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}','false')='true')"""
-SECURED = f"""(coalesce(e.fields#>>'{{decoded,security_mode}}',
-    e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$' AND NOT {WEAK})"""
+# Decoded default-key, obfuscated, scrambled and access-restricted readings remain visible.
+WEAK = content.WEAK
+SECURED = content.SECURED
 INCOMPLETE = "coalesce(e.fields#>>'{decoded,complete}',e.fields->>'complete','true')='false'"
 # Neighbouring tunings of the same frame differ in receiver metadata. Keep the lowest
 # tuning, but never combine distinct payloads, checks, instants, devices or recordings.

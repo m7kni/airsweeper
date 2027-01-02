@@ -50,12 +50,14 @@ _LINE = """SELECT call,copy_of,speaker,gap_seconds,row_number() OVER w AS n,coun
     WINDOW w AS (ORDER BY ordinal)"""
 _ALONE = """SELECT %(id)s::bigint AS call,NULL::bigint AS copy_of,NULL::text AS speaker,
     0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,1 AS tunings,NULL::bigint AS before"""
-_CALLS = """WITH line AS ({line})
+_CALLS = (
+    """WITH line AS ({line})
     SELECT l.call AS id,l.copy_of AS original,l.tunings,c.audio_seconds,l.n,l.total,l.copies,l.gap_seconds,l.speaker,
         l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
         o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
         p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
-        {encrypted} AS encrypted,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
+        {encrypted} AS encrypted,{protection} AS protection,{header_only} AS header_only,
+        {key_source} AS key_source,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
         (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
         (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value)
             ORDER BY x.role,q.scheme,q.value) FROM event_party x JOIN party q ON q.id=x.party_id
@@ -65,7 +67,11 @@ _CALLS = """WITH line AS ({line})
     LEFT JOIN LATERAL (SELECT event_key FROM event WHERE id=l.copy_of AND kind='call' OFFSET 0) o ON true
     WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
-    "{encrypted}", content.ENCRYPTED
+        "{encrypted}", content.ENCRYPTED
+    )
+    .replace("{protection}", content.protection_sql(content.ENCRYPTED))
+    .replace("{header_only}", content.header_only_sql(content.ENCRYPTED))
+    .replace("{key_source}", content.KEY_SOURCE)
 )
 _HEARD = """SELECT v.event_id,v.model,v.version,v.state,v.text,v.segments,v.score,v.attempts,
         t.failure,v.run_started FROM call_transcript v
@@ -196,6 +202,9 @@ def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str])
     names_ = ("key", "copy_of", "seconds", "freq_hz", "type", "status", "slot", "colour")
     return {
         **{name: row[name] for name in (*names_, "receiver", "encrypted")},
+        "protection": row["protection"],
+        "header_only": bool(row["header_only"]),
+        **({"key_source": row["key_source"]} if row["key_source"] is not None else {}),
         **content.call_access(row["fields"]),
         "recording": row["recording"].hex,
         "t": stamp(row["t"]),

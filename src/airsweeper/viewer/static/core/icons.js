@@ -25,6 +25,8 @@ const PATHS = {
   meter: "M12 4a8 8 0 100 16 8 8 0 000-16zM12 12l3-4",
   packet: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8",
   lock: "M6 11h12v9H6zM8 11V8a4 4 0 018 0v3",
+  key: "M14 7a4 4 0 11-3.5 5.9L5 18.4V21H2v-3l6-6A4 4 0 0114 7zM15 8v.1",
+  unlock: "M6 11h12v9H6zM8 11V8a4 4 0 017.5-2",
   down: "M12 4v11M7 11l5 5 5-5M5 20h14",
   undo: "M9 6L4 11l5 5M4 11h10a5 5 0 010 10h-3",
   plus: "M12 5v14M5 12h14",

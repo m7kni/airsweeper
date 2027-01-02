@@ -5,7 +5,7 @@ import { line } from "../core/chart.js";
 import { h, svg } from "../core/dom.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { schemeName } from "../core/names.js";
-import { anchor, badge, button, CHECKS, field, fieldErrors } from "../core/parts.js";
+import { anchor, badge, button, CHECKS, field, fieldErrors, protectionBadge } from "../core/parts.js";
 import { openItem } from "../core/router.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
@@ -49,9 +49,14 @@ const filterLabel = (key, value) => {
   }
   return `${labels[key]}: ${value}`;
 };
-const words = (r) => r.reading_state === "measured"
-  ? h("strong", {}, measured(r.value, r.unit))
-  : badge(STATES[r.reading_state][0], { icon: STATES[r.reading_state][1] });
+const words = (r) => {
+  const tier = protectionBadge(r.protection || (r.reading_state === "encrypted" ? "encrypted" : "clear"), {
+    headerOnly: r.header_only, keySource: r.key_source,
+  });
+  if (r.reading_state === "measured") return [h("strong", {}, measured(r.value, r.unit)), tier];
+  if (r.reading_state === "encrypted" && tier) return [tier];
+  return [badge(STATES[r.reading_state][0], { icon: STATES[r.reading_state][1] }), tier];
+};
 
 function controls(ctx, kind, choices, directory) {
   const one = (key) => ctx.filters[key] || "";

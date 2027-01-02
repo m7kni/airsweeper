@@ -1,5 +1,6 @@
 """Activity summaries, trunked radio, unknown signals, devices and packets."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     AFTER,
     KEY,
@@ -129,9 +130,12 @@ _TRUNKED_ITEM = obj(
     freq_hz=I,
     frame_type=nullable(S),
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
     slot=nullable(S),
     activity=S,
     optional={
+        "key_source": nullable(S),
         "seconds": nullable(N),
         "audio": nullable(enum("stored", "not_stored", "encrypted", "left_out")),
         "snippet": nullable(S | {"maxLength": 160}),
@@ -404,6 +408,7 @@ _PACKETS = {
     },
     "receiver": _TEXT | {"description": "Exact recording receiver label."},
     "encrypted": enum("true", "false"),
+    "protection": enum(*content.TIERS),
     "payload_checked": enum("true", "false", "absent", "unknown")
     | {
         "description": "LoRa CRC: passed, present but not verified, not present, or presence not known. Not the reception check."
@@ -423,6 +428,9 @@ _PACKET = obj(
     type=S,
     title=S,
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
+    optional={"key_source": nullable(S)},
     symbol_rate=nullable(N),
     variant=nullable(S),
     address=nullable(S),
@@ -503,9 +511,12 @@ SCHEMAS = {
     "DeviceReception": obj(
         **_HEARD,
         reading_state=enum("encrypted", "measured", "not_decoded", "missing"),
+        protection=enum(*content.TIERS),
+        header_only=B,
         name=nullable(S),
         unit=nullable(S),
         value=nullable(N),
+        optional={"key_source": nullable(S)},
     ),
 }
 
