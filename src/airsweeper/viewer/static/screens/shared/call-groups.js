@@ -1,5 +1,6 @@
 // Calls can group the cards they have loaded without changing the query or its cursor.
 import { h } from "../../core/dom.js";
+import { redraw } from "../../core/focus.js";
 import { count } from "../../core/format.js";
 
 export const CALL_GROUPS = [["", "None"], ["talkgroup", "Talkgroup"], ["channel", "Channel"]];
@@ -29,7 +30,7 @@ export function groupedCalls(signal) {
     const rows = rowsNow();
     if (!group) {
       if (!node.querySelector(".call-group")) return;
-      node.replaceChildren(...rows);
+      redraw(() => node.replaceChildren(...rows));
       return;
     }
     const grouped = new Map();
@@ -43,7 +44,7 @@ export function groupedCalls(signal) {
       made.push(h("li", { class: "call-group" }, h("h3", {}, `${label} · ${count(members.length)} loaded`)),
         ...members);
     }
-    node.replaceChildren(...made);
+    redraw(() => node.replaceChildren(...made));
   }
 
   function watch(target) {

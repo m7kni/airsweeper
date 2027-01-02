@@ -38,7 +38,10 @@ test("live PCM renders separated stereo and preserves mono after a retune", () =
   assert.deepEqual(render(), [[0.125], [0], [0]]);
 });
 
+const mutationObservers = new Set();
+
 class Element extends EventTarget {
+  nodeType = 1;
   children = [];
   attributes = new Map();
   dataset = {};
@@ -62,10 +65,16 @@ class Element extends EventTarget {
     this.tag = tag;
   }
   append(...nodes) {
-    for (const node of nodes) if (node instanceof Element) node.parent = this;
+    const added = nodes.filter((node) => node instanceof Element);
+    for (const node of added) node.parent = this;
     this.children.push(...nodes);
+    for (const observer of mutationObservers) observer.added(this, added);
   }
   replaceChildren(...nodes) {
+    // A browser blurs a control when its ancestor is detached, even if it is reattached at once.
+    if (focused && this.children.some((child) => child instanceof Element && child.contains(focused))) {
+      focused = null;
+    }
     for (const child of this.children) if (child instanceof Element) child.parent = null;
     this.children = [];
     this.append(...nodes);
@@ -975,7 +984,7 @@ test("transcript quality becomes compact pills with full detail", async () => {
   });
 });
 
-test("calls group talkgroups by identity and channels by frequency, not display labels", async () => {
+test("calls group by identity and keep row focus across grouped rebuilds", async () => {
   const { conversations } = await load("core/conversations.js");
   const { groupedCalls } = await load("screens/shared/call-groups.js");
   const previous = {
@@ -994,7 +1003,36 @@ test("calls group talkgroups by identity and channels by frequency, not display 
   globalThis.addEventListener = () => {};
   globalThis.scrollY = 0;
   globalThis.scrollTo = () => {};
-  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.records = [];
+      this.queued = false;
+    }
+    observe(target) {
+      if (!this.targets.includes(target)) this.targets.push(target);
+      mutationObservers.add(this);
+    }
+    disconnect() {
+      this.targets = [];
+      this.records = [];
+      mutationObservers.delete(this);
+    }
+    added(target, nodes) {
+      if (!nodes.length || !this.targets.includes(target)) return;
+      this.records.push({ addedNodes: nodes });
+      if (this.queued) return;
+      this.queued = true;
+      queueMicrotask(() => {
+        this.queued = false;
+        if (!this.targets.length || !this.records.length) return;
+        const records = this.records;
+        this.records = [];
+        this.callback(records, this);
+      });
+    }
+  };
   const stop = new AbortController();
   const list = h("ul", { class: "rows" });
   try {
@@ -1008,10 +1046,10 @@ test("calls group talkgroups by identity and channels by frequency, not display 
       encrypted: false, some_encrypted: false, sound: false,
     });
     const shared = { value: "100", name: "Shared name" };
-    list.append(
-      row("a", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel"),
-      row("b", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel"),
-      row("c", { ...shared, id: "p25-group::100", scheme: "p25-group" }, 453_225_000, "Shared channel"));
+    const first = row("a", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    const second = row("b", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    const third = row("c", { ...shared, id: "p25-group::100", scheme: "p25-group" }, 453_225_000, "Shared channel");
+    list.append(first, second, third);
     document.body.append(list);
     const grouped = groupedCalls(stop.signal);
     grouped.watch(list);
@@ -1022,6 +1060,33 @@ test("calls group talkgroups by identity and channels by frequency, not display 
     grouped.set("channel");
     assert.deepEqual(headers(), ["Shared channel · 2 loaded", "Shared channel · 1 loaded"],
       "distinct channels with the same display label are separate groups");
+    const open = (row) => row.querySelector("[data-open]");
+    grouped.set("talkgroup");
+    const fourth = row("d", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    list.append(fourth);
+    open(fourth).focus();
+    await settle();
+    assert.equal(document.activeElement, open(fourth),
+      "the observer rebuild keeps focus on the row just loaded by Show more");
+    const fifth = row("e", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    open(first).focus();
+    list.append(fifth);
+    await settle();
+    assert.equal(document.activeElement, open(first),
+      "the observer rebuild keeps focus on the already focused row");
+    const outside = h("button", {}, "Outside");
+    view.append(outside);
+    outside.focus();
+    const sixth = row("f", { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, 453_125_000, "Shared channel");
+    list.append(sixth);
+    await settle();
+    assert.equal(document.activeElement, outside,
+      "the observer rebuild does not steal focus from elsewhere");
+    open(first).focus();
+    grouped.set("channel");
+    assert.equal(document.activeElement, open(first), "changing grouping keeps the same row control focused");
+    grouped.set("");
+    assert.equal(document.activeElement, open(first), "ungrouping keeps the same row control focused");
   } finally {
     if (list.parent) list.remove();
     if (view.parent) view.remove();
