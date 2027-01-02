@@ -8,6 +8,7 @@ import pytest
 
 from airsweeper import listen_fields, listen_sensors, listen_store
 from airsweeper.harvest.events import packet_events
+from airsweeper.sigmf import Meta
 from airsweeper.synth import pulses
 
 RATE = 250000
@@ -39,7 +40,7 @@ def reports(monkeypatch, *rows):
 
 def stored(tmp_path, iq):
     raw = list(listen_fields.packets(iq, RATE, "eurochron"))
-    meta = SimpleNamespace(rate_hz=RATE, start="2026-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", RATE, 0, 0, "2026-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)],
         seconds=len(iq) / RATE,
