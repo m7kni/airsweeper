@@ -449,26 +449,28 @@ async def packets(request: Request) -> JSONResponse:
                     OR EXISTS(SELECT FROM protocol p WHERE p.id=e.protocol_id
                         AND lower(p.name) LIKE %({param})s ESCAPE '\\'))"""
         if identity is not None:
-            scheme, who = "", identity
+            scheme, network, who = "", "", identity
             if "::" in identity:
                 pieces = identity.split("::", 1)
-                scheme, who = pieces[0], pieces[1]
                 from urllib.parse import unquote
 
-                scheme, who = unquote(scheme), unquote(who)
+                scheme, who = unquote(pieces[0]), unquote(pieces[1])
             elif identity.count(":") == 2:
                 from urllib.parse import unquote
 
                 parts = [unquote(part) for part in identity.split(":")]
-                scheme, who = parts[0], parts[2]
+                scheme, network, who = parts
             p_scheme = f"i{len(values)}"
-            p_who = f"i{len(values) + 1}"
+            p_network = f"i{len(values) + 1}"
+            p_who = f"i{len(values) + 2}"
             values[p_scheme] = scheme
+            values[p_network] = network
             values[p_who] = who
             tests = [
                 f"""EXISTS(SELECT FROM event_party x JOIN party p ON p.id=x.party_id
                 WHERE x.event_id=e.id AND p.value=%({p_who})s
-                AND (%({p_scheme})s='' OR p.scheme=%({p_scheme})s))"""
+                AND (%({p_scheme})s='' OR p.scheme=%({p_scheme})s)
+                AND (%({p_network})s='' OR p.network=%({p_network})s))"""
             ]
             if scheme == "":
                 for key in ("address", "source", "destination", "talkgroup"):

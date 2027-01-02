@@ -221,6 +221,30 @@ def test_packet_identity_scheme_restricts_field_fallbacks(world: World) -> None:
     assert ask(client, True, id="EX-MS1") == {"count": 2, "complete": True}
 
 
+def test_packet_identity_network_restricts_party_lookup(world: World) -> None:
+    rec = data.Recording("packet-network", "EX-Network", data.EMPTY_HOUR, data.SENSOR)
+    for second, network, snr in ((1, "EX-NET-A", 10), (2, "EX-NET-B", 11)):
+        rec.heard(
+            "meshtastic", second, snr_db=snr,
+            decoded={"type": "PHY frame", "source": "EX-MS1", "network": network},
+            parties=[{"scheme": "meshtastic", "network": network, "value": "EX-MS1", "role": "sender"}],
+        )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+
+    a = ask(client, id="meshtastic:EX-NET-A:EX-MS1")
+    b = ask(client, id="meshtastic:EX-NET-B:EX-MS1")
+    assert [row["snr_db"] for row in a["items"]] == [10]
+    assert [row["snr_db"] for row in b["items"]] == [11]
+    assert ask(client, True, id="meshtastic:EX-NET-A:EX-MS1") == {"count": 1, "complete": True}
+    assert ask(client, True, id="meshtastic:EX-NET-B:EX-MS1") == {"count": 1, "complete": True}
+    assert ask(client, id="meshtastic:EX-NET-C:EX-MS1")["items"] == []
+    assert ask(client, True, id="meshtastic:EX-NET-C:EX-MS1") == {"count": 0, "complete": True}
+    for identity in ("meshtastic::EX-MS1", "EX-MS1"):
+        assert {row["snr_db"] for row in ask(client, id=identity)["items"]} == {10, 11}
+        assert ask(client, True, id=identity) == {"count": 2, "complete": True}
+
+
 def test_packet_field_equality_matches_array_members(world: World) -> None:
     rec = data.Recording("packet-field-array", "EX-Array", data.EMPTY_HOUR, data.SENSOR)
     rec.heard(
