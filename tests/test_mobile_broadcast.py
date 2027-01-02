@@ -148,3 +148,24 @@ def test_nr_mixed_scs_tables_accept_layouts(
     assert spacing == common_scs
     assert width == blocks * 12
     assert low == -120 * ssb_scs - offset * 12 * common_scs
+
+
+def test_nr_mixed_scs_table_13_3_decodes_48_rb_sib1():
+    from airsweeper import nr_sib
+    from tests.mobile_broadcast import nr_mixed_table_13_3
+
+    iq, rate, centre = nr_mixed_table_13_3()
+    assert rate == 10_000_000
+    mib = {
+        "coreset_zero": 0,
+        "search_space_zero": 0,
+        "k_ssb": 0,
+        "common_scs_hz": 15000,
+        "dmrs_type_a_position": 2,
+    }
+    assert nr_sib.sib1(iq, rate, centre, 0, 613, 570, (mib, 0, 0), 0, 30000) == {
+        "plmn": "00102",
+        "plmns": ["00102"],
+        "tac": 9,
+        "cell_id": 31,
+    }

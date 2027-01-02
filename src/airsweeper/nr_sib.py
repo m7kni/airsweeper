@@ -510,8 +510,8 @@ def sib1(iq, rate, centre, freq, pci, t, mib, beam, spacing=15000):
                         continue
                     rb = _rb_allocation(start, run, interleave, blocks)
                     if (
-                        low + rb.min() * 12 * spacing < -rate / 2
-                        or low + (rb.max() + 1) * 12 * spacing > rate / 2
+                        low + rb.min() * 12 * common < -rate / 2
+                        or low + (rb.max() + 1) * 12 * common > rate / 2
                     ):
                         reason = "recording too narrow for allocation"
                         continue

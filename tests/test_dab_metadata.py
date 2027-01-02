@@ -192,3 +192,16 @@ def test_fig_0_2_0_9_0_13_and_0_18_fields(monkeypatch: pytest.MonkeyPatch) -> No
         and fields["announcements"] == [{"service_id": 0x1234, "flags": 0x0102, "clusters": [3, 7]}]
         for _, _, fields in rows
     )
+
+
+def test_current_and_next_fig_0_1_are_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Subchannel 1: current short-form table index 5, next index 7, other ensemble index 9.
+    current = b"\x04\x01\x04\x10\x05"
+    next_config = b"\x04\x81\x04\x20\x07"
+    other_ensemble = b"\x04\x41\x04\x30\x09"
+    groups = (*example.FIGS, current, next_config, other_ensemble)
+    rows = _read(_samples(monkeypatch, groups))
+    assert rows and all(
+        fields["subchannels"] == [{"id": 1, "start_cu": 16, "table_index": 5}]
+        for _, _, fields in rows
+    )

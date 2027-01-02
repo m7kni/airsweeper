@@ -410,3 +410,32 @@ def test_rds2_streams_decode_type_c_groups(monkeypatch) -> None:
         row["fid"] == 1 and row["channel"] == 5 and row["app_data"] == "41123456789abc"
         for row in rows
     )
+
+
+def test_rds_at_128k_decodes_ordinary_rds_and_skips_rds2(monkeypatch):
+    from scipy.signal import resample_poly
+
+    from airsweeper.channel import Channel
+    from airsweeper.detectors.base import Context
+    from airsweeper.detectors.broadcast import BroadcastFm, RdsChecks, Service, rds2_streams
+    from airsweeper.model import Candidate, Span
+
+    iq, rate = _service_signal(monkeypatch)
+    narrow = resample_poly(iq, 4, 15).astype(np.complex64)
+    assert narrow.size == 256_000
+    rate = 128_000
+    spans = (Span(0, narrow.size / rate),)
+    candidate = Candidate(0, CENTRE - 90_000, CENTRE + 90_000, CENTRE, 20, -30, 1, spans)
+    channel = Channel(candidate, rate, narrow, spans, 0.001)
+    service: Service = {}
+    checks = RdsChecks()
+    evidence = list(
+        BroadcastFm().examine(
+            channel, Context(CENTRE, rate, narrow.size / rate), service=service, checks=checks
+        )
+    )
+    assert any(item.type == "rds" and item.certainty == Certainty.DECODED for item in evidence)
+    assert service["pi"] == "FACE" and service["station"] == "TEST FM1"
+    assert service["af_khz"] == [87600] and "rds2" not in service
+    assert checks.counts and checks.counts[0] >= 5
+    assert rds2_streams(narrow, rate) == []

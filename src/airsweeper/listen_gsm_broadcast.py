@@ -304,7 +304,7 @@ def _parse_si(block: bytes, frame: int) -> Broadcast:
     if kind in (0x1A, 0x02):  # SI2 and SI2bis
         if len(block) < 22:
             return {}
-        result = {"rach_control": _rach(block[19:22])}
+        result: Broadcast = {"rach_control": _rach(block[19:22])}
         if (arfcn := _frequency_list(block[3:19])) is not None:
             result["neighbour_arfcn"] = arfcn
         if kind == 0x1A and len(block) >= 23:
@@ -314,7 +314,7 @@ def _parse_si(block: bytes, frame: int) -> Broadcast:
     if kind == 0x03:  # SI2ter
         if len(block) < 19:
             return {}
-        result = {}
+        result: Broadcast = {}
         if (arfcn := _frequency_list(block[3:19])) is not None:
             result["neighbour_arfcn"] = arfcn
         return result
@@ -407,7 +407,7 @@ def search_gsm_broadcast(iq: _IQ, rate: int, centre_hz: float) -> tuple[float, B
             elif fields.get("bsic") == found.get("bsic"):
                 for key, value in fields.items():
                     if key not in ("frame_number", "bsic", "arfcn") and key not in found:
-                        found[key] = value
+                        found.update({key: value})
     if found is None:
         return None
     return delay_out, found

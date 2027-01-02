@@ -32,6 +32,7 @@ MIN_RDS_RATE = 120_000
 RDS_SPS = 16
 CYCLES_A_BIT = 48  # 57 kHz divided by the 1187.5 bit/s clock
 RDS_BIT_HZ = 3 * PILOT_HZ / CYCLES_A_BIT
+RDS_BAND_HZ = 2_400.0
 BLOCK = 26
 NEEDED_BLOCKS = 5
 MIN_RDS_S = NEEDED_BLOCKS * BLOCK * CYCLES_A_BIT / (3 * PILOT_HZ)
@@ -420,7 +421,7 @@ def _rds_bits(
     spectrum = fft.rfft(multiplex[:size])
     points = round(size * RDS_SPS * RDS_BIT_HZ / rate_hz)
     middle = round(subcarrier_hz * size / rate_hz)
-    half = min(points // 2 - 1, round(2_400.0 * size / rate_hz))
+    half = min(points // 2 - 1, round(RDS_BAND_HZ * size / rate_hz))
     part = np.zeros(points, np.complex64)
     part[: half + 1] = spectrum[middle : middle + half + 1]
     part[-half:] = spectrum[middle - half : middle]
@@ -537,6 +538,8 @@ def rds2_streams(
         subcarrier += 3 * float(turn) / (2 * np.pi) * rate / (size // 20)
     rows: list[dict[str, object]] = []
     for stream, frequency in enumerate((66500.0, 71250.0, 76000.0), start=1):
+        if frequency + RDS_BAND_HZ > rate / 2:
+            continue
         longest, _, found = _aligned_blocks(_rds_bits(multiplex, rate, frequency))
         if longest < NEEDED_BLOCKS:
             continue

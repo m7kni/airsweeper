@@ -56,6 +56,8 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
     for block in blocks:
         for kind, group in dab_fic._groups(block):
             if kind == 0:
+                if group[0] & 0xC0:  # next configuration (C/N) or other ensemble (OE)
+                    continue
                 extension = group[0] & 0x1F
                 long_sid = bool(group[0] & 0x20)
                 if extension == 0 and len(group) in (5, 6):
@@ -65,7 +67,9 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
                         subchannels[info["id"]] = info
                 elif public_fields and extension == 2:
                     for info in dab_fic.services(group[1:], long_sid=long_sid):
-                        service_components[int(info["service_id"])] = info
+                        service_id = info["service_id"]
+                        if isinstance(service_id, int):
+                            service_components[service_id] = info
                 elif public_fields and extension == 9:
                     if info := dab_fic.country_lto(group[1:]):
                         country.update(info)
@@ -73,16 +77,21 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
                     utc = dab_fic.clock(group[1:]) or utc
                 elif public_fields and extension == 13:
                     for info in dab_fic.user_applications(group[1:], long_sid=long_sid):
-                        key = (int(info["service_id"]), int(info["component"]))
-                        user_applications[key] = info
+                        service_id, component = info["service_id"], info["component"]
+                        if isinstance(service_id, int) and isinstance(component, int):
+                            user_applications[(service_id, component)] = info
                 elif public_fields and extension == 17:
                     programme_types.update(dab_fic.programme_types(group[1:]))
                 elif public_fields and extension == 18:
                     for info in dab_fic.announcements(group[1:]):
-                        announcement_rows[int(info["service_id"])] = info
+                        service_id = info["service_id"]
+                        if isinstance(service_id, int):
+                            announcement_rows[service_id] = info
                 elif public_fields and extension == 22:
                     for info in dab_fic.transmitters(group[1:]):
-                        transmitters[int(info["main_id"])] = info
+                        main_id = info["main_id"]
+                        if isinstance(main_id, int):
+                            transmitters[main_id] = info
             if kind != 1 or (label := dab_fic._label(group)) is None:
                 continue
             extension, reference, text = label

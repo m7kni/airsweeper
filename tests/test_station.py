@@ -291,6 +291,7 @@ def test_gsm_si1_si2_si4_and_full_si3_fields() -> None:
         + bytes((0x2B,)) * 4
     )
     fields = read_gsm_broadcast(gsm_si_block(block, frame=103))
+    assert fields is not None
     assert fields["cell_id"] == 0x4321
     assert fields["control_channel"] == {
         "mscr": True,
