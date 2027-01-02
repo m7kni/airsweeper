@@ -37,7 +37,7 @@ const TABS = {
   workbench: ["Workbench views", [["Spectrum", "workbench"], ["Measure", "measure"], ["Compare", "compare"], ["Bookmarks", "bookmarks"]]],
   tags: ["What to manage", [["Tags", "tags"], ["Names", "tags", "names"], ["Corrections", "tags", "corrections"], ["Automatic rules", "rules"], ["History", "tags", "history"], ["Saved searches", "tags", "saved"], ["Needs a look", "tags", "review"]]],
 };
-const SECTIONS = ["conversation", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
+const SECTIONS = ["conversation", "thread", "summary", "checks", "edits", "identities", "copies", "fields", "raw", "source", "redecode"];
 const ACTIONS = ["tag", "collection", "queue", "map", "export", "rule", "follow", "alert", "compare", "bookmark", "listening"];
 const BARS = { "recording-strip": "#strip", player: "#player", meaning: null };
 

@@ -241,7 +241,13 @@ def test_application_fallback_keeps_envelope(
     assert kind == "messages" and row["passed"]
     if state == "confirmed":
         assert fields["application"] == app and fields[app] == decoded
-        assert not {"text", "frame_hex", "layout"} & fields.keys()
+        assert fields["text"] == (decoded["text"] if app == "ohma" else text)
+        if mode == "acars":
+            assert fields["frame_hex"] == frame[12:-1].hex()
+            assert fields["layout"] == "ARINC 618 mode through BCS, including parity"
+        else:
+            assert fields["frame_hex"] == frame.hex()
+            assert "layout" not in fields
     else:
         assert not {"application", app} & fields.keys()
         if mode == "acars":
@@ -254,20 +260,19 @@ def test_application_fallback_keeps_envelope(
     assert private["passed"] and private["decoded"] == {}
 
 
-def test_miam_keeps_structure_not_file_body(tmp_path, monkeypatch):
+def test_miam_keeps_structure_and_clear_body(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("AIRSWEEPER_DECODER_DIR", str(tmp_path / "missing"))
     text = "#T2BT-3!!!!!|TEST"
     core = {"version": 2, "pdu_type": 0, "data": {"msg_num": 3, "message": {"text": "TEST"}}}
     _helper(tmp_path, "H1", text, {"miam": {"single_transfer": {"miam_core": core}}})
-    ((_, row),), _ = _harvest(vdlreader.burst(_embedded(text)), "vdl2")
+    frame = _embedded(text)
+    ((_, row),), _ = _harvest(vdlreader.burst(frame), "vdl2")
     fields = row["decoded"]
-    assert fields["miam"]["single_transfer"]["miam_core"] == {
-        "version": 2,
-        "pdu_type": 0,
-        "data": {"msg_num": 3},
-    }
-    assert "text" not in fields and "frame_hex" not in fields
+    assert fields["application"] == "miam"
+    assert fields["miam"]["single_transfer"]["miam_core"] == core
+    assert fields["text"] == "TEST"
+    assert fields["frame_hex"] == frame.hex()
 
 
 @pytest.mark.parametrize("mode", ["acars", "vdl2"])
@@ -307,10 +312,19 @@ def test_miam_nested_helper_body(tmp_path, monkeypatch, mode, variant, app_metad
         else:
             assert not {"text", "frame_hex"} & fields.keys()
     else:
-        assert not {"text", "frame_hex"} & fields.keys()
+        assert fields["application"] == "miam"
+        expected = {**metadata}
+        expected[variant] = {**app_metadata, "message": body}
         core = fields["miam"]["single_transfer"]["miam_core"]
-        assert "message" not in core["data"][variant], "MIAM body retained"
-        assert core == {**pdu, "data": metadata}
+        assert core == {**pdu, "data": expected}
+        assert core["data"][variant]["message"] == body
+        assert fields["text"] == body.get("text", text)
+        if mode == "acars":
+            assert fields["frame_hex"] == _embedded(text, label="MA")[12:-1].hex()
+            assert fields["layout"] == "ARINC 618 mode through BCS, including parity"
+        else:
+            assert fields["frame_hex"] == _embedded(text, label="MA").hex()
+            assert "layout" not in fields
 
 
 def test_cli_stores_vdl_application(tmp_path, monkeypatch):

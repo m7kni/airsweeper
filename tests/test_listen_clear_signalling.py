@@ -1,10 +1,12 @@
 """Checked clear signalling on invented channels, without hardware or a store."""
 
+from typing import Any
+
 import numpy as np
 from scipy.signal import resample_poly
 
 from airsweeper import listen_fields
-from airsweeper.listen import decode_channel, dpmr, edacs, nxdn, p25, smartnet
+from airsweeper.listen import control, decode_channel, dpmr, edacs, nxdn, p25, smartnet
 from airsweeper.listen.recordings import Cut, utc
 from airsweeper.listen.sync import receive
 from airsweeper.synth import fourfsk as tx
@@ -37,8 +39,9 @@ def test_p25_outbound_signalling():
     ]
     iq = tx.p25_iq(np.concatenate(parts))
     rows = [row for _, row in p25.frames(receive(iq)) if row["type"] == "tsbk"]
-    assert len(rows) == 7
-    aff, reg, tdma, vu, sccb, service, vendor = rows
+    assert len(rows) == 8
+    aff, reg, tdma, vu, sccb, service, protected_aff, vendor = rows
+    assert protected_aff["protected"] and protected_aff["message"] == "group-affiliation-response"
     assert aff.get("message") == "group-affiliation-response", "missing P25 affiliation response"
     assert (aff["global_affiliation"], aff["response"], aff["announcement_group"]) == (True, 1, 49)
     assert (aff["talkgroup"], aff["destination"]) == (65, 23)
@@ -88,9 +91,11 @@ def test_p25_clear_phase_1_voice_link():
         )
     )
     rows = [row for _, row in p25.frames(receive(iq)) if row["type"] == "link-control"]
-    assert len(rows) == 2, "missing checked clear P25 link control"
-    group, unit = rows
+    assert len(rows) == 3, "missing checked clear P25 link control"
+    group, protected_group, unit = rows
     assert (group["variant"], group["source"], group["talkgroup"]) == ("ldu1", 21, 49)
+    assert protected_group["protected_voice"] is True
+    assert (protected_group["source"], protected_group["talkgroup"]) == (23, 51)
     assert (unit["source"], unit["destination"]) == (25, 53)
 
 
@@ -124,10 +129,11 @@ def test_p25_phase_1_header_clear_indication_and_termination():
     rows = [
         row for _, row in p25.frames(receive(_p25_phase_one_iq())) if row["type"] == "link-control"
     ]
-    assert [row["variant"] for row in rows] == ["hdu", "ldu2", "tdulc"]
-    assert rows[0]["talkgroup"] == 53 and rows[2]["source"] == 55
-    assert rows[2]["message"] == "call-termination"
-    assert all("frame_hex" not in row for row in rows[:2])
+    assert [row["variant"] for row in rows] == ["hdu", "hdu", "ldu2", "tdulc"]
+    assert rows[0]["talkgroup"] == 53 and rows[1]["protected_voice"] is True
+    assert rows[1]["talkgroup"] == 54 and rows[3]["source"] == 55
+    assert rows[3]["message"] == "call-termination"
+    assert all("frame_hex" not in row for row in rows[:3])
 
 
 def test_nxdn_advertised_direct_frequency():
@@ -187,6 +193,55 @@ def _nxdn_window_iq():
     return iq
 
 
+def test_nxdn_station_id_carries_across_replay_windows(tmp_path):
+    iq = np.zeros(9 * 48_000, np.complex64)
+    for second, message in (
+        (3.5, bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-"),
+        (3.7, bytes([0x17, len(b"X-")]) + b"X-"),
+        (4.3, bytes([0x17, 0x40 | len(b"1")]) + b"1"),
+        (6.0, bytes([0x17, 0x40 | len(b"Z")]) + b"Z"),
+    ):
+        first = round(second * 48_000)
+        burst = narrow_voice.cac([message], 2400)
+        iq[first : first + burst.size] = burst
+    rows = decode_channel(_cut(tmp_path), 440_000_000, iq, "nxdn-data", work=tmp_path).messages
+    stations = [row["decoded"] for row in rows if row["decoded"].get("type") == "DST_ID_INFO"]
+    complete = [row["station_id"] for row in stations if "station_id" in row]
+    assert complete == ["DEMO-X-1"]
+    assert stations[-1]["station_part"] == "Z"
+    assert "station_id" not in stations[-1]
+
+
+def test_nxdn_station_id_rejects_non_printable_segment():
+    def read(messages):
+        return [
+            row
+            for _, row in nxdn.frames(receive(narrow_voice.cac(messages, 2400)))
+            if row.get("type") == "DST_ID_INFO"
+        ]
+
+    bad = read(
+        [
+            bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-",
+            bytes([0x17, len(b"\xff\xfe")]) + b"\xff\xfe",
+            bytes([0x17, 0x40 | len(b"X")]) + b"X",
+        ]
+    )
+    assert len(bad) == 3
+    assert all("station_id" not in row for row in bad)
+    assert bad[1]["station_hex"] == "fffe" and "station_part" not in bad[1]
+    assert bad[-1]["station_part"] == "X"
+
+    good = read(
+        [
+            bytes([0x17, 0x80 | len(b"DEMO-")]) + b"DEMO-",
+            bytes([0x17, len(b"X-")]) + b"X-",
+            bytes([0x17, 0x40 | len(b"1")]) + b"1",
+        ]
+    )
+    assert [row["station_id"] for row in good if "station_id" in row] == ["DEMO-X-1"]
+
+
 def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
     iq = _nxdn_window_iq()
 
@@ -197,8 +252,8 @@ def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
 
     rows = read(iq)
     directs = [row for row in rows if row["decoded"].get("outbound_frequency_number") == 291]
-    assert len(directs) == 1, "replay lost the checked NXDN site context at the window boundary"
-    (direct,) = directs
+    assert len(directs) == 3, "relaxed NXDN site context did not survive the replay windows"
+    direct = directs[0]
     assert direct["passed"] and direct["check"] == "LICH parity and CAC CRC16"
     assert direct["decoded"]["inbound_frequency_number"] == 510
     assert "channel" not in direct["decoded"]
@@ -210,6 +265,8 @@ def test_nxdn_replay_preserves_addressing_across_windows(tmp_path):
     )
     assert [row["decoded"]["type"] for row in rows] == [
         "SITE_INFO",
+        "VCALL_ASSGN",
+        "VCALL_ASSGN",
         "VCALL_ASSGN",
         "SITE_INFO",
         "VCALL_ASSGN",
@@ -246,6 +303,7 @@ def test_nxdn_only_checked_clear_short_text():
     assert weak_packet.get("text") == "DEMO TEXT"
     (private,) = read(b"\x83\0", cipher=2)
     assert private["encrypted"] and private["protection"] == "encrypted"
+    assert private["header_only"] is True and private["header_hex"]
     assert not {"content", "text", "data_hex", "frame_hex"} & private.keys()
     _, unknown = read(b"\x82\0")
     assert unknown["type"] == "data-packet" and not {"content", "text"} & unknown.keys()
@@ -567,6 +625,7 @@ def test_replay_checked_boundary_labels(tmp_path):
     links = [row for row in rows if row["decoded"]["type"] == "link-control"]
     assert [row["check"] for row in links] == [
         "NID BCH, Golay and Reed-Solomon",
+        "NID BCH, Golay and Reed-Solomon",
         "NID BCH, Hamming and Reed-Solomon",
         "NID BCH, Golay and Reed-Solomon",
     ], "P25 voice link check must include inner and outer parity"
@@ -647,3 +706,521 @@ def test_mpt_status_ahoy_uses_only_checked_interprefix_address():
         [("receiver", "3/21")],
         [("receiver", "3/21"), ("sender", "3/29")],
     ]
+
+
+def test_nxdn_dfa_cch_adjacent_and_multisegment_station_id():
+    site = bytes.fromhex("180001020000000000000084000000000000")
+    cch = bytes([0x1A, 0, 1, 2, 0x12, 0x34, 0x56, 0x78]) + bytes(10)
+    adjacent = bytes([0x1B, 1, 2, 3, 0xAB, 0xCD, 4, 5, 6, 0x11, 0x22, 0, 0, 0, 0, 0, 0, 0])
+    parts = [
+        bytes([0x17, (2 << 6) | 5]) + b"DEMO-" + bytes(11),
+        bytes([0x17, (0 << 6) | 1]) + b"X" + bytes(15),
+        bytes([0x17, (1 << 6) | 2]) + b"-1" + bytes(14),
+    ]
+    iq = narrow_voice.cac([site, cch, adjacent, *parts], 2400)
+    rows = [row for _, row in nxdn.frames(receive(iq))]
+    by_type = {row["type"]: row for row in rows if row["type"] != "DST_ID_INFO"}
+    assert by_type["CCH_INFO"]["addressing"] == "direct-frequency"
+    assert by_type["CCH_INFO"]["channels"] == [0x1234, 0x5678]
+    assert by_type["ADJ_SITE_INFO"]["addressing"] == "direct-frequency"
+    assert [item["channel"] for item in by_type["ADJ_SITE_INFO"]["adjacent"]] == [0xABCD, 0x1122]
+    stations = [row for row in rows if row["type"] == "DST_ID_INFO"]
+    assert stations[-1]["station_id"] == "DEMO-X-1"
+
+
+def _nxdn_short_packet(payload, *, cipher=0):
+    crc = tx.crc(np.unpackbits(np.frombuffer(payload, np.uint8)), 0x04C11DB7, 32, 0xFFFFFFFF)
+    body = payload + crc.to_bytes(4)
+    size = 8
+    chunks = [body[i : i + size].ljust(size, b"\0") for i in range(0, len(body), size)]
+    padding = len(chunks) * size - len(body)
+    header = bytes([0x38, 0, 32, 0, 21, 0, 23, cipher << 6, len(chunks) - 1, padding << 3]).ljust(
+        size + 2, b"\0"
+    )
+    parts = [header]
+    for index, chunk in enumerate(chunks):
+        parts.append(bytes([0x39, 17 * (len(chunks) - 1 - index)]) + chunk)
+    frames = [narrow_voice._frame(part, False, False) for part in parts]
+    for frame in frames:
+        frame[-144:] = 0
+    return narrow_voice._iq(np.concatenate(frames), 2400)
+
+
+def test_nxdn_short_text_latin1_gps_and_store(tmp_path):
+    import json
+
+    from airsweeper import listen_store
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    for index, (payload, expected_text, gps) in enumerate(
+        (
+            (b"\x83\0line1\n\xe9", "line1\n\u00e9", None),
+            (b"\x83\0" + record, record.decode(), (10.25, -20.5)),
+        )
+    ):
+        rows: list[dict[str, Any]] = [
+            {
+                "utc": "2026-01-01T00:00:00.000000Z",
+                "frequency_hz": 440_000_000,
+                "mode": "nxdn-data",
+                "sample_offset": round(delay * 2400),
+                "decoder": "nxdn-data",
+                "decoder_version": "7",
+                "passed": True,
+                "check": "LICH parity, block CRC and packet CRC32",
+                "decoded": row,
+            }
+            for delay, row in nxdn.frames(receive(_nxdn_short_packet(payload)))
+        ]
+        packet: dict[str, Any] = rows[-1]["decoded"]
+        assert packet["type"] == "data-packet"
+        assert packet["text"] == expected_text and packet["frame_hex"] and packet["data_hex"]
+        if gps:
+            assert (packet["latitude"], packet["longitude"]) == gps
+        with listen_store.run(tmp_path / f"nxdn-{index}.db", {}) as (db, run):
+            listen_store.write(
+                db, run, tmp_path, [("messages", row) for row in rows], {"path": "x"}
+            )
+            saved = [
+                json.loads(item)["decoded"] for (item,) in db.execute("SELECT fields FROM messages")
+            ]
+        found = [row for row in saved if row.get("type") == "data-packet"]
+        assert found and found[0]["text"] == expected_text
+        assert found[0]["frame_hex"] and found[0]["data_hex"]
+        if gps:
+            assert (found[0]["latitude"], found[0]["longitude"]) == gps
+
+
+def test_p25_vendor_mfid_and_protected_tdulc():
+    def golay_unit(unit, payload, parity, symbol_bits):
+        words = tx.reed_solomon(tx.sixes(tx.hex_bits(payload)), parity, 6, 0x43)
+        if symbol_bits == 12:
+            words = [high << 6 | low for high, low in zip(words[::2], words[1::2], strict=True)]
+        data = [tx.bits_of(tx.golay24(word), symbol_bits + 12) for word in words]
+        return tx.p25_unit(unit, np.concatenate(data))
+
+    parts = [
+        golay_unit(15, "cf0000000000000037", 12, 12),
+        _tsbk("a8908100310041000017"),
+        _tsbk("a8a48100310041000018"),
+    ]
+    rows = [row for _, row in p25.frames(receive(tx.p25_iq(np.concatenate(parts))))]
+    termination = [row for row in rows if row.get("message") == "call-termination"]
+    assert termination and termination[0]["source"] == 55
+    vendor = [row for row in rows if row["type"] == "tsbk"]
+    assert [(row["manufacturer"], row["opcode"], row.get("message")) for row in vendor] == [
+        (0x90, 0x28, None),
+        (0xA4, 0x28, None),
+    ]
+    assert all(row["frame_hex"] and "talkgroup" not in row for row in vendor)
+
+
+def test_p25_vendor_dispatch_regroup_and_grant():
+    from airsweeper.listen_trunk import _assignments
+
+    regroup = p25._fields(bytes.fromhex("0090000a0014001e0028"))
+    assert regroup["message"] == "group-regroup-add"
+    assert regroup["supergroup"] == 10 and regroup["talkgroups"] == [20, 30, 40]
+    assert regroup["groups"] == [10, 20, 30, 40]
+    assert not {"channel", "talkgroup", "source", "grants"} & regroup.keys()
+    assert list(_assignments("p25-data", regroup)) == []
+    deleted = p25._fields(bytes.fromhex("0190000a0014001e0028"))
+    assert deleted["message"] == "group-regroup-delete"
+    assert list(_assignments("p25-data", deleted)) == []
+    grant = p25._fields(bytes.fromhex("02904012340031000018"))
+    assert grant["message"] == "group-regroup-channel-grant"
+    assert (grant["channel"], grant["talkgroup"], grant["source"]) == (0x1234, 0x31, 0x18)
+    assert grant["grants"] == [
+        {
+            "channel": 0x1234,
+            "identifier": 1,
+            "channel_number": 0x234,
+            "talkgroup": 0x31,
+            "source": 0x18,
+        }
+    ]
+    assert list(_assignments("p25-data", grant)) == [(0x1234, None, 0x31, 0x18)]
+    harris = p25._fields(bytes.fromhex("30a44700110022000033"))
+    assert harris["message"] == "group-regroup-explicit-encryption"
+    assert (harris["supergroup"], harris["key_id"], harris["target"]) == (0x11, 0x22, 0x33)
+    assert not {"channel", "talkgroup", "source", "grants"} & harris.keys()
+    assert list(_assignments("p25-data", harris)) == []
+    standard = p25._fields(bytes.fromhex("00004012340031000018"))
+    assert list(_assignments("p25-data", standard)) == [(0x1234, None, 0x31, 0x18)]
+
+
+def test_trunk_assignments_keep_protected_and_vendor_grants():
+    from airsweeper.listen_trunk import _assignments
+
+    p25 = {
+        "type": "tsbk",
+        "manufacturer": 0x90,
+        "opcode": 2,
+        "service_options": 0x40,
+        "channel": 3,
+        "talkgroup": 31,
+        "source": 24,
+    }
+    assert list(_assignments("p25-data", p25)) == [(3, None, 31, 24)]
+    dmr = {
+        "type": "CSBK",
+        "feature_set": 0,
+        "opcode": 49,
+        "channel": 3,
+        "grant_slot": 1,
+        "destination": 31,
+        "source": 24,
+        "group": True,
+        "protected": True,
+    }
+    assert list(_assignments("dmr-data", dmr)) == [(3, 1, 31, 24)]
+
+
+def test_control_wires_edacs_extended_and_smartnet_channel_map(tmp_path):
+    from airsweeper.listen import control
+
+    first = (0x10 << 23) | (1 << 21) | 0x12345
+    second = (7 << 20) | 0x23456
+    bits = [tx.hex_bits("555557125555")]
+    for word in (first, second):
+        encoded = tx.bits_of(word << 12 | tx.cyclic(word, 28, 12, 0x1539), 40)
+        bits.extend((encoded, 1 - encoded, encoded))
+    iq = trunking.gfsk(np.tile(np.concatenate(bits), 7), 5, 48_000, 3000, 0.5)
+    rows = decode_channel(_cut(tmp_path), 440_000_000, iq, "edacs", work=tmp_path).messages
+    grants = [row["decoded"] for row in rows if row["decoded"].get("grant") == "voice-private"]
+    assert grants and grants[0]["variant"] == "extended"
+    assert (grants[0]["destination"], grants[0]["source"]) == (0x12345, 0x23456)
+
+    idle = (0, 0, 0x2F8)
+    grant = [(23, 0, 77), (0x0040, 1, 456)]
+    words = [trunking.smartnet_word(*word) for word in [idle] * 4 + grant + [idle] * 4]
+    iq = resample_poly(trunking.gfsk(np.concatenate(words), 10, 36_000, 2300, 0.5), 4, 3)
+    batch = control.read(
+        iq,
+        _cut(tmp_path, "smart"),
+        851_000_000,
+        "smartnet",
+        receive_channels=range(440, 500),
+        transmit_channels=range(60, 90),
+    )
+    grants = [row["decoded"] for row in batch.messages if "grant" in row["decoded"]]
+    assert grants and grants[0]["transmit_channel"] == 77
+    assert (grants[0]["source"], grants[0]["talkgroup"], grants[0]["channel"]) == (23, 64, 456)
+
+
+def _dpmr_slow_frames(frames, *, base=0):
+    parts = []
+    for fn, (mode, data) in enumerate(frames):
+        info = np.r_[
+            tx.bits_of(fn % 4, 2),
+            tx.bits_of(base + 10 + fn % 4, 12),
+            tx.bits_of(mode, 3),
+            tx.bits_of(0, 6),
+            tx.bits_of(data, 18),
+        ]
+        parts.extend(
+            [
+                tx.hex_bits("5ff77d" if fn % 2 == 0 else "577577"),
+                _dpmr_copy(info, interleaved=True, poly=9, width=7),
+                np.zeros(288, np.uint8),
+            ]
+        )
+    return narrow_voice._iq(np.concatenate(parts), 2400)
+
+
+def test_dpmr_slow_data_resets_at_call_identity_and_boundary():
+    from airsweeper.listen.dpmr import _SlowData
+
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 6
+    first_call = _dpmr_slow_frames(
+        [
+            (2, descriptor),
+            (2, descriptor),
+            (1, (ord("A") << 9) | ord("B")),
+            (1, 0),
+        ]
+    )
+    second_call = _dpmr_slow_frames(
+        [
+            (1, (ord("C") << 9) | ord("D")),
+            (1, 0),
+        ],
+        base=10,
+    )
+    for gap in (np.zeros(0, np.complex64), _dpmr_boundaries_iq()):
+        rows = [
+            row for _, row in dpmr.frames(receive(np.concatenate([first_call, gap, second_call])))
+        ]
+        texts = [row["text"] for row in rows if row.get("text")]
+        assert texts == ["AB", "CD"]
+        assert "ABCD" not in texts
+
+    slow = _SlowData()
+    assert not slow.feed({"communications_mode": 2, "slow_data": descriptor, "destination": 11})
+    assert not slow.feed(
+        {
+            "communications_mode": 1,
+            "slow_data": (ord("A") << 9) | ord("B"),
+            "destination": 11,
+        }
+    )
+    assert (
+        slow.feed(
+            {
+                "communications_mode": 1,
+                "slow_data": (ord("C") << 9) | ord("D"),
+                "destination": 22,
+            }
+        )["text"]
+        == "AB"
+    )
+    assert slow.flush()["text"] == "CD"
+
+
+def test_dpmr_attached_text_carries_across_replay_window(tmp_path):
+    payload = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | len(payload)
+    frames = [(2, descriptor), (2, descriptor)] + [
+        (1, (payload[index] << 9) | payload[index + 1]) for index in range(0, len(payload), 2)
+    ]
+    burst = _dpmr_slow_frames(frames)
+    iq = np.zeros(6 * 48_000, np.complex64)
+    first = round(3.0 * 48_000)
+    iq[first : first + burst.size] = burst
+
+    single = [row["text"] for _, row in dpmr.frames(receive(iq)) if row.get("text")]
+    assert single == [payload.decode()]
+    batch = control.read(iq, _cut(tmp_path), 446_100_000, "dpmr-data")
+    replay = [
+        message["decoded"]["text"] for message in batch.messages if message["decoded"].get("text")
+    ]
+    assert replay == [payload.decode()]
+
+
+def test_dpmr_flushed_text_keeps_previous_owner_across_windows(monkeypatch):
+    from types import SimpleNamespace
+
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 4
+    bank: Any = SimpleNamespace(rate=48_000, symbols=lambda wave: None)
+    slow = dpmr.new_state()
+
+    def run(events, *, base_sample, owned, final):
+        monkeypatch.setattr(dpmr, "_payload", lambda bank, symbols: iter(events))
+        monkeypatch.setattr(dpmr, "_boundaries", lambda bank, symbols: iter(()))
+        return list(
+            dpmr.frames(
+                bank,
+                slow_state=slow,
+                base_sample=base_sample,
+                owned=owned,
+                final=final,
+            )
+        )
+
+    first = run(
+        [
+            (
+                3.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 11,
+                },
+            ),
+            (
+                3.9,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("A") << 9) | ord("B"),
+                    "destination": 11,
+                },
+            ),
+        ],
+        base_sample=0,
+        owned=range(4 * 48_000),
+        final=False,
+    )
+    assert [row["destination"] for _, row in first] == [11, 11]
+    assert "text" not in first[1][1]
+
+    second = run(
+        [
+            (
+                0.6,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 22,
+                },
+            ),
+            (
+                0.7,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("C") << 9) | ord("D"),
+                    "destination": 22,
+                },
+            ),
+            (
+                0.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 1,
+                    "slow_data": (ord("E") << 9) | ord("F"),
+                    "destination": 22,
+                },
+            ),
+        ],
+        base_sample=round(3.5 * 48_000),
+        owned=range(4 * 48_000, 8 * 48_000),
+        final=True,
+    )
+    assert first[1][1]["text"] == "AB"
+    assert all(row["destination"] == 22 for _, row in second)
+    assert [row.get("text") for _, row in second] == [None, None, "CDEF"]
+    assert all(row.get("text") != "AB" for _, row in second)
+
+
+def test_dpmr_cross_window_flushed_gps_publishes_position(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 63
+    bank: Any = SimpleNamespace(rate=48_000, symbols=lambda wave: None)
+    monkeypatch.setattr(control, "receive", lambda part: bank)
+    calls = 0
+
+    def payload(bank, symbols):
+        nonlocal calls
+        calls += 1
+        if calls != 1:
+            return iter(())
+        events = [
+            (
+                3.8,
+                {
+                    "type": "cch",
+                    "communications_mode": 2,
+                    "slow_data": descriptor,
+                    "destination": 11,
+                },
+            )
+        ]
+        for index in range(20):
+            pair = record[index * 2 : index * 2 + 2]
+            events.append(
+                (
+                    3.81 + index * 0.005,
+                    {
+                        "type": "cch",
+                        "communications_mode": 1,
+                        "slow_data": (pair[0] << 9) | pair[1],
+                        "destination": 11,
+                    },
+                )
+            )
+        return iter(events)
+
+    def boundaries(bank, symbols):
+        if calls != 2:
+            return iter(())
+        return iter(
+            [
+                (
+                    0.6,
+                    {
+                        "type": "end",
+                        "frame_hex": "00",
+                        "ack_requested": False,
+                        "wait_code": 0,
+                    },
+                )
+            ]
+        )
+
+    monkeypatch.setattr(dpmr, "_payload", payload)
+    monkeypatch.setattr(dpmr, "_boundaries", boundaries)
+    batch = control.read(
+        np.zeros(5 * 48_000, np.complex64), _cut(tmp_path), 446_100_000, "dpmr-data"
+    )
+    fixes = [
+        message
+        for message in batch.messages
+        if (message["decoded"].get("latitude"), message["decoded"].get("longitude"))
+        == (10.25, -20.5)
+    ]
+    assert len(fixes) == 1
+    assert len(batch.positions) == 1
+    position = batch.positions[0]
+    assert (position["format"], position["check"], position["passed"]) == (
+        "dpmr",
+        "paired CCH Hamming and CRC7",
+        True,
+    )
+    assert (position["latitude"], position["longitude"]) == (10.25, -20.5)
+    assert position["sample_offset"] == fixes[0]["sample_offset"]
+
+
+def test_dpmr_slow_data_text_status_and_gps(tmp_path):
+    import json
+
+    from airsweeper import listen_store
+
+    descriptor = (3 << 11) | (2 << 7) | (1 << 6) | 4
+    iq = _dpmr_slow_frames(
+        [
+            (2, descriptor),
+            (2, descriptor),
+            (1, (ord("D") << 9) | ord("E")),
+            (1, (ord("M") << 9) | ord("O")),
+        ]
+    )
+    rows = [row for _, row in dpmr.frames(receive(iq))]
+    decoded = [row for row in rows if row.get("text") == "DEMO"]
+    assert decoded and decoded[0]["frame_hex"] and decoded[0]["encoding"] == "ascii"
+    stored = [
+        {
+            "utc": "2026-01-01T00:00:00.000000Z",
+            "frequency_hz": 446_100_000,
+            "mode": "dpmr-data",
+            "sample_offset": index,
+            "decoder": "dpmr-data",
+            "decoder_version": "2",
+            "passed": True,
+            "check": "paired CCH Hamming and CRC7",
+            "decoded": row,
+        }
+        for index, row in enumerate(rows)
+    ]
+    with listen_store.run(tmp_path / "dpmr.db", {}) as (db, run):
+        listen_store.write(db, run, tmp_path, [("messages", row) for row in stored], {"path": "x"})
+        saved = [
+            json.loads(item)["decoded"] for (item,) in db.execute("SELECT fields FROM messages")
+        ]
+    assert any(row.get("text") == "DEMO" and row.get("frame_hex") for row in saved)
+
+    status_desc = (3 << 11) | (1 << 7) | (1 << 6) | 1
+    rows = [
+        row
+        for _, row in dpmr.frames(
+            receive(
+                _dpmr_slow_frames([(2, status_desc), (2, status_desc), (1, 7 << 9), (1, 7 << 9)])
+            )
+        )
+    ]
+    assert any(row.get("status") == 7 for row in rows)
+
+    record = b"A040506030231N1015.0000W02030.0000010090"
+    gps_desc = (3 << 11) | (2 << 7) | (1 << 6) | 40
+    frames = [(2, gps_desc), (2, gps_desc)]
+    for index in range(0, 40, 2):
+        pair = record[index : index + 2]
+        frames.append((1, (pair[0] << 9) | pair[1]))
+    rows = [row for _, row in dpmr.frames(receive(_dpmr_slow_frames(frames)))]
+    fixes = [row for row in rows if "latitude" in row]
+    assert fixes and (fixes[0]["latitude"], fixes[0]["longitude"]) == (10.25, -20.5)
+    assert fixes[0]["speed_kmh"] == 18.52 and fixes[0]["measurements"]
