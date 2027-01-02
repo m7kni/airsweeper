@@ -1099,6 +1099,103 @@ test("calls group by identity and keep row focus across grouped rebuilds", async
   }
 });
 
+test("grouped calls prune detached rows across live-follow refreshes", async () => {
+  const { conversations } = await load("core/conversations.js");
+  const { groupedCalls } = await load("screens/shared/call-groups.js");
+  const previous = {
+    location: globalThis.location, history: globalThis.history, window: globalThis.window,
+    add: globalThis.addEventListener, scrollY: globalThis.scrollY, scrollTo: globalThis.scrollTo,
+    observer: globalThis.MutationObserver,
+  };
+  globalThis.location = { hash: "#/calls" };
+  globalThis.history = {
+    state: null,
+    replaceState(state, _title, hash) { this.state = state; if (hash) location.hash = hash; },
+  };
+  globalThis.window = {};
+  globalThis.addEventListener = () => {};
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.pending = [];
+      this.queued = false;
+    }
+    observe(target) {
+      if (!this.targets.includes(target)) this.targets.push(target);
+      mutationObservers.add(this);
+    }
+    disconnect() {
+      this.targets = [];
+      this.pending = [];
+      mutationObservers.delete(this);
+    }
+    added(target, nodes) {
+      if (!nodes.length || !this.targets.includes(target)) return;
+      this.pending.push(...nodes);
+      if (this.queued) return;
+      this.queued = true;
+      queueMicrotask(() => {
+        this.queued = false;
+        if (!this.targets.length || !this.pending.length) return;
+        const added = this.pending;
+        this.pending = [];
+        this.callback([{ addedNodes: added }], this);
+      });
+    }
+  };
+  const stop = new AbortController();
+  const view = h("div", { id: "view" });
+  const list = h("ul", { class: "rows" });
+  document.body.append(view, list);
+  try {
+    const { startRouter } = await load("core/router.js");
+    startRouter({ screens: [], changed() {}, head: () => [] });
+    const of = conversations(false);
+    const shared = { value: "100", name: "Shared name" };
+    const make = (round) => Array.from({ length: 10 }, (_, i) => of.row({
+      key: `${round}-${i}`.repeat(64), recording: "1".repeat(32), start: "2025-01-01T00:00:00Z",
+      seconds: 4, calls: 1, matching: 1, speakers: [], tags: [], members: [], matched: [],
+      to: { ...shared, id: "dmr-group::100", scheme: "dmr-group" }, freq_hz: 453_125_000,
+      type: "dmr", title: "DMR", channel_name: "Shared channel",
+      encrypted: false, some_encrypted: false, sound: false,
+    }));
+    list.append(...make(0));
+    const grouped = groupedCalls(stop.signal);
+    grouped.watch(list);
+    const bounded = (label) => {
+      const visible = list.querySelectorAll("li.row.conv").length;
+      assert.equal(grouped.order.length, visible, `${label}: order holds only visible rows`);
+      assert.ok(grouped.order.every((one) => list.contains(one)), `${label}: no detached rows retained`);
+    };
+    for (let round = 1; round <= 25; round++) {
+      list.replaceChildren(...make(round));
+      await settle();
+      bounded("group none");
+    }
+    grouped.set("talkgroup");
+    bounded("grouped before refresh");
+    for (let round = 26; round <= 50; round++) {
+      list.replaceChildren(...make(round));
+      await settle();
+      bounded("talkgroup");
+    }
+    grouped.set("");
+    bounded("ungrouped after refresh");
+  } finally {
+    if (list.parent) list.remove();
+    if (view.parent) view.remove();
+    stop.abort();
+    for (const [name, value] of Object.entries(previous)) {
+      const key = { add: "addEventListener", observer: "MutationObserver" }[name] || name;
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
 test("seeking a timed word after the queue finishes reopens the displayed call at the word", async (t) => {
   const first = { key: "a".repeat(64), rec: "1".repeat(32) };
   const second = { key: "b".repeat(64), rec: "2".repeat(32) };

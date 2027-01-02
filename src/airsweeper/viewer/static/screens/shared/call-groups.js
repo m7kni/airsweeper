@@ -18,11 +18,17 @@ export function groupedCalls(signal) {
   let order = [];
   let observer;
 
+  function prune() {
+    if (!node) return;
+    order = order.filter((row) => node.contains(row));
+  }
+
   function rowsNow() {
     if (!node) return [];
+    prune();
     const current = [...node.querySelectorAll("li.row.conv")];
     for (const row of current) if (!order.includes(row)) order.push(row);
-    return order.filter((row) => node.contains(row));
+    return order;
   }
 
   function rebuild() {
@@ -56,6 +62,7 @@ export function groupedCalls(signal) {
       const added = changes.flatMap((change) => Array.from(change.addedNodes))
         .filter((child) => child.nodeType === 1 && child.matches?.("li.row.conv"));
       for (const row of added) if (!order.includes(row)) order.push(row);
+      prune();
       if (!added.length || !group) return;
       observer.disconnect();
       rebuild();
@@ -73,5 +80,7 @@ export function groupedCalls(signal) {
       if (observer && node) observer.observe(node, { childList: true });
     },
     watch,
+    // Tests read the retained order to prove refreshes prune detached rows.
+    get order() { return order.slice(); },
   };
 }
