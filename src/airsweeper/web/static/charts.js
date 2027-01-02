@@ -254,6 +254,7 @@ function signalReading(s) {
   const certainty = s.certainty + (s.disputed ? " (disputed)" : "");
   const lines = [title, `${mhz(s.centre_hz)} MHz, ${width(s.width_hz)} wide`, s.type ? `${name}, ${certainty}` : certainty];
   if (s.suspect) lines.push(s.suspect);
+  if (s.possible_overload) lines.push("Clipped capture only. This signal may be an overload product.");
   return lines;
 }
 
