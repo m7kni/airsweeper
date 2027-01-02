@@ -424,10 +424,11 @@ async def show(request: Request) -> JSONResponse:
 async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> list[Row]:
     """The busiest talkgroups or radios of all calls, or those with this number or name."""
     named = await names(conn)
-    called = [ids.Identity.parse(who) for who, name in named.items()
-        if text and text.lower() in name.lower()]  # fmt: skip
+    saved = [(ids.Identity.parse(who), name) for who, name in named.items()]
+    called = [who for who, name in saved if text and text.lower() in name.lower()]
     plain = [one for one in called if not one.network]
     scoped = [one for one in called if one.network]
+    exact = [one for one, _ in saved if one.network]
     rows = await _rows(
         conn,
         """WITH people AS (
@@ -436,8 +437,11 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
             FROM call c JOIN event_party x ON x.event_id=c.event_id
             JOIN party p ON p.id=x.party_id
             WHERE %(text)s='' OR lower(p.value)=lower(%(text)s)
-                OR (p.scheme,p.value) IN (SELECT * FROM unnest(
+                OR ((p.scheme,p.value) IN (SELECT * FROM unnest(
                     %(schemes)s::text[],%(values)s::text[]))
+                    AND NOT (p.scheme,p.value,p.network) IN (SELECT * FROM unnest(
+                        %(exact_schemes)s::text[],%(exact_values)s::text[],
+                        %(exact_networks)s::text[])))
                 OR (p.scheme,p.value,p.network) IN (SELECT * FROM unnest(
                     %(scoped_schemes)s::text[],%(scoped_values)s::text[],
                     %(scoped_networks)s::text[]))
@@ -450,6 +454,9 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
             "text": text,
             "schemes": [one.scheme for one in plain],
             "values": [one.value for one in plain],
+            "exact_schemes": [one.scheme for one in exact],
+            "exact_values": [one.value for one in exact],
+            "exact_networks": [one.network for one in exact],
             "scoped_schemes": [one.scheme for one in scoped],
             "scoped_values": [one.value for one in scoped],
             "scoped_networks": [one.network for one in scoped],

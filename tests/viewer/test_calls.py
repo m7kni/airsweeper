@@ -1767,6 +1767,47 @@ def test_scoped_talkgroup_name_search_in_choices(world: World, client: TestClien
     ]
 
 
+def test_choice_name_fallback_skips_network_with_exact_scoped_name(
+    world: World, client: TestClient
+) -> None:
+    made = Recording("ex-choice-override", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second, system, source in ((10, 72, "EX-401"), (20, 73, "EX-402")):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Dispatch",
+                "source": source,
+                "group": True,
+                "system": system,
+                "colour": 4,
+            },
+        )  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    north = "dmr-group:sys%3A72:EX-TG-Dispatch"
+    south = "dmr-group:sys%3A73:EX-TG-Dispatch"
+    change(client, "name", "Dispatch", subject="dmr-group::EX-TG-Dispatch")
+    change(client, "name", "Maintenance", subject=north)
+    path = "/api/v1/calls/choices"
+    fallback = client.get(path, params={"talkgroup": "Dispatch"})
+    assert fallback.status_code == 200, fallback.text
+    assert [
+        (one["id"], one["name"], one["stored"], one["calls"])
+        for one in fallback.json()["talkgroups"]
+    ] == [(south, "Dispatch", None, 1)]
+    exact = client.get(path, params={"talkgroup": "Maintenance"})
+    assert exact.status_code == 200, exact.text
+    assert [(one["id"], one["name"], one["stored"]) for one in exact.json()["talkgroups"]] == [
+        (north, "Maintenance", "Maintenance")
+    ]
+
+
 def test_scoped_name_closure_keeps_other_network_suggestion(world: World) -> None:
     made = Recording("ex-scoped-suggest", "EX-Receiver-1", calls.SIX, 451_000_000)
     for second, system, source, name in (

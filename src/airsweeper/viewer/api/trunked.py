@@ -842,20 +842,29 @@ async def _rank(
             f"""{scoped}, counted AS (
             SELECT sender,recipient,e.kind,{_COUNT} FROM scoped e
             WHERE sender<>recipient GROUP BY 1,2,3)
-            SELECT a.scheme,a.value,b.scheme AS to_scheme,b.value AS to_value,
+            SELECT a.scheme,a.value,
+                CASE WHEN %(public)s THEN '' ELSE a.network END AS network,
+                b.scheme AS to_scheme,b.value AS to_value,
+                CASE WHEN %(public)s THEN '' ELSE b.network END AS to_network,
                 sum(events)::bigint AS events,kind::text,
                 min(first) AS first,max(last) AS last,count(*) OVER () AS total
             FROM counted JOIN {_lookup(values)} a ON a.id=sender JOIN {_lookup(values)} b ON b.id=recipient
-            GROUP BY a.scheme,a.value,b.scheme,b.value,kind
+            GROUP BY 1,2,3,4,5,6,counted.kind
             HAVING a.scheme<>b.scheme OR a.value<>b.value
-            ORDER BY {order},a.scheme,a.value,b.scheme,b.value,counted.kind
+            ORDER BY {order},a.scheme,a.value,network,b.scheme,b.value,to_network,counted.kind
             LIMIT %(most)s""",
             values,
         )
         for row in rows:
             row["from"] = _person(row)
-            row["to"] = _person({"scheme": row.pop("to_scheme"), "value": row.pop("to_value")})
-            del row["scheme"], row["value"]
+            row["to"] = _person(
+                {
+                    "scheme": row.pop("to_scheme"),
+                    "value": row.pop("to_value"),
+                    "network": row.pop("to_network"),
+                }
+            )
+            del row["scheme"], row["value"], row["network"]
         await _name(conn, [row[side] for row in rows for side in ("from", "to")])
     if view == "channels":
         await _channel_names(conn, rows)
@@ -878,10 +887,14 @@ async def _counts(
     """Exclude previous loads. A null scope lets each view read its own recording totals."""
     asked = request.query_params
     extra = _META.keys() - {"slot", "kind", "frame", "activity"}
-    # Stored direction endpoints are public ids, so a scoped direction filter must walk events.
-    scoped_direction = bool(values.get("sender_network") or values.get("recipient_network"))
+    # Stored direction endpoints are public ids, so a scoped party filter must walk events.
+    scoped_party = bool(
+        values.get("group_network")
+        or values.get("sender_network")
+        or values.get("recipient_network")
+    )
     if (
-        not scoped_direction
+        not scoped_party
         and not any(asked.get(name) for name in ("after", "before", "through"))
         and not extra.intersection(values)
         and await refresh.existing(conn, "viewer_derived.trunked_hour")
