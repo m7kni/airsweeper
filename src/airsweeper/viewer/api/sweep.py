@@ -297,6 +297,13 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
         for spec in known.values()
         if spec.wide
     }
+    related = {
+        known[key].label: sorted(
+            {known[other].label for other in known if known.related(other, key)}
+            - {known[key].label}
+        )
+        for key in known
+    }
     # Competing names come from tied visits and disputed readings at the winning
     # rank. Weaker or superseded visits keep their own warnings only.
     for reading in await _rows(
@@ -384,12 +391,14 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
         FROM rivals r JOIN winners w ON w.key=r.key
         WHERE r.rival IS NOT NULL AND r.rival<>''
             AND r.rival<>w.shown AND r.rival<>w.rank_winner
+            AND NOT coalesce((%(related)s::jsonb -> w.rank_winner) ? r.rival, false)
         GROUP BY r.key""",
         {
             "id": snapshot,
             "keys": disputed,
             "types": Jsonb(settings_parents),
             "wide": Jsonb(wide_types),
+            "related": Jsonb(related),
         },
     ):
         by_key[reading.pop("key")]["rivals"] = reading["rivals"]

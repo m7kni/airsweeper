@@ -196,6 +196,25 @@ def test_disputed_rivals_rank_a_settings_parent_by_its_evidence(
     )
 
 
+def test_disputed_rivals_exclude_related_ancestors(world: World, taxonomy: Taxonomy) -> None:
+    folder = Folder(world.folder / "ancestors")
+    folder.make()
+    hz = CENTRE + 100_000
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, heard(taxonomy, hz, ("dtmf", MEASURED, 0.9)))
+        visit(catalogue, 1, heard(taxonomy, hz, ("nfm-voice", MEASURED, 0.8)))
+        visit(catalogue, 2, heard(taxonomy, hz, ("zvei", MEASURED, 0.7)))
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    listed = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    signal = listed[hz]
+    assert (signal["type"], signal["disputed"]) == ("DTMF tones", True)
+    assert signal.get("rivals") == ["ZVEI five-tone call"], (
+        "a compatible parent of the winning type must not be named as a rival"
+    )
+
+
 def test_disputed_signal_rivals_named_on_list_and_history(
     world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
