@@ -105,25 +105,6 @@ _EXTRA: dict[str, tuple[str, ...]] = {
         logical_channel message_reference_number sub_address number_of_packets last_count les
         station_start station_count stations services_start satellite_name les_name"""
     ),
-    **dict.fromkeys(
-        (
-            "inmarsat-aero-600",
-            "inmarsat-aero-1200",
-            "inmarsat-aero-10500",
-            "inmarsat-aero-8400",
-        ),
-        _names(
-            """variant packet_type packet_name bit_rate direction channel_type aircraft_address
-            mode registration flight ground_station label block_id ack more application latitude
-            longitude altitude_m position_format time timestamp revision_number
-            initial_seq_no_of_a2_31_partial initial_seq_no_of_a2_32_33_partial
-            initial_seq_no_of_a2_34_partial initial_seq_no_of_a2_31_complete
-            initial_seq_no_of_a2_32_33_complete initial_seq_no_of_a2_34_complete
-            has_eirp_table_complete has_eirp_table_partial has_spot_beam_series aes_id ges_id
-            q_no ref_no seq_no no_of_bytes_in_last_su call_details binary incomplete payload_state
-            payload_reason protected flight_id arinc622 request clearance cpdlc_message"""
-        ),
-    ),
     "dumphfdl": _names(
         """variant direction mode registration label block_id ack more application
         latitude longitude altitude_m position_format lpdu_type lpdu_type_id hfnpdu arinc622

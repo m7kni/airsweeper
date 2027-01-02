@@ -14,7 +14,7 @@ repair. Second generation uses the private reader's metadata-only path. Neither 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import cache
 from typing import Literal
 
@@ -598,8 +598,12 @@ class Aero:
     facts: Mapping[str, Fact] = {"rate": Fact("bit/s", 500, 11_000)}
     BAND_HZ = (1_525_000_000, 1_559_000_000)
     SAMPLE_RATE = 50_000
+    CHANNEL_WIDTH_HZ = 22_000
     MAX_SECONDS = 6.0
     MAX_PEAKS = 12
+    CHUNK_SAMPLES = 131_072
+    BANK_CHUNK_SAMPLES = 1 << 20
+    BANK_BATCH_CUTS = 16
 
     def wants(self, candidate: Candidate) -> bool:
         low, high = self.BAND_HZ
@@ -616,24 +620,177 @@ class Aero:
             results = _aero_oqpsk(iq, rate, bit_rate, AERO_SYNC_84, 0.70)
         return results[0] if results else (0.0, 0)
 
-    @staticmethod
-    def _tune(
-        iq: NDArray, rate: float, centre: float, hz: float, width: float, target: int
-    ) -> NDArray:
+    @classmethod
+    def _tune_chunks(
+        cls,
+        read: Callable[[int, int], NDArray],
+        total: int,
+        rate: float,
+        centre: float,
+        hz: float,
+        width: float,
+        target: int,
+        checkpoint: Callable[[], bool] | None = None,
+    ) -> NDArray[np.complex64] | None:
         from math import gcd
 
+        if total <= 0:
+            return np.empty(0, np.complex64)
+        rate_int = round(rate)
         shift = (hz - centre) / rate
-        if shift:
-            turns = shift * np.arange(iq.size, dtype=np.float64)
-            turns -= np.floor(turns)
-            iq = iq * np.exp(-2j * np.pi * turns).astype(np.complex64)
-        if width < 0.95 * rate:
-            taps = signal.firwin(255, width / 2, fs=rate).astype(np.float32)
-            iq = signal.oaconvolve(iq, taps, mode="same")
-        if target != round(rate):
-            divisor = gcd(target, round(rate))
-            iq = signal.resample_poly(iq, target // divisor, round(rate) // divisor)
-        return iq.astype(np.complex64, copy=False)
+        filter_taps = (
+            signal.firwin(255, width / 2, fs=rate).astype(np.float32)
+            if width < 0.95 * rate
+            else None
+        )
+        if target != rate_int:
+            divisor = gcd(target, rate_int)
+            up = target // divisor
+            down = rate_int // divisor
+        else:
+            up = down = 1
+
+        # Align chunk boundaries to exact integer output samples (multiples of down)
+        # with an overlap guard wider than the combined FIR and polyphase support so
+        # chunked output matches single-shot with exact phase continuity.
+        fir_half = 127 if filter_taps is not None else 0
+        poly_half = math.ceil(10 * max(up, down) / up) if up != down else 0
+        guard_blocks = math.ceil((fir_half + poly_half + 16) / down)
+        pad_in = guard_blocks * down
+        hop_blocks = max(1, cls.CHUNK_SAMPLES // down)
+        hop_in = hop_blocks * down
+
+        out_total = math.ceil(total * up / down)
+        out = np.empty(out_total, np.complex64)
+        written = 0
+        for start in range(0, total, hop_in):
+            if checkpoint is not None and not checkpoint():
+                return None
+            stop = min(total, start + hop_in)
+            win_start = max(0, start - pad_in)
+            win_stop = min(total, stop + pad_in)
+            part = np.asarray(read(win_start, win_stop), dtype=np.complex64)
+            actual_in = part.size
+            if win_start + actual_in <= start:
+                break
+            if shift:
+                mixed = np.empty_like(part)
+                for offset in range(0, actual_in, cls.CHUNK_SAMPLES):
+                    end = min(actual_in, offset + cls.CHUNK_SAMPLES)
+                    turns = shift * np.arange(win_start + offset, win_start + end, dtype=np.float64)
+                    turns -= np.floor(turns)
+                    mixed[offset:end] = part[offset:end] * np.exp(-2j * np.pi * turns).astype(
+                        np.complex64
+                    )
+                part = mixed
+            if filter_taps is not None:
+                part = signal.oaconvolve(part, filter_taps, mode="same").astype(
+                    np.complex64, copy=False
+                )
+            if up != down:
+                part = signal.resample_poly(part, up, down).astype(np.complex64, copy=False)
+            trim_left = (start - win_start) * up // down
+            actual_stop = min(stop, win_start + actual_in)
+            if actual_stop == stop and stop < total:
+                take = (stop - start) * up // down
+            else:
+                take = min(part.size - trim_left, math.ceil((actual_stop - start) * up / down))
+            take = min(take, out_total - written)
+            if take > 0:
+                out[written : written + take] = part[trim_left : trim_left + take]
+                written += take
+            if actual_stop < stop:
+                break
+        return out[:written]
+
+    @classmethod
+    def _tune(
+        cls, iq: NDArray, rate: float, centre: float, hz: float, width: float, target: int
+    ) -> NDArray[np.complex64]:
+        tuned = cls._tune_chunks(lambda a, b: iq[a:b], iq.size, rate, centre, hz, width, target)
+        return np.empty(0, np.complex64) if tuned is None else tuned
+
+    def _channelise(
+        self,
+        subject: SliceSubject,
+        start: float,
+        window: float,
+        pending: Sequence[tuple[float, Candidate | None]],
+    ) -> Iterator[tuple[float, Candidate | None, NDArray[np.complex64]]]:
+        survey = subject.survey
+        rate = survey.rate_hz
+        start_sample = round(start * rate)
+        count = round(window * rate)
+        if count <= 0:
+            return
+        bank_items: list[tuple[float, Candidate | None]] = []
+        fallback_items: list[tuple[float, Candidate | None]] = []
+        if self.SAMPLE_RATE < rate <= 50_000_000 and rate % 1000 == 0:
+            for item in pending:
+                offset = round(item[0] - survey.centre_hz)
+                if rate - 2 * abs(offset) >= 2_000:
+                    bank_items.append(item)
+                else:
+                    fallback_items.append(item)
+        else:
+            fallback_items = list(pending)
+
+        for first in range(0, len(bank_items), self.BANK_BATCH_CUTS):
+            if not subject.checkpoint():
+                return
+            batch_items = bank_items[first : first + self.BANK_BATCH_CUTS]
+            cuts = [
+                Cut(
+                    round(hz - survey.centre_hz),
+                    min(self.CHANNEL_WIDTH_HZ, rate - 2 * abs(round(hz - survey.centre_hz))),
+                    self.SAMPLE_RATE,
+                )
+                for hz, _ in batch_items
+            ]
+            bank = Bank(rate, cuts)
+            out_len = math.ceil(count * self.SAMPLE_RATE / rate) + 1
+            iq = np.empty((len(cuts), out_len), np.complex64)
+            stop = 0
+
+            def chunks() -> Iterator[NDArray[np.complex64]]:
+                for at in range(0, count, self.BANK_CHUNK_SAMPLES):
+                    if not subject.checkpoint():
+                        return
+                    take = min(count - at, self.BANK_CHUNK_SAMPLES)
+                    piece = subject.read((start_sample + at) / rate, take / rate)
+                    if piece.size == 0:
+                        return
+                    yield piece
+                    if piece.size < take:
+                        return
+
+            for batch in bank.stream(chunks()):
+                end = min(batch.first + batch.iq.shape[1], out_len)
+                if end > batch.first:
+                    iq[list(batch.rows), batch.first : end] = batch.iq[:, : end - batch.first]
+                    stop = max(stop, end)
+            if not subject.checkpoint():
+                return
+            if stop > 0:
+                for row, (hz, target) in zip(iq, batch_items, strict=True):
+                    yield hz, target, row[:stop]
+            del iq
+
+        for hz, target in fallback_items:
+            tuned = self._tune_chunks(
+                lambda a, b: subject.read((start_sample + a) / rate, (b - a) / rate),
+                count,
+                rate,
+                survey.centre_hz,
+                hz,
+                self.CHANNEL_WIDTH_HZ,
+                self.SAMPLE_RATE,
+                checkpoint=subject.checkpoint,
+            )
+            if tuned is None:
+                return
+            if tuned.size > 0:
+                yield hz, target, tuned
 
     def _peaks(self, survey) -> list[float]:
         usable = survey.usable
@@ -682,19 +839,19 @@ class Aero:
         for start in starts:
             if not subject.checkpoint():
                 return
-            raw = subject.read(start, window)
-            if raw.size == 0:
-                continue
-            for hz, target in targets:
-                if not low <= hz <= high:
-                    continue
+            pending = [
+                (hz, target)
+                for hz, target in targets
+                if low <= hz <= high
+                and not any(seen_low <= hz <= seen_high for seen_low, seen_high in detected)
+            ]
+            if not pending:
+                break
+            for hz, target, tuned in self._channelise(subject, start, window, pending):
                 if any(seen_low <= hz <= seen_high for seen_low, seen_high in detected):
                     continue
                 if not subject.checkpoint():
                     return
-                tuned = self._tune(
-                    raw, survey.rate_hz, survey.centre_hz, hz, 22_000, self.SAMPLE_RATE
-                )
                 for type_id, (bit_rate, carries) in _AERO_RATES.items():
                     score, count = self._detect(tuned, self.SAMPLE_RATE, bit_rate)
                     if not score or not count:

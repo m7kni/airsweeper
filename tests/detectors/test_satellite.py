@@ -252,3 +252,69 @@ def test_aero_keeps_distinct_narrow_channels_five_khz_apart(tmp_path) -> None:
         ("inmarsat-aero-1200", first),
         ("inmarsat-aero-1200", second),
     ]
+
+
+def test_aero_chunked_tune_matches_single_shot_across_chunk_boundaries(monkeypatch) -> None:
+    from scipy import signal
+
+    rate = 600_000
+    target = 50_000
+    centre = 1_540_000_000
+    offset_hz = 113_750.0
+    rng = np.random.default_rng(7)
+    base = satellite.aero_10500(rng, 0.5)
+    # Upsample to 600 kS/s and mix off-centre so multiple chunks are exercised.
+    up = signal.resample_poly(base, rate // 2_000, 42_000 // 2_000).astype(np.complex64)
+    n = np.arange(up.size, dtype=np.float64)
+    shifted = (up * np.exp(2j * np.pi * (offset_hz / rate) * n)).astype(np.complex64)
+
+    # Single-shot reference.
+    turns = (offset_hz / rate) * n
+    turns -= np.floor(turns)
+    ref = shifted * np.exp(-2j * np.pi * turns).astype(np.complex64)
+    taps = signal.firwin(255, 11_000, fs=rate).astype(np.float32)
+    ref = signal.oaconvolve(ref, taps, mode="same")
+    ref = signal.resample_poly(ref, 1, rate // target).astype(np.complex64)
+
+    # Force small chunks so dozens of chunk boundaries fall inside the burst.
+    monkeypatch.setattr(Aero, "CHUNK_SAMPLES", 4_096)
+    chunked = Aero._tune(shifted, rate, centre, centre + offset_hz, 22_000, target)
+    assert chunked.shape == ref.shape
+    np.testing.assert_allclose(chunked, ref, atol=1e-4, rtol=1e-4)
+    score, count = Aero._detect(chunked, target, 10_500)
+    assert score > 0.78 and count >= 1
+
+
+def test_aero_examine_streams_wide_input_in_bounded_chunks(tmp_path, monkeypatch) -> None:
+    centre, rate, seconds = 1_540_000_000, 600_000, 2.0
+    offset_hz = 120_000
+    generator = generators()["inmarsat-aero-10500"]
+    placed = [Placement(generator, centre + offset_hz, 20.0)]
+    _, reader = record(tmp_path, placed, seconds, centre_hz=centre, rate_hz=rate)
+    reads: list[int] = []
+    real_read = reader.read
+
+    def spy_read(start: int, count: int):
+        reads.append(count)
+        return real_read(start, count)
+
+    monkeypatch.setattr(Aero, "BANK_CHUNK_SAMPLES", 65_536)
+    with reader:
+        survey = make_survey(reader)
+        monkeypatch.setattr(reader, "read", spy_read)
+        candidate = Candidate(
+            -1,
+            centre + offset_hz - 7_500,
+            centre + offset_hz + 7_500,
+            centre + offset_hz,
+            20.0,
+            0.0,
+            1.0,
+            (Span(0.0, seconds),),
+        )
+        subject = SliceSubject(survey, (candidate,), reader)
+        found = list(Aero().examine(subject, Context(centre, rate, seconds)))
+    assert reads and max(reads) <= 65_536
+    assert [(e.type, e.candidate.centre_hz) for e in found if e.candidate] == [
+        ("inmarsat-aero-10500", centre + offset_hz),
+    ]
