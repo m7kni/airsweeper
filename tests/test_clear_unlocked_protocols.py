@@ -153,6 +153,7 @@ def test_bidcos_unknown_key_headers_survive_visibility_and_harvest():
     from types import SimpleNamespace
 
     from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
 
     raw = bytes([7, 0x84, 0x03, 0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC]) + bytes(range(16))
     wave = np.pad(bidcos_wave(raw), 4000)
@@ -195,7 +196,7 @@ def test_bidcos_unknown_key_headers_survive_visibility_and_harvest():
         assert visible[key] == row[key]
     assert not withheld & visible.keys()
 
-    meta = SimpleNamespace(rate_hz=240000, start="2000-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", 240000, 868_300_000, 0, "2000-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=868_300_000)
     )
@@ -502,6 +503,7 @@ def test_zwave_routed_encrypted_headers_survive_visibility(payload):
     from types import SimpleNamespace
 
     from airsweeper.harvest.events import packet_events
+    from airsweeper.sigmf import Meta
 
     routing = [5, 0x00, 0x11, 9, *payload]
     frame = [1, 2, 3, 4, 1, 0xC1, 0x07, 0, *routing]
@@ -526,7 +528,7 @@ def test_zwave_routed_encrypted_headers_survive_visibility(payload):
     ]
     assert not {"frame_hex", "body_hex", "parameters_hex", "payload_hex"} & row.keys()
 
-    meta = SimpleNamespace(rate_hz=400000, start="2000-01-01T00:00:00Z")
+    meta = Meta("generated", "cf32_le", 400000, 868_400_000, 0, "2000-01-01T00:00:00Z", "gen")
     channel = SimpleNamespace(
         times=[SimpleNamespace(start=0)], candidate=SimpleNamespace(centre_hz=868_400_000)
     )
