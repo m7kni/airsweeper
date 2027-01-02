@@ -22,6 +22,7 @@ from .leases import PlanError
 from .stream import Tuning, busy_bank, window_seconds
 
 _FAILED = "scan reported detector errors, check the decoders and scan again"
+_CRASHED = "scan finished without a detector that crashed, analyse the recording again"
 
 
 def _inputs(source):
@@ -34,7 +35,7 @@ def _inputs(source):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT r.name,r.state,r.centre_hz,r.rate_hz,r.start,r.seconds,
-                   a.errors,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
+                   a.errors,a.turned_off,o.type,o.centre_hz,o.high_hz-o.low_hz,o.inside,
                    (SELECT json_group_array(DISTINCT json_extract(e.facts,'$.protocol'))
                     FROM evidence e WHERE e.observation=o.id AND e.detector='sensors'
                         AND json_type(e.facts,'$.protocol')='text'),
@@ -47,11 +48,11 @@ def _inputs(source):
             LEFT JOIN observation o ON o.recording=r.id
             ORDER BY r.name,o.id
         """)
-        for identity, group in groupby(rows, lambda row: row[:7]):
+        for identity, group in groupby(rows, lambda row: row[:8]):
             name = identity[0]
             if not name or Path(name).name != name:
                 raise ValueError("invalid recording name")
-            findings = [row[7:] for row in group if row[8] is not None]
+            findings = [row[8:] for row in group if row[9] is not None]
             yield (
                 meta_path(folder, name),
                 (
@@ -67,12 +68,14 @@ def _inputs(source):
 def _observations(reader, saved, *, step=lambda _: None):
     meta = reader.meta
     if saved is not None:
-        (_, state, centre, rate, start, seconds, errors), findings = saved
+        (_, state, centre, rate, start, seconds, errors, turned_off), findings = saved
         if state != "done" or errors is None:
             raise PlanError("no completed scan")
         # The catalogue keeps a scan whose detectors failed. Its gaps are not silence.
         if json.loads(errors):
             raise PlanError(_FAILED)
+        if json.loads(turned_off):
+            raise PlanError(_CRASHED)
         scanned_at = start_utc(start)
         if scanned_at is None or (centre, rate, scanned_at, seconds) != (
             meta.centre_hz,

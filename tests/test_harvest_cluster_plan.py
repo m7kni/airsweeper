@@ -314,6 +314,14 @@ def test_catalogue_with_a_failed_detector_is_not_a_complete_scan(scan, capsys):
     assert not told.out and "detector errors" in told.err and "private" not in told.err
 
 
+def test_catalogue_scan_without_a_crashed_detector_is_not_complete(scan, capsys):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("""UPDATE analysis SET turned_off='["flex"]'""")
+    assert cli.main(["cluster-plan", str(scan.catalogue)]) == 1
+    told = capsys.readouterr()
+    assert not told.out and "without a detector that crashed" in told.err
+
+
 def test_same_choice_in_different_orders_is_one_plan(scan, capsys):
     args = ["cluster-plan", str(scan.catalogue)]
     first = ["--channel", "200001000:10000:observe"]
