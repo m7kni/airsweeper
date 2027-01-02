@@ -820,3 +820,49 @@ def test_scoped_search_falls_back_to_unscoped_saved_name(world: World) -> None:
         "Fallback name",
         "Fallback name",
     )
+
+
+def test_scoped_name_override_excludes_fallback_name_matches(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-name-override",
+        "EX-Receiver-1",
+        datetime(2025, 10, 26, 7, tzinfo=UTC),
+        data.TRUNKED,
+    )
+    group = {"talkgroup": "EX-TG3", "source": "EX-Handset", "group": True}
+    made.heard(
+        "dmr",
+        1,
+        frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4},
+    )
+    made.heard(
+        "dmr",
+        2,
+        frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5},
+    )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG3"
+    south = "dmr-group:sys%3A73:EX-TG3"
+    change(client, "name", "Dispatch", subject="dmr-group::EX-TG3")
+    change(client, "name", "Maintenance", subject=north)
+    catch_up(world)
+
+    def search(query: str) -> set[str]:
+        reply = client.get(
+            "/api/v1/search",
+            params={"q": query, "filter": json.dumps({"routine": True})},
+        )
+        assert reply.status_code == 200, reply.text
+        return {
+            one["id"]
+            for item in reply.json()["items"]
+            for one in item["identities"]
+            if one["id"].startswith("dmr-group:")
+        }
+
+    assert search("name:Dispatch") == {south}
+    assert search("name:Maintenance") == {north}

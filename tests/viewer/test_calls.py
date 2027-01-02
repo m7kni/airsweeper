@@ -1765,3 +1765,54 @@ def test_scoped_talkgroup_name_search_in_choices(world: World, client: TestClien
     assert [(one["name"], one["calls"]) for one in every if one["id"] == scoped] == [
         ("Scoped lamps", 2)
     ]
+
+
+def test_scoped_name_closure_keeps_other_network_suggestion(world: World) -> None:
+    made = Recording("ex-scoped-suggest", "EX-Receiver-1", calls.SIX, 451_000_000)
+    for second, system, source, name in (
+        (10, 72, "EX-411", "north"),
+        (20, 73, "EX-412", "south"),
+    ):
+        made.add(
+            "calls",
+            "dmr",
+            second,
+            4,
+            seconds=2,
+            status="ok",
+            file=f"ex-scoped-suggest-{name}.mp3",
+            decoded={
+                "type": "call",
+                "talkgroup": "EX-TG-Suggest",
+                "source": source,
+                "group": True,
+                "system": system,
+                "colour": 4,
+            },
+        )
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    north = "dmr-group:sys%3A72:EX-TG-Suggest"
+    south = "dmr-group:sys%3A73:EX-TG-Suggest"
+    _open_name(world, north, "EX North Suggestion")
+    _open_name(world, south, "EX South Suggestion")
+    found = keys(world)
+    north_key = found["ex-scoped-suggest-north.mp3"]
+    south_key = found["ex-scoped-suggest-south.mp3"]
+
+    def suggestions() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        rows = {row["key"]: row for row in in_search(client)}
+        return rows[north_key].get("suggestion"), rows[south_key].get("suggestion")
+
+    north_suggestion, south_suggestion = suggestions()
+    assert north_suggestion is not None and north_suggestion["label"] == "EX North Suggestion"
+    assert south_suggestion is not None and south_suggestion["label"] == "EX South Suggestion"
+    change(client, "name", "North", subject=north)
+    north_suggestion, south_suggestion = suggestions()
+    assert north_suggestion is None
+    assert south_suggestion is not None and south_suggestion["subject"] == south
+    assert south_suggestion["label"] == "EX South Suggestion"
+    change(client, "name", None, subject=north, was="North")
+    change(client, "name", "EX Shared", subject="dmr-group::EX-TG-Suggest")
+    assert suggestions() == (None, None)

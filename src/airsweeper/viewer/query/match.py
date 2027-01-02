@@ -569,14 +569,9 @@ async def open_suggestions(
     if not subjects or not await refresh.existing(conn, "viewer.open_candidate"):
         return {}
     saved = named if named is not None else await names(conn, subjects)
+    # Only a genuinely saved unscoped name closes its fallback for other networks. A scoped
+    # name closes just that scope, leaving independently scoped suggestions for other networks.
     closed = {name_aliases(key)[0] for key in saved}
-    for key in list(closed):
-        try:
-            who = ids.Identity.parse(key)
-        except Problem:
-            continue
-        if who.scheme != "channel" and who.network:
-            closed.add(str(ids.Identity(who.scheme, who.value)))
     wanted = list(subjects)
     for subject in subjects:
         try:
@@ -703,7 +698,10 @@ async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
                     for one in found
                     if one.value.lower() == same
                     or one.id in term.called
-                    or str(ids.Identity(one.scheme, one.value)) in term.called
+                    or (
+                        one.stored is None
+                        and str(ids.Identity(one.scheme, one.value)) in term.called
+                    )
                 ]
 
 
