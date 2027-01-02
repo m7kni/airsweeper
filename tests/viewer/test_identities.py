@@ -699,3 +699,47 @@ def test_wrong_requests(full: World) -> None:
     ):  # fmt: skip
         ask(client, status=400, **params)
     assert ask(client, status=410, id=RADIO, marker="abc")["error"]["code"] == "list_expired"
+
+
+def test_scoped_talkgroups_are_distinct_and_named_independently(world: World) -> None:
+    made = data.Recording(
+        "ex-scoped-talkgroups", "EX-Receiver-1", datetime(2025, 10, 26, 5, tzinfo=UTC), data.TRUNKED
+    )
+    group = {"talkgroup": "EX-TG1", "source": "EX-Handset", "group": True}
+    made.heard("dmr", 1, frequency_hz=data.TRUNKED,
+        decoded={"type": "control", **group, "system": 72, "colour": 4})  # fmt: skip
+    made.heard("dmr", 2, frequency_hz=data.TRUNKED + 12_500,
+        decoded={"type": "control", **group, "system": 73, "colour": 5})  # fmt: skip
+    load(world, made)
+    catch_up(world)
+    client = world.browser()
+    rows = world.pg.execute(
+        """SELECT scheme,network,value FROM radio.party
+        WHERE scheme='dmr-group' AND value='EX-TG1' ORDER BY network"""
+    ).fetchall()
+    assert rows == [("dmr-group", "sys:72", "EX-TG1"), ("dmr-group", "sys:73", "EX-TG1")]
+    north = "dmr-group:sys%3A72:EX-TG1"
+    south = "dmr-group:sys%3A73:EX-TG1"
+    change(client, "name", "North", subject=north)
+    change(client, "name", "South", subject=south)
+    catch_up(world)
+    for identity, name in ((north, "North"), (south, "South")):
+        page = ask(client, id=identity)
+        assert page["identity"]["id"] == identity
+        assert page["identity"]["name"] == name
+        assert page["identity"]["network"] in ("sys:72", "sys:73")
+        assert page["events"] == 1
+
+    def search(**params):
+        reply = client.get("/api/v1/search", params={"filter": json.dumps(params)})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["items"]
+
+    assert len(search(identities=[{"id": north}], routine=True)) == 1
+    assert len(search(identities=[{"id": south}], routine=True)) == 1
+    assert len(search(identities=[{"id": "dmr-group::EX-TG1"}], routine=True)) == 2
+    by_name = client.get(
+        "/api/v1/search", params={"q": "North", "filter": json.dumps({"routine": True})}
+    )
+    assert by_name.status_code == 200, by_name.text
+    assert len(by_name.json()["items"]) == 1

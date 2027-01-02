@@ -70,10 +70,11 @@ class Person:
     scheme: str
     value: str
     name: str | None
+    network: str = ""
 
     @property
     def id(self) -> str:
-        return str(ids.Identity(self.scheme, self.value))
+        return str(ids.Identity(self.scheme, self.value, self.network))
 
 
 @dataclass(slots=True)
@@ -396,8 +397,7 @@ async def _written(conn: AsyncConnection, match: Match) -> None:
                         who = ids.Identity.parse(name)
                     except Problem:
                         continue
-                    if not who.network:
-                        term.called.add(str(who))
+                    term.called.add(str(who))
                     continue
                 found.setdefault(kind, []).append(stored)
                 if kind == "correction":
@@ -464,7 +464,28 @@ async def names(conn: AsyncConnection, only: list[str] | None = None) -> dict[st
             continue  # what is stored there is not checked by the database
         # Channel subjects hold the protocol in the network slot, as in channel:<protocol>:<hz>.
         found[name_aliases(text)[0]] = name
+    if only is not None:
+        # A scoped identity falls back to an unscoped name of the same scheme and value.
+        for subject in only:
+            key = name_aliases(subject)[0]
+            if key in found:
+                continue
+            try:
+                who = ids.Identity.parse(key)
+            except Problem:
+                continue
+            if who.scheme != "channel" and who.network:
+                unscoped = str(ids.Identity(who.scheme, who.value))
+                if unscoped in found:
+                    found[key] = found[unscoped]
     return found
+
+
+def name_for(named: dict[str, str], scheme: str, value: str, network: str = "") -> str | None:
+    """Resolve a saved name scoped-first, falling back to the unscoped identity."""
+    if network and (name := named.get(str(ids.Identity(scheme, value, network)))) is not None:
+        return name
+    return named.get(str(ids.Identity(scheme, value)))
 
 
 def protocol_alias(protocol: str | None) -> str | None:
@@ -515,14 +536,32 @@ async def open_suggestions(
     if not subjects or not await refresh.existing(conn, "viewer.open_candidate"):
         return {}
     saved = named if named is not None else await names(conn, subjects)
+    closed = {name_aliases(key)[0] for key in saved}
+    for key in list(closed):
+        try:
+            who = ids.Identity.parse(key)
+        except Problem:
+            continue
+        if who.scheme != "channel" and who.network:
+            closed.add(str(ids.Identity(who.scheme, who.value)))
+    wanted = list(subjects)
+    for subject in subjects:
+        try:
+            who = ids.Identity.parse(subject)
+        except Problem:
+            continue
+        if who.scheme != "channel" and who.network:
+            plain = str(ids.Identity(who.scheme, who.value))
+            if plain not in wanted:
+                wanted.append(plain)
     rows = await conn.execute(
         """SELECT DISTINCT ON (subject) subject,id::text,proposal FROM viewer.open_candidate
             WHERE subject=ANY(%s) ORDER BY subject,priority""",
-        (subjects,),
+        (wanted,),
     )
     found: dict[str, dict[str, Any]] = {}
     async for subject, ident, proposal in rows:
-        if name_aliases(subject)[0] in saved:
+        if name_aliases(subject)[0] in closed:
             continue
         name = proposal.get("name") if isinstance(proposal, dict) else None
         context = not isinstance(proposal, dict) or bool(proposal.get("context_only"))
@@ -557,8 +596,17 @@ async def named_or_suggested(
     found = []
     for group, talkgroup in zip(channels, talkgroups, strict=True):
         channel_name = next((named[one] for one in group if one in named), None)
+        fallback = None
+        if talkgroup:
+            try:
+                who = ids.Identity.parse(talkgroup)
+                if who.scheme != "channel" and who.network:
+                    fallback = str(ids.Identity(who.scheme, who.value))
+            except Problem:
+                fallback = None
         suggestion = next(
-            (suggested[one] for one in (*group, talkgroup) if one and one in suggested), None
+            (suggested[one] for one in (*group, talkgroup, fallback) if one and one in suggested),
+            None,
         )
         found.append((channel_name, suggestion))
     return found
@@ -577,25 +625,44 @@ async def _people(conn: AsyncConnection, terms: list[Term]) -> None:
     if not values and not called:
         return
     rows = await conn.execute(
-        """SELECT p.id,i.id,p.scheme,p.value FROM party p
+        """SELECT p.id,coalesce(u.id,i.id),p.scheme,p.value,p.network FROM party p
         LEFT JOIN viewer_derived.identity i ON i.scheme=p.scheme AND i.value=p.value
+            AND i.network=p.network
+        LEFT JOIN viewer_derived.identity u ON u.scheme=p.scheme AND u.value=p.value
+            AND u.network=''
         WHERE lower(p.value)=ANY(%s) OR (p.scheme,p.value) IN
-            (SELECT * FROM unnest(%s::text[],%s::text[])) ORDER BY p.scheme,p.value""",
+            (SELECT * FROM unnest(%s::text[],%s::text[]))
+        ORDER BY p.scheme,p.value,p.network""",
         (list(values), [one.scheme for one in called], [one.value for one in called]),
     )
     people = await rows.fetchall()
-    named = await names(conn, [str(ids.Identity(row[2], row[3])) for row in people])
-    found = [Person(*row, named.get(str(ids.Identity(row[2], row[3])))) for row in people]
+    wanted = sorted({str(ids.Identity(row[2], row[3], row[4])) for row in people})
+    named = await names(conn, wanted)
+    found = [
+        Person(row[0], row[1], row[2], row[3], name_for(named, row[2], row[3], row[4]), row[4])
+        for row in people
+    ]
     for term in terms:
         match term.asked:
             case Who(id=full) if full:
-                term.people = [one for one in found if one.id == full]
+                who = ids.Identity.parse(full)
+                term.people = (
+                    [one for one in found if one.id == str(who)]
+                    if who.network
+                    else [
+                        one for one in found if one.scheme == who.scheme and one.value == who.value
+                    ]
+                )
             case Who(value=value):
                 term.people = [one for one in found if one.value.lower() == value.lower()]
             case Word(text=text, place=place):
                 same = "" if place else text.lower()
                 term.people = [
-                    one for one in found if one.value.lower() == same or one.id in term.called
+                    one
+                    for one in found
+                    if one.value.lower() == same
+                    or one.id in term.called
+                    or str(ids.Identity(one.scheme, one.value)) in term.called
                 ]
 
 

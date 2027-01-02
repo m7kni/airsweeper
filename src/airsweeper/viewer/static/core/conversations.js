@@ -3,14 +3,14 @@ import { playButton } from "../panel/conversation.js";
 import { transcriptScore } from "../panel/shared/transcript-quality.js";
 import { h } from "./dom.js";
 import { count, mhz, seconds } from "./format.js";
-import { chip } from "./parts.js";
+import { chip, partyChip } from "./parts.js";
 import { reasons } from "./results.js";
 import { itemRow } from "./rows.js";
 import { possible } from "./suggestions.js";
 import { date, time } from "./time.js";
 
 const calls = (n) => `${count(n)} ${n === 1 ? "call" : "calls"}`;
-const called = (who) => who.name || who.value;
+const called = (who) => (who.name ? `${who.name} (${who.value})` : who.value);
 
 function title({ speakers, more_speakers: more }) {
   if (!speakers.length) return "Speaker not known";
@@ -68,7 +68,9 @@ export const conversations = (filtered) => ({
       ].filter(Boolean),
       time: time(row.start),
       day: date(row.start),
-      after: row.sound && playButton(item, title(row).slice(0, 60)),
+      after: h("div", { class: "conv-acts" },
+        row.to && partyChip(row.to, { role: "group", writable: Boolean(extra?.writable) }),
+        row.sound && playButton(item, title(row).slice(0, 60))),
       ...extra,
     });
   },

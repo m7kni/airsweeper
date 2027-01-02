@@ -6,6 +6,71 @@ CREATE TEMP TABLE affected_party ON COMMIT DROP AS
   SELECT DISTINCT party_id FROM event_party JOIN removed ON removed.id=event_id;
 DELETE FROM event USING removed WHERE event.id=removed.id;
 -- Begin typed events
+-- Explicit party namespaces win. Trunked talkgroups without one get a deterministic
+-- system or channel scope so equal numbers on different systems stay distinct.
+CREATE OR REPLACE FUNCTION pg_temp.scoped_network(person jsonb, fields jsonb, protocol text, freq bigint)
+RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+ SELECT coalesce(
+  nullif(person->>'network',''),
+  nullif(fields->>'network',''),
+  nullif(fields#>>'{decoded,network}',''),
+  CASE WHEN coalesce(person->>'scheme','') LIKE '%-group' THEN
+   coalesce(
+    CASE WHEN lower(coalesce(protocol,'')) LIKE 'dmr%' THEN
+     CASE
+      WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+       THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}')
+      WHEN nullif(coalesce(fields->>'colour',fields#>>'{decoded,colour}',
+        substring(coalesce(fields->>'code',fields#>>'{decoded,code}') FROM '^CC (0?[0-9]|1[0-5])$')),'') IS NOT NULL
+        AND freq IS NOT NULL
+       THEN 'cc:'||coalesce(fields->>'colour',fields#>>'{decoded,colour}',
+        substring(coalesce(fields->>'code',fields#>>'{decoded,code}') FROM '^CC (0?[0-9]|1[0-5])$'))||'@'||freq
+     END
+    WHEN lower(coalesce(protocol,'')) LIKE 'nxdn%' THEN
+     CASE
+      WHEN nullif(coalesce(fields->>'ran',fields#>>'{decoded,ran}'),'') IS NOT NULL AND freq IS NOT NULL
+       THEN 'ran:'||coalesce(fields->>'ran',fields#>>'{decoded,ran}')||'@'||freq
+      WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+       THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}')
+     END
+    WHEN lower(coalesce(protocol,'')) LIKE 'p25%' THEN
+     CASE
+      WHEN nullif(coalesce(fields->>'wacn',fields#>>'{decoded,wacn}'),'') IS NOT NULL
+       AND nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+       THEN 'wacn:'||coalesce(fields->>'wacn',fields#>>'{decoded,wacn}')
+         ||'-sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}')
+      WHEN nullif(coalesce(fields->>'nac',fields#>>'{decoded,nac}'),'') IS NOT NULL
+       THEN 'nac:'||coalesce(fields->>'nac',fields#>>'{decoded,nac}')
+      WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+       THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}')
+     END
+    WHEN lower(coalesce(protocol,'')) LIKE 'tetra%' THEN
+     CASE WHEN nullif(coalesce(fields->>'mcc',fields#>>'{decoded,mcc}'),'') IS NOT NULL
+      AND nullif(coalesce(fields->>'mnc',fields#>>'{decoded,mnc}'),'') IS NOT NULL
+      THEN 'mcc:'||coalesce(fields->>'mcc',fields#>>'{decoded,mcc}')
+        ||'-mnc:'||coalesce(fields->>'mnc',fields#>>'{decoded,mnc}') END
+    WHEN lower(coalesce(protocol,'')) LIKE 'smartnet%' THEN
+     CASE WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+      THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}') END
+    WHEN lower(coalesce(protocol,'')) IN ('edacs','provoice') THEN
+     CASE WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+      THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}')
+      WHEN nullif(coalesce(fields->>'site',fields#>>'{decoded,site}'),'') IS NOT NULL
+      THEN 'sys:'||coalesce(fields->>'area',fields#>>'{decoded,area}','0')
+        ||'-'||coalesce(fields->>'site',fields#>>'{decoded,site}') END
+    WHEN lower(coalesce(protocol,'')) LIKE 'mpt%' THEN
+     CASE WHEN nullif(coalesce(fields->>'system',fields#>>'{decoded,system}'),'') IS NOT NULL
+      THEN 'sys:'||coalesce(fields->>'system',fields#>>'{decoded,system}') END
+    END,
+    nullif(fields->>'system_id',''),
+    nullif(fields#>>'{decoded,system_id}',''),
+    nullif(fields->>'system',''),
+    nullif(fields#>>'{decoded,system}','')
+   )
+  END,
+  ''
+ )
+$$;
 INSERT INTO protocol(name,family)
   SELECT DISTINCT protocol,protocol FROM incoming i WHERE NOT EXISTS (SELECT FROM protocol WHERE name=i.protocol);
 INSERT INTO decoder(name,version)
@@ -62,7 +127,8 @@ INSERT INTO signal_shape(event_id,group_id,modulation,symbol_rate,deviation_hz,s
    coalesce(v->>'sync',f->>'sync') sync,coalesce(v->>'layout',f->>'layout') layout) s
  LEFT JOIN signal_group g ON g.label=coalesce(v->>'group_id',f->>'group_id') WHERE kind='signal';
 CREATE TEMP TABLE people ON COMMIT DROP AS
- SELECT DISTINCT eid,t,x->>'scheme' scheme,x->>'value' value,x->>'role' role,party_network(x,f) network
+ SELECT DISTINCT eid,t,x->>'scheme' scheme,x->>'value' value,x->>'role' role,
+   pg_temp.scoped_network(x,f,protocol,hz) network
  FROM ready, jsonb_array_elements(f->'parties') x;
 INSERT INTO party(scheme,network,value,first_t,last_t)
  SELECT scheme,network,value,min(t),max(t) FROM people GROUP BY scheme,network,value
@@ -117,7 +183,7 @@ INSERT INTO measurement(event_id,party_id,t,name,value,unit)
  FROM ready r LEFT JOIN owners o USING(eid) LEFT JOIN ramses_owners ro USING(eid)
  CROSS JOIN LATERAL jsonb_array_elements(f->'measurements') x
  LEFT JOIN party p ON p.scheme=x->'party'->>'scheme' AND p.value=x->'party'->>'value'
- AND p.network=party_network(x->'party',r.f);
+ AND p.network=pg_temp.scoped_network(x->'party',r.f,r.protocol,r.hz);
 -- Hourly rollup
 CREATE TEMP TABLE changed_hours ON COMMIT DROP AS
  SELECT DISTINCT date_trunc('hour',t) AS hour FROM ready UNION SELECT hour FROM removed;

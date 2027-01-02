@@ -210,7 +210,13 @@ _TRUNKED_SITE = obj(
     },
 )
 _RANK = {"events": I, "first": T, "last": T}
-_SUMMARY = {**_PAGE, "events": I, "count_state": _EXACT, "as_of": T, "optional": {"pending": I}}
+_SUMMARY = {
+    **_PAGE,
+    "events": I,
+    "count_state": _EXACT,
+    "as_of": T,
+    "optional": {"pending": I, "writable": B},
+}
 _TRUNKED_SUMMARY = either(
     obj(
         **_SUMMARY,

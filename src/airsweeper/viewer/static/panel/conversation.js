@@ -11,7 +11,7 @@ import { apply, askName, publicItem } from "../core/editing.js";
 import { redraw } from "../core/focus.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { icon } from "../core/icons.js";
-import { badge, button, check } from "../core/parts.js";
+import { badge, button, check, partyChip } from "../core/parts.js";
 import { heard, seekTurn, timed } from "../core/player.js";
 import { question } from "../core/results.js";
 import { address, openItem } from "../core/router.js";
@@ -51,7 +51,7 @@ const REASONS = {
 
 const same = (a, b) => a?.key === b?.key && a?.rec === b?.rec;
 const itemOf = (call) => ({ key: call.key, rec: call.recording });
-const called = (who) => who?.name || who?.value;
+const called = (who) => (who?.name ? `${who.name} (${who.value})` : who?.value);
 const identity = (call) => `${call.key} ${call.recording}`;
 
 let wanted; // the call whose conversation shall play as soon as it is here
@@ -495,7 +495,7 @@ export default {
           (call.turns || []).map(voice), text, boundaryControls(call),
           call.key === mine && typeof correction === "string" && h("p", {}, h("b", {}, "Corrected: "), correction),
           editable?.writable && h("div", { class: "acts" },
-            call.speaker?.id && button("Rename", () => askName(call.speaker), { cls: "link small", tip: `Rename ${called(call.speaker)}` }),
+            call.speaker?.id && button(call.speaker.name ? "Rename" : "Name", () => askName(call.speaker), { cls: "link small", tip: `${call.speaker.name ? "Rename" : "Name"} ${called(call.speaker)}` }),
             said.state === "done" && button("Edit transcript", () => editTranscript(itemOf(call), ctx), { cls: "link small" }))));
     }
 
@@ -577,6 +577,8 @@ export default {
       found.copies && `${count(found.copies)} ${found.copies === 1 ? "copy" : "copies"}`, first.title, called(first.to),
     ].filter(Boolean);
     const headerCall = selected || first;
+    const talkgroup = first.to || null;
+    const talkgroupRole = talkgroup && String(talkgroup.scheme || "").endsWith("-group") ? "group" : "receiver";
     const channelName = found.channel_name ?? headerCall?.channel_name ?? null;
     const suggestion = found.suggestion ?? headerCall?.suggestion ?? null;
     const hz = Number(headerCall?.freq_hz);
@@ -593,6 +595,8 @@ export default {
     forget();
     return h("div", { class: "conversation" },
       h("p", { class: "quiet small" }, facts_.join(", ")),
+      talkgroup && h("p", { class: "quiet small conv-head" },
+        partyChip(talkgroup, { role: talkgroupRole, writable: Boolean(editable?.writable) })),
       (channelName || suggestion) && h("p", { class: "quiet small conv-head" },
         channelName && h("span", { class: "channel-name" }, channelName),
         channelName && suggestion && " · ",
