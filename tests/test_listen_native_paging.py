@@ -366,6 +366,38 @@ def test_flex_failed_replacement_fragment_discards_saved_page():
     assert page(end_header, end_body) == []
 
 
+def test_flex_multipart_keys_include_phase():
+    address = 0x8000 + 41
+
+    def page(header, body, routing, fragments):
+        words = [
+            paging._flex_sum(2 << 10),
+            address,
+            paging._flex_sum(5 << 4 | 3 << 7 | (1 + len(body)) << 14),
+            header,
+            *body,
+        ]
+        return list(listen_paging._flex_pages(words, {"routing": routing}, fragments=fragments))
+
+    old_header, old_body = _alpha_header("OLD ", fragment=3, more=True, number=7)
+    end_header, end_body = _alpha_header("END", fragment=0, more=False, number=7)
+    mixed = {}
+    assert page(old_header, old_body, "02.017.A", mixed) == []
+    assert page(end_header, end_body, "02.017.C", mixed) == []
+    assert len(mixed) == 1
+
+    first_header, first_body = _alpha_header(
+        "PART ONE ", fragment=3, more=True, number=8, signature_text="PART ONE PART TWO"
+    )
+    second_header, second_body = _alpha_header(
+        "PART TWO", fragment=0, more=False, number=8, signature_text="PART ONE PART TWO"
+    )
+    same_phase = {}
+    assert page(first_header, first_body, "02.018.A", same_phase) == []
+    [item] = page(second_header, second_body, "02.019.A", same_phase)
+    assert (item["text"], item["flags"]) == ("PART ONE PART TWO", "C")
+
+
 def test_flex_native_instruction_and_hex_vectors(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("AIRSWEEPER_DECODER_DIR", raising=False)

@@ -716,7 +716,8 @@ def _flex_pages(values, frame: dict, *, fragments=None, available=None):
             content = [values[index] for index in content_indices]
             frag, cont, msg_n = (header >> 11) & 3, (header >> 10) & 1, (header >> 13) & 0x3F
             initial = frag == 3
-            key = (item.get("address"), msg_n)
+            phase = frame.get("routing", "").rsplit(".", 1)[-1]
+            key = (item.get("address"), phase, msg_n)
             if initial:
                 fragments.pop(key, None)
             reason = None
