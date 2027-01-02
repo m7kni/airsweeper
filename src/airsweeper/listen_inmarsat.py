@@ -507,6 +507,7 @@ class StdcParser:
         self.egc: dict[tuple[int, int, int, int, bytes], dict[str, Any]] = {}
         self.messages: dict[tuple[int, int, int], dict[str, Any]] = {}
         self.announcements: dict[tuple[int, int, int], dict[str, Any]] = {}
+        self._completed: dict[tuple[int, int, int], tuple[dict[str, Any], dict[int, bytes]]] = {}
         self.satellite: int | None = None
         self.les_id: int | None = None
         self.anchored = False
@@ -820,16 +821,25 @@ class StdcParser:
         key = (row["satellite"], row["les_id"], row["logical_channel"])
         pending = self.messages.get(key)
         flushed: dict | None = None
+        keep_announcement = True
         if pending is not None:
             held = pending.get("announcement")
             if held is None:
                 pending["announcement"] = dict(row)
                 pending["presentation"] = row.get("presentation")
                 flushed = self._retire_if_complete(key, pending, pending["announcement"])
+                if flushed is not None:
+                    keep_announcement = False
             elif not self._same_announcement(held, row):
                 del self.messages[key]
                 flushed = self._message_row(key, pending, held, "announcement changed")
-        self.announcements[key] = dict(row)
+        else:
+            completed = self._completed.get(key)
+            if completed is not None and self._same_announcement(completed[0], row):
+                keep_announcement = False
+        if keep_announcement:
+            self._completed.pop(key, None)
+            self.announcements[key] = dict(row)
         if flushed is not None:
             return [flushed, row]
         return row
@@ -969,6 +979,12 @@ class StdcParser:
         key = (satellite, les_id, logical_channel)
         announcement = self.announcements.get(key)
         state: dict[str, Any] | None = self.messages.get(key)
+        if state is None:
+            completed = self._completed.get(key)
+            if completed is not None:
+                if completed[1].get(sequence) == packet:
+                    return None
+                self._completed.pop(key, None)
         if state is not None:
             numbers = state["parts"]
             if sequence in numbers and state["raw"].get(sequence) == packet:
@@ -982,6 +998,8 @@ class StdcParser:
             if new_message:
                 previous = state
                 del self.messages[key]
+                self.announcements.pop(key, None)
+                announcement = None
                 out = self._message_row(
                     key, previous, previous.get("announcement"), "new message on logical channel"
                 )
@@ -1042,7 +1060,12 @@ class StdcParser:
         if len(numbers) < expected:
             return None
         del self.messages[key]
+        self.announcements.pop(key, None)
         reason = self._message_coverage(announcement, numbers)
+        if reason is None:
+            self._completed[key] = (dict(announcement), dict(state["raw"]))
+        else:
+            self._completed.pop(key, None)
         return self._message_row(key, state, announcement, reason)
 
     def flush_messages(self) -> list[tuple[float, dict]]:
@@ -1060,6 +1083,8 @@ class StdcParser:
                 )
             )
         self.messages.clear()
+        self.announcements.clear()
+        self._completed.clear()
         return pending
 
     def _les_list(self, packet: bytes, header_size: int) -> dict | None:
@@ -1095,6 +1120,7 @@ class StdcParser:
         key = (row["satellite"], row["les_id"], row["logical_channel"])
         pending = self.messages.pop(key, None)
         self.announcements.pop(key, None)
+        self._completed.pop(key, None)
         if pending is not None:
             flushed = self._message_row(
                 key, pending, pending.get("announcement"), "logical channel cleared"

@@ -892,6 +892,83 @@ def test_single_ship_changed_retransmission_starts_new_message():
     assert new["packet_numbers"] == [1]
     assert new["incomplete"] is True
     assert new["payload_reason"] == "missing message packet"
+    assert "mes_id_hex" not in new
+    assert "announcement" not in new
+    assert "parties" not in new
+
+
+def test_single_ship_completed_message_retires_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [*parser.parse_frame(first), *parser.parse_frame(second), *parser.flush()]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    one, two = messages
+    assert one["text"] == "FIRST"
+    assert one["mes_id_hex"] == "123456"
+    assert one["message_reference_number"] == 1
+    assert "incomplete" not in one
+    assert two["text"] == "SECOND"
+    assert two["packet_numbers"] == [0]
+    assert two["incomplete"] is True
+    assert two["payload_state"] == "incomplete"
+    assert two["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in two
+    assert "message_reference_number" not in two
+    assert "announcement" not in two
+    assert "parties" not in two
+
+
+def test_single_ship_completed_message_ignores_duplicate_retransmit_and_repeat_announcement():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    retransmit = (_announcement(count=1) + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(retransmit),
+        *parser.parse_frame(second),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    assert messages[0]["text"] == "FIRST"
+    assert "incomplete" not in messages[0]
+    assert messages[1]["text"] == "SECOND"
+    assert messages[1]["incomplete"] is True
+    assert messages[1]["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in messages[1]
+    assert "announcement" not in messages[1]
+
+
+def test_single_ship_late_announcement_retires_after_completing_buffered_message():
+    from airsweeper.listen_inmarsat import StdcParser
+
+    parser = StdcParser()
+    first = (_bulletin() + _message(7, 0, b"FIRST")).ljust(640, b"\0")
+    late = _announcement(count=1).ljust(640, b"\0")
+    second = _message(7, 0, b"SECOND").ljust(640, b"\0")
+    rows = [
+        *parser.parse_frame(first),
+        *parser.parse_frame(late),
+        *parser.parse_frame(second),
+        *parser.flush(),
+    ]
+    messages = [row for row in rows if row["variant"] == "message"]
+    assert len(messages) == 2
+    assert messages[0]["text"] == "FIRST"
+    assert messages[0]["mes_id_hex"] == "123456"
+    assert "incomplete" not in messages[0]
+    assert messages[1]["text"] == "SECOND"
+    assert messages[1]["incomplete"] is True
+    assert messages[1]["payload_reason"] == "missing announcement"
+    assert "mes_id_hex" not in messages[1]
+    assert "announcement" not in messages[1]
 
 
 def test_single_ship_announcement_after_text_still_links_and_decodes_encoding():
