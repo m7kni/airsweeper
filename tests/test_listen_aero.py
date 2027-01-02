@@ -521,6 +521,66 @@ def test_aero_opaque_payload_withholds_every_fragment(tmp_path, monkeypatch):
     assert rows[-1]["text"] == clear_text and rows[-1]["registration"] == "TEST2B"
 
 
+def test_aero_protected_payload_withheld_across_missing_acars_block(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    first_text, second_text = "OHMAVE", "VTVA=="
+    text = first_text + second_text
+    _install_helper(
+        tmp_path,
+        "H1",
+        text,
+        {"ohma": {"err": 0, "sym_key": [0], "text": "DISCARD"}},
+    )
+    units = _user_data_units(
+        _acars_payload(first_text, label="H1", block="A", more=True)
+    ) + _user_data_units(_acars_payload(second_text, label="H1", block="D"), q_no=1, ref_no=3)
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    for row in rows:
+        assert row["protected"] is True
+        assert row["incomplete"] is True
+        assert not {"frame_hex", "payload_hex", "text"} & row.keys()
+        assert row["header_hex"]
+        retained = json.dumps(row)
+        assert first_text not in retained and second_text not in retained
+
+
+def test_aero_protected_payload_withheld_when_incomplete_chain_finishes(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    first_text, second_text, final_text = "OHMA", "VE", "VTVA=="
+    text = first_text + second_text + final_text
+    _install_helper(
+        tmp_path,
+        "H1",
+        text,
+        {"ohma": {"err": 0, "sym_key": [0], "text": "DISCARD"}},
+    )
+    units = (
+        _user_data_units(
+            _acars_payload(first_text, label="H1", block="A", more=True), q_no=1, ref_no=2
+        )
+        + _user_data_units(
+            _acars_payload(second_text, label="H1", block="C", more=True), q_no=1, ref_no=3
+        )
+        + _user_data_units(_acars_payload(final_text, label="H1", block="D"), q_no=1, ref_no=4)
+    )
+    (tmp_path / "units.frm").write_bytes(b"".join(units))
+    rows = list(listen_aero.parse_output(tmp_path))
+    assert len(rows) == len(units)
+    for row in rows:
+        assert row["protected"] is True
+        assert row["incomplete"] is True
+        assert not {"frame_hex", "payload_hex", "text"} & row.keys()
+        assert row["header_hex"]
+        retained = json.dumps(row)
+        assert (
+            first_text not in retained
+            and second_text not in retained
+            and final_text not in retained
+        )
+
+
 @pytest.mark.parametrize("damage", ["missing-middle", "missing-final", "mismatch-ref"])
 def test_aero_incomplete_fragments_do_not_decode_text(tmp_path, damage):
     text = "INVENTED WEATHER REPORT WITH MANY WORDS"
@@ -664,6 +724,22 @@ def test_aero_c_channel_skips_a_bad_checksum(tmp_path):
     (tmp_path / "c.frm").write_bytes(record)
     rows = list(listen_aero.parse_output(tmp_path, mode="inmarsat-aero-8400"))
     assert [row["frame_hex"] for row in rows] == [good[0].hex(), good[2].hex()]
+
+
+def test_aero_c_channel_bad_initial_checksum_keeps_record_framing(tmp_path):
+    good = [
+        _wire(bytes([0x31]) + bytes(9)),
+        _wire(bytes([0x60]) + bytes(9)),
+        _wire(bytes([0x01]) + bytes(9)),
+    ]
+    bad = b"!" + good[1][1:]
+    voice_unit = _wire(bytes([0x32]) + bytes(9))
+    record = good[0] + bad + good[2] + voice_unit + bytes(288)
+    assert len(record) == 336
+    (tmp_path / "c.frm").write_bytes(record)
+    rows = list(listen_aero.parse_output(tmp_path, mode="inmarsat-aero-8400"))
+    assert [row["frame_hex"] for row in rows] == [good[0].hex(), good[2].hex()]
+    assert all(row["call_details"]["packet_type"] == row["packet_type"] for row in rows)
 
 
 def test_aero_missing_final_acars_block_is_marked_incomplete(tmp_path, monkeypatch):

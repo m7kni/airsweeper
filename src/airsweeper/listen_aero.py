@@ -208,12 +208,11 @@ def _c_units(record: bytes) -> Iterator[bytes]:
 def _looks_like_c_record(first: bytes) -> bool:
     if len(first) != _C_RECORD:
         return False
-    units = [first[at : at + _UNIT] for at in range(0, _C_UNITS, _UNIT)]
-    if not all(_valid_unit(unit) for unit in units):
-        return False
     # A C-channel record has three units followed by 300 octets of voice. A plain
     # stream of 28 units can also be 336 octets long, so check the tail does not
-    # look like more aligned units.
+    # look like more aligned units. Do not require the three signalling CRCs to
+    # pass: one damaged unit must not make the recording look unframed and expose
+    # voice octets to the aligned-unit fallback.
     tail = first[_C_UNITS:]
     valid_tail = sum(
         _valid_unit(tail[at : at + _UNIT]) for at in range(0, len(tail) - _UNIT + 1, _UNIT)
@@ -442,6 +441,18 @@ def _decode_acars(fields: dict) -> tuple[dict, bool]:
     return fields, False
 
 
+def _acars_opaque(fields: dict, text: str) -> bool:
+    """Classify protection without applying decoded application fields to a row."""
+    if not text:
+        return False
+    probe = dict(fields)
+    probe["text"] = text
+    probe["more"] = False
+    probe["parties"] = [dict(party) for party in fields.get("parties", [])]
+    _, opaque = _decode_acars(probe)
+    return opaque
+
+
 def _acars(payload: bytes) -> tuple[dict, bool] | None:
     """Parse one complete Aero ACARS payload, returning fields and opacity."""
     fields = _parse_acars(payload)
@@ -453,15 +464,24 @@ def _acars(payload: bytes) -> tuple[dict, bool] | None:
 class _AcarsChain:
     """Consecutive ACARS blocks of one message, held until the ETX block."""
 
-    def __init__(self, fields: dict, context: _Message, *, incomplete: bool = False) -> None:
+    def __init__(
+        self,
+        fields: dict,
+        context: _Message,
+        *,
+        incomplete: bool = False,
+        prior: _AcarsChain | None = None,
+    ) -> None:
         self.block_id = fields["block_id"]
-        self.text = fields.get("text", "")
-        self.rows = list(context.rows)
-        self.contexts = [context]
-        self.incomplete = incomplete
+        self.fields = dict(fields)
+        self.text = (prior.text if prior is not None else "") + fields.get("text", "")
+        self.rows = (list(prior.rows) if prior is not None else []) + list(context.rows)
+        self.contexts = (list(prior.contexts) if prior is not None else []) + [context]
+        self.incomplete = incomplete or bool(prior is not None and prior.incomplete)
 
     def append(self, fields: dict, context: _Message) -> None:
         self.block_id = fields["block_id"]
+        self.fields = dict(fields)
         self.text += fields.get("text", "")
         self.rows.extend(context.rows)
         self.contexts.append(context)
@@ -515,6 +535,19 @@ class Parser:
                 details.pop("data_hex", None)
             row["protected"] = True
 
+    def _mark_incomplete(self, rows: list[dict], reason: str) -> None:
+        for row in rows:
+            row["incomplete"] = True
+            row["payload_state"] = "incomplete"
+            row["payload_reason"] = reason
+
+    def _withhold_if_protected(self, fields: dict, text: str, contexts: list[_Message]) -> bool:
+        if not _acars_opaque(fields, text):
+            return False
+        for context in contexts:
+            self._withhold_context(context)
+        return True
+
     def _final_payload(self, context: _Message) -> bytes:
         isu_data = context.isu["user_data"]
         last_len = min(context.isu["no_of_bytes_in_last_su"], 8)
@@ -539,36 +572,35 @@ class Parser:
         )
         out: list[dict] = []
         pending = self._acars.get(key)
-        gap = False
+        prior: _AcarsChain | None = None
         if pending is not None and fields["block_id"] != _next_block_id(pending.block_id):
             self._acars.pop(key)
-            gap = _block_gap(pending.block_id, fields["block_id"])
-            for row in pending.rows:
-                row["incomplete"] = True
-                row["payload_state"] = "incomplete"
-                row["payload_reason"] = "missing ACARS block"
-            out.extend(pending.rows)
+            if _block_gap(pending.block_id, fields["block_id"]):
+                prior = pending
+            else:
+                self._mark_incomplete(pending.rows, "missing ACARS block")
+                self._withhold_if_protected(pending.fields, pending.text, pending.contexts)
+                out.extend(pending.rows)
             pending = None
         if fields["more"]:
             final_row.update(fields)
-            if gap:
-                for row in context.message_rows:
-                    row["incomplete"] = True
-                    row["payload_state"] = "incomplete"
-                    row["payload_reason"] = "missing ACARS block"
-            if pending is None:
-                self._acars[key] = _AcarsChain(fields, context, incomplete=gap)
+            if prior is not None:
+                self._mark_incomplete(prior.rows, "missing ACARS block")
+                self._mark_incomplete(context.message_rows, "missing ACARS block")
+                self._acars[key] = _AcarsChain(fields, context, incomplete=True, prior=prior)
+            elif pending is None:
+                self._acars[key] = _AcarsChain(fields, context)
             else:
                 pending.append(fields, context)
             return out
         if pending is None:
-            if gap:
-                for row in context.message_rows:
-                    row["incomplete"] = True
-                    row["payload_state"] = "incomplete"
-                    row["payload_reason"] = "missing ACARS block"
+            if prior is not None:
+                self._mark_incomplete(prior.rows, "missing ACARS block")
+                self._mark_incomplete(context.message_rows, "missing ACARS block")
+                combined = prior.text + fields.get("text", "")
                 final_row.update(fields)
-                return out + context.rows
+                self._withhold_if_protected(fields, combined, [*prior.contexts, context])
+                return out + prior.rows + context.rows
             fields, opaque = _decode_acars(fields)
             if opaque:
                 self._withhold_context(context)
@@ -579,16 +611,10 @@ class Parser:
         if combined:
             fields["text"] = combined
         if pending.incomplete:
-            for earlier in pending.contexts:
-                for row in earlier.message_rows:
-                    row["incomplete"] = True
-                    row["payload_state"] = "incomplete"
-                    row["payload_reason"] = "missing ACARS block"
-            for row in context.message_rows:
-                row["incomplete"] = True
-                row["payload_state"] = "incomplete"
-                row["payload_reason"] = "missing ACARS block"
+            self._mark_incomplete(pending.rows, "missing ACARS block")
+            self._mark_incomplete(context.message_rows, "missing ACARS block")
             final_row.update(fields)
+            self._withhold_if_protected(fields, combined, [*pending.contexts, context])
             return out + pending.rows + context.rows
         fields, opaque = _decode_acars(fields)
         if opaque:
@@ -749,10 +775,8 @@ class Parser:
         for context in self._contexts.values():
             rows.extend(self._flush_context(context))
         for chain in self._acars.values():
-            for row in chain.rows:
-                row["incomplete"] = True
-                row["payload_state"] = "incomplete"
-                row["payload_reason"] = "missing final ACARS block"
+            self._mark_incomplete(chain.rows, "missing final ACARS block")
+            self._withhold_if_protected(chain.fields, chain.text, chain.contexts)
             rows.extend(chain.rows)
         self._contexts.clear()
         self._acars.clear()
