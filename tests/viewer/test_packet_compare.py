@@ -1,0 +1,139 @@
+"""Related sequence inspector and burst grouping fields from synthetic rows."""
+
+from __future__ import annotations
+
+import hashlib
+
+from tests.viewer import data
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import load
+
+pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
+
+
+def _keys(world: World, receiver: str, protocol: str) -> list[tuple[str, str, str]]:
+    rows = world.pg.execute(
+        """SELECT e.event_key,r.uid,e.t FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id
+        JOIN radio.protocol p ON p.id=e.protocol_id
+        WHERE r.radio=%s AND p.name=%s ORDER BY e.t,e.uid""",
+        (receiver, protocol),
+    ).fetchall()
+    return [(key, uid.hex, t.isoformat()) for key, uid, t in rows]
+
+
+def _item(client, key: str, uid: str) -> dict:
+    reply = client.get(f"/api/v1/items/{key}", params={"recording": uid})
+    assert reply.status_code == 200, reply.text
+    return reply.json()
+
+
+def test_packet_id_sequence_lists_hops_and_flags_gaps(world: World) -> None:
+    rec = data.Recording("sequence-mesh", "EX-Seq-Mesh", data.EMPTY_HOUR, data.SENSOR)
+    party = [
+        {"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"},
+        {"scheme": "meshtastic", "value": "EX-MS2", "role": "receiver"},
+    ]
+    other = [{"scheme": "meshtastic", "value": "EX-OTHER", "role": "sender"}]
+    for second, hop_limit, raw, snr, measurement, extra in (
+        (10, 4, "aabbccdd", 10, 20.0, {"old_only": "gone"}),
+        (11.2, 3, "aabbccde", 16, 22.5, {"new_only": "added"}),
+        (12.4, 1, "aabbccdf", 12, 21.0, {}),
+    ):
+        rec.heard(
+            "meshtastic", second, snr_db=snr,
+            decoded={
+                "type": "PHY frame", "source": "EX-MS1", "destination": "EX-MS2",
+                "packet_id": 7, "hop_start": 4, "hop_limit": hop_limit,
+                "portnum": 3, "frame_hex": raw, **extra,
+            },
+            parties=party,
+            measurements=[{"name": "temperature_C", "unit": "°C", "value": measurement}],
+        )  # fmt: skip
+    # The same packet id from another device must not join this device's sequence.
+    rec.heard(
+        "meshtastic", 11.5, snr_db=30,
+        decoded={
+            "type": "PHY frame", "source": "EX-OTHER", "destination": "EX-MS2",
+            "packet_id": 7, "hop_start": 4, "hop_limit": 2, "frame_hex": "11223344",
+        },
+        parties=other,
+    )  # fmt: skip
+    rec.heard("meshtastic", 40, decoded={"type": "PHY frame", "source": "EX-PLAIN"})
+    load(world, rec)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Mesh", "meshtastic")
+    assert len(keys) == 5
+    hop1, hop2, other_key, hop4, plain = keys
+
+    first = _item(client, hop1[0], hop1[1])
+    sequence = first["sequence"]
+    assert sequence["field"] == "packet_id"
+    assert sequence["label"] == "Packet ID"
+    assert sequence["value"] == 7
+    assert sequence["position_label"] == "Hop"
+    assert sequence["window_seconds"] == 60
+    assert [entry["position"] for entry in sequence["entries"]] == [1, 2, 4]
+    assert [entry["key"] for entry in sequence["entries"]] == [hop1[0], hop2[0], hop4[0]]
+    assert [entry["current"] for entry in sequence["entries"]] == [True, False, False]
+    assert other_key[0] not in [entry["key"] for entry in sequence["entries"]]
+    assert sequence["gaps"] == [{"after": 2, "before": 4, "missing": [3]}]
+
+    second = _item(client, hop2[0], hop2[1])
+    assert [entry["current"] for entry in second["sequence"]["entries"]] == [False, True, False]
+    assert _item(client, plain[0], plain[1])["sequence"] is None
+
+    # Both list projections expose the burst identity and raw digest.
+    packets = client.get("/api/v1/packets", params={"type": "meshtastic", "sort": "oldest"}).json()[
+        "items"
+    ]
+    assert len(packets) == 5
+    by_key = {row["key"]: row for row in packets}
+    assert by_key[hop1[0]]["primary_party"] == "meshtastic::EX-MS1"
+    assert by_key[hop1[0]]["raw_hash"] == hashlib.sha256(bytes.fromhex("aabbccdd")).hexdigest()
+    assert by_key[plain[0]]["primary_party"] is None
+    assert by_key[plain[0]]["raw_hash"] is None
+    searched = client.get(
+        "/api/v1/search",
+        params={"filter": '{"types":["meshtastic"],"routine":true}', "limit": 10},
+    ).json()["items"]
+    found = {row["key"]: row for row in searched}
+    assert found[hop1[0]]["primary_party"] == "meshtastic::EX-MS1"
+    assert found[hop1[0]]["raw_hash"] == hashlib.sha256(bytes.fromhex("aabbccdd")).hexdigest()
+    assert {one["role"] for one in found[hop1[0]]["identities"]} == {"sender", "receiver"}
+
+
+def test_counter_and_fcnt_sequences_flag_missing_steps(world: World) -> None:
+    counter = data.Recording("sequence-counter", "EX-Seq-Counter", data.EMPTY_HOUR, data.SENSOR)
+    party = [{"scheme": "bidcos", "value": "EX-CTR", "role": "device"}]
+    for second, value in ((1, 1), (2, 2), (4, 4)):
+        counter.heard(
+            "e9ca", second,
+            decoded={"subtype": "sensor_data", "counter": value, "source": "EX-CTR"},
+            parties=party,
+        )  # fmt: skip
+    load(world, counter)
+    client = world.browser()
+    keys = _keys(world, "EX-Seq-Counter", "e9ca")
+    assert len(keys) == 3
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert (found["field"], found["position_label"]) == ("counter", "Counter")
+    assert [entry["position"] for entry in found["entries"]] == [1, 2, 4]
+    assert found["gaps"] == [{"after": 2, "before": 4, "missing": [3]}]
+
+    fcnt = data.Recording("sequence-fcnt", "EX-Seq-Fcnt", data.EMPTY_HOUR, data.SENSOR)
+    device = [{"scheme": "lorawan", "value": "EX-LW", "role": "device"}]
+    for second, value in ((1, 5), (2, 6), (4, 8)):
+        fcnt.heard(
+            "lorawan", second,
+            decoded={"device_address": "EX-LW", "fcnt": value, "frame_hex": f"aabb0{value}"},
+            parties=device,
+        )  # fmt: skip
+    load(world, fcnt)
+    keys = _keys(world, "EX-Seq-Fcnt", "lorawan")
+    assert len(keys) == 3
+    found = _item(client, keys[0][0], keys[0][1])["sequence"]
+    assert (found["field"], found["position_label"]) == ("fcnt", "Frame counter")
+    assert [entry["position"] for entry in found["entries"]] == [5, 6, 8]
+    assert found["gaps"] == [{"after": 6, "before": 8, "missing": [7]}]

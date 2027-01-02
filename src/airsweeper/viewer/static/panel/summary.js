@@ -1,5 +1,7 @@
 // What the item is, who it is from and what it says.
+import { openPair } from "../actions/compare.js";
 import { link } from "../core/address.js";
+import { get } from "../core/api.js";
 import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { copyText } from "../core/hex-inspector.js";
@@ -194,6 +196,37 @@ export default {
     const hz = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }));
+    const comparePrevious = async () => {
+      const protocol = found.source?.find((part) => part.name === "type")?.value;
+      const at = found.heard.find((part) => part.name === "t")?.value;
+      const hzValue = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
+      const primary = identities.find((who) =>
+        ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role));
+      if (!at || !protocol) {
+        toast("This item has no time or protocol to compare.");
+        return;
+      }
+      const filter = { to: at, routine: true };
+      if (primary) filter.identities = [{ id: primary.id }];
+      else if (Number.isFinite(hzValue)) {
+        filter.types = [protocol];
+        filter.frequencies = [{ hz: hzValue, tolerance: 0 }];
+      } else {
+        toast("This item has no device or frequency to compare.");
+        return;
+      }
+      try {
+        const reply = await get("/search", { filter: JSON.stringify(filter), sort: "newest", limit: 5 }, ctx.signal);
+        const previous = reply.items.find((row) => !(row.key === found.key && row.recording === found.recording));
+        if (!previous) {
+          toast("No earlier item was found for this device.");
+          return;
+        }
+        openPair({ key: previous.key, rec: previous.recording }, { key: found.key, rec: found.recording }, "packet");
+      } catch (error) {
+        if (!ctx.signal.aborted) toast(error.message);
+      }
+    };
     const targets = [];
     // registerLookup resolves the saved channel name before askName so guarded writes carry was.
     if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz), label: "channel" });
@@ -216,7 +249,8 @@ export default {
       lines(facts),
       kind === "call" && lines(callObservationParts(found.call_observation)),
       found.partial_decode && fields.length > 0 && lines(fields),
-      h("div", { class: "acts" }, anchor("See the signal",
+      h("div", { class: "acts" }, button("Compare with previous", comparePrevious, { cls: "small", icon: "packet" }),
+        anchor("See the signal",
         link("workbench", { filters: { recording: found.recording, key: found.key } }), { cls: "btn small", icon: "wave" }),
         hz > 0 && anchor("Tune live", link("live", { filters: { hz } }), { cls: "btn small" }),
         targets.length > 0 && button("Register lookup", () => registerLookup({ hz, type, targets, signal: ctx.signal }), { cls: "small" }),

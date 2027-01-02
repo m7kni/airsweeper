@@ -16,12 +16,13 @@ A stored place, such as the path of a file, never leaves the server.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import struct
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -1265,6 +1266,292 @@ def _payload(item: _Item, parts: Iterable[Part]) -> list[Part]:
     return [*_part("checked", "Payload check", checked, says=says[checked], find=find), *parts]
 
 
+SEQUENCE_WINDOW_SECONDS = 60
+SEQUENCE_LIMIT = 100
+_SEQUENCE_ROLE = {
+    "device": 0,
+    "sender": 1,
+    "source": 2,
+    "address-0": 3,
+    "address-1": 4,
+    "address-2": 5,
+}
+# Each entry names one correlation field, its readable label and the fields that give the
+# position, total count and device that scopes it. The first field with a scalar value wins.
+_SEQUENCE_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "field": "packet_id",
+        "label": "Packet ID",
+        "position": (),
+        "total": (),
+        "device": ("source", "device", "address"),
+        "position_label": "Hop",
+        "hop": True,
+    },
+    {
+        "field": "fcnt",
+        "label": "Frame counter",
+        "position": ("fcnt",),
+        "total": (),
+        "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
+        "position_label": "Frame counter",
+        "same_value": False,
+    },
+    {
+        "field": "frame_counter",
+        "label": "Frame counter",
+        "position": ("frame_counter",),
+        "total": (),
+        "device": ("device_address", "dev_addr", "device_eui", "address", "source", "device"),
+        "position_label": "Frame counter",
+        "same_value": False,
+    },
+    {
+        "field": "counter",
+        "label": "Counter",
+        "position": ("counter",),
+        "total": (),
+        "device": ("source", "device", "address", "adva", "sender", "device_address", "dev_addr"),
+        "position_label": "Counter",
+        "same_value": False,
+    },
+    {
+        "field": "message_reference_number",
+        "label": "Message reference",
+        "position": ("packet_sequence_number", "packet_number", "sequence", "block"),
+        "total": ("number_of_packets", "frame_2_count", "last_count", "blocks"),
+        "device": (),
+        "position_label": "Block",
+    },
+    {
+        "field": "message_id",
+        "label": "Message ID",
+        "position": ("part", "packet_number", "packet_sequence_number", "sequence"),
+        "total": ("last", "number_of_packets"),
+        "device": (),
+        "position_label": "Part",
+    },
+    {
+        "field": "msg_id",
+        "label": "Message ID",
+        "position": ("part", "segment", "block", "sequence"),
+        "total": ("blocks", "total", "parts", "number_of_packets"),
+        "device": (),
+        "position_label": "Block",
+    },
+)
+
+
+def _scalar(value: Any) -> Any:
+    """A scalar decoder value, or None when it is absent or structured."""
+    if value is None or isinstance(value, bool | dict | list):
+        return None
+    if isinstance(value, str) and not value:
+        return None
+    return value
+
+
+def _field_scalar(fields: Any, name: str) -> Any:
+    if not isinstance(fields, dict):
+        return None
+    found = _scalar(fields.get(name))
+    if found is not None:
+        return found
+    for inner in ("decoded", "facts"):
+        level = fields.get(inner)
+        if isinstance(level, dict) and (found := _scalar(level.get(name))) is not None:
+            return found
+    return None
+
+
+def _item_scalar(item: _Item, name: str) -> Any:
+    for _, level in item.levels:
+        if (found := _scalar(level.get(name))) is not None and item.hidden((name,), found) is None:
+            return found
+    return None
+
+
+def _party_name(scheme: str, value: str) -> str:
+    return f"{scheme}::{value}"
+
+
+def _primary_party(rows: Iterable[dict[str, Any]]) -> str | None:
+    ordered = sorted(
+        rows,
+        key=lambda one: (
+            _SEQUENCE_ROLE.get(str(one.get("role") or ""), 9),
+            str(one.get("scheme") or ""),
+            str(one.get("value") or ""),
+        ),
+    )
+    if not ordered:
+        return None
+    one = ordered[0]
+    scheme, value = str(one.get("scheme") or ""), str(one.get("value") or "")
+    return _party_name(scheme, value) if scheme or value else None
+
+
+def _device_key(spec: dict[str, Any], get: Any, party: str | None) -> str:
+    for name in spec["device"]:
+        if (found := _scalar(get(name))) is not None:
+            return f"{name}={found}"
+    return f"party={party}" if party else ""
+
+
+def _sequence_position(spec: dict[str, Any], get: Any) -> int | None:
+    def whole(name: str) -> int | None:
+        value = _scalar(get(name))
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    if spec.get("hop"):
+        start, limit = whole("hop_start"), whole("hop_limit")
+        if start is not None and limit is not None and start >= limit:
+            return start - limit + 1
+        return whole("hop")
+    for name in spec["position"]:
+        if (value := whole(name)) is not None:
+            return value
+    return None
+
+
+def _sequence_total(spec: dict[str, Any], get: Any) -> int | None:
+    for name in spec["total"]:
+        value = _scalar(get(name))
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def _same_scalar(a: Any, b: Any) -> bool:
+    return a == b or str(a) == str(b)
+
+
+async def related_sequence(conn: AsyncConnection, item: _Item) -> dict[str, Any] | None:
+    """Bounded frames that share this item's correlation or sequence field."""
+    spec = next(
+        (one for one in _SEQUENCE_SPECS if (value := _item_scalar(item, one["field"])) is not None),
+        None,
+    )
+    if spec is None:
+        return None
+    value = _item_scalar(item, spec["field"])
+    row = item.row
+    current = {"id": row["id"], "key": row["key"], "recording": row["recording"]}
+    current_party = _primary_party(item.more["parties"])
+    current_device = _device_key(spec, lambda name: _item_scalar(item, name), current_party)
+    start = row["t"] - timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
+    end = row["t"] + timedelta(seconds=SEQUENCE_WINDOW_SECONDS)
+    text = "true" if value is True else "false" if value is False else str(value)
+    same_value = spec.get("same_value", True)
+    if same_value:
+        matching = """AND (e.id=%(id)s OR e.fields->>%(field)s=%(text)s
+            OR e.fields->'decoded'->>%(field)s=%(text)s
+            OR e.fields->'facts'->>%(field)s=%(text)s)"""
+    else:
+        matching = """AND (e.fields->>%(field)s IS NOT NULL
+            OR e.fields->'decoded'->>%(field)s IS NOT NULL
+            OR e.fields->'facts'->>%(field)s IS NOT NULL)"""
+    rows = await _all(
+        conn,
+        f"""SELECT e.id,e.event_key AS key,r.uid AS recording,e.t,e.snr_db,e.fields
+        FROM event e JOIN recording r ON r.id=e.recording_id
+        LEFT JOIN protocol p ON p.id=e.protocol_id
+        WHERE p.name IS NOT DISTINCT FROM %(protocol)s
+            AND e.t>=%(start)s AND e.t<=%(end)s
+            {matching}
+        ORDER BY abs(extract(epoch from (e.t-%(t)s))),e.t,e.uid
+        LIMIT %(limit)s""",
+        {
+            "protocol": row["protocol"],
+            "start": start,
+            "end": end,
+            "id": row["id"],
+            "field": spec["field"],
+            "text": text,
+            "t": row["t"],
+            "limit": SEQUENCE_LIMIT + 1,
+        },
+    )
+    truncated = len(rows) > SEQUENCE_LIMIT
+    if truncated:
+        rows = rows[:SEQUENCE_LIMIT]
+    ids = [one["id"] for one in rows]
+    party_rows = (
+        await _all(
+            conn,
+            """SELECT x.event_id,q.scheme,q.value,x.role FROM event_party x
+            JOIN party q ON q.id=x.party_id WHERE x.event_id=ANY(%(ids)s)""",
+            {"ids": ids},
+        )
+        if ids
+        else []
+    )
+    parties: dict[int, list[dict[str, Any]]] = {}
+    for one in party_rows:
+        parties.setdefault(one["event_id"], []).append(one)
+    entries: list[dict[str, Any]] = []
+    for one in sorted(rows, key=lambda row: (row["t"], row["key"])):
+        fields = one["fields"]
+        found = _field_scalar(fields, spec["field"])
+        is_current = one["id"] == current["id"]
+        if same_value:
+            if found is None:
+                if not is_current:
+                    continue
+                found = value
+            elif not _same_scalar(found, value) and not is_current:
+                continue
+        party = _primary_party(parties.get(one["id"], ()))
+        if (
+            current_device
+            and _device_key(spec, lambda name, fields=fields: _field_scalar(fields, name), party)
+            != current_device
+        ):
+            continue
+        snr = one["snr_db"]
+        entries.append(
+            {
+                "key": one["key"],
+                "recording": one["recording"].hex,
+                "t": stamp(one["t"]),
+                "snr_db": float(snr) if snr is not None and math.isfinite(snr) else None,
+                "position": _sequence_position(
+                    spec, lambda name, fields=fields: _field_scalar(fields, name)
+                ),
+                "current": is_current,
+            }
+        )
+    if len(entries) < 2:
+        return None
+    positions = sorted({one["position"] for one in entries if one["position"] is not None})
+    gaps: list[dict[str, Any]] = []
+    for previous, following in itertools.pairwise(positions):
+        if 1 < following - previous <= 100:
+            gaps.append(
+                {
+                    "after": previous,
+                    "before": following,
+                    "missing": list(range(previous + 1, following)),
+                }
+            )
+    total = _sequence_total(spec, lambda name: _field_scalar(item.row["fields"], name))
+    if total and positions and max(positions) < total:
+        after = max(positions)
+        missing = list(range(after + 1, min(total, after + 100) + 1))
+        if missing:
+            gaps.append({"after": after, "before": None, "missing": missing})
+    return {
+        "field": spec["field"],
+        "label": spec["label"],
+        "value": value,
+        "position_label": spec["position_label"],
+        "window_seconds": SEQUENCE_WINDOW_SECONDS,
+        "truncated": truncated,
+        "entries": entries,
+        "gaps": gaps,
+    }
+
+
 async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str, Any]:
     """The whole reply for one item that is there."""
     item = await _read(conn, key, recording)
@@ -1304,6 +1591,7 @@ async def details(conn: AsyncConnection, key: str, recording: UUID) -> dict[str,
         "runs": await _runs(conn, {"key": key, "recording": recording}),
         "raw": row["raw"],
         "spans": spans,
+        "sequence": await related_sequence(conn, item),
     }  # fmt: skip
     if unconfirmed_sensor(row["protocol"], row["fields"]):
         reply["unconfirmed"] = True

@@ -178,10 +178,10 @@ function resize(data, values) {
 }
 
 /** The comparison screen supplies its own pin addresses and scale switches. */
-export async function render(view, ctx, places, switches, controls) {
+export async function render(view, ctx, places, switches, controls, tabs) {
   const id = ctx.filters.bookmark?.[0];
   const { signal } = ctx;
-  const heading = (sub, right) => ctx.head(sub, controls ? [controls, right] : right);
+  const heading = (sub, right) => [...ctx.head(sub, controls ? [controls, right] : right), ...(tabs ? [tabs] : [])];
   const missing = places.flatMap((place, i) => place.recording && (place.key || ctx.filters[prefix(i, "frequency")]) ? [] : [i]);
   if (!id && missing.length) {
     view.replaceChildren(...heading(), clipPicker(ctx, places, missing));

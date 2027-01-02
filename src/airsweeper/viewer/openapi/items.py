@@ -103,6 +103,26 @@ SCHEMAS = {
         group=S,
     )
     | {"description": "Half-open byte offsets in the stored frame, with a readable label."},
+    "ItemSequence": obj(
+        field=S,
+        label=S,
+        value=either(S, I, N, B),
+        position_label=S,
+        window_seconds=I,
+        truncated=B,
+        entries=arr(
+            obj(
+                key=KEY,
+                recording=REC,
+                t=T,
+                snr_db=nullable(N),
+                position=nullable(I),
+                current=B,
+            )
+        ),
+        gaps=arr(obj(after=nullable(I), before=nullable(I), missing=arr(I))),
+    )
+    | {"description": "Neighbouring frames sharing a correlation or sequence field."},
     "ItemChoices": obj(several=B | {"const": True}, items=arr(obj(**_PLACE))),
     "PartialDecode": obj(
         reason=enum(*PARTIAL_REASONS),
@@ -186,6 +206,7 @@ SCHEMAS = {
         runs=arr(_PARTS),
         raw=nullable(S | {"description": "Payload bytes in hexadecimal."}),
         spans=arr(ref("FrameSpan")),
+        sequence=nullable(ref("ItemSequence")),
         checks=obj(payload=_PARTS, corrected=_PARTS, certainty=_PARTS, other=_PARTS),
         fields=_PARTS,
         setup=_PARTS,

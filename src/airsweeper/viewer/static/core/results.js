@@ -23,6 +23,7 @@
 //
 // A row opens its item through core/rows.js, as {key, rec}. The detail panel follows the address.
 import { actionButtons } from "./actions.js";
+import { burstFacts, collapseBursts } from "./bursts.js";
 import { change, link } from "./address.js";
 import { ApiError, get, send } from "./api.js";
 import { edit } from "./dialog.js";
@@ -429,7 +430,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  * stops on its own.
  */
 export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals,
-  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
+  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope, collapse } = {}) {
   styles("screens/search.css");
   const ask = scope?.ask || question;
   const counts = COUNTS(of.one);
@@ -471,7 +472,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   let needsRefresh = false; // an edit can change which items match even while this list is paused
 
   const begin = () => ({
-    after: undefined, shown: 0, want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
+    after: undefined, shown: 0, rows: [], want: restoring?.depth || PAGE, held: false, back: null, behind: false, loading: false, empty: null, reply: null, trouble: null,
     historical: { state: "pending" }, omitted: { state: "pending" }, count: { state: "pending" }, routine: { state: "pending" }, news: "", due: Date.now() + LOOK_AGAIN, arrivals: version("arrival"),
   });
 
@@ -689,6 +690,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
     const id = of.selectionId ? of.selectionId(row) : `${row.key} ${row.recording}`;
     const box = h("input", {
       type: "checkbox", value: id, "aria-label": `Select: ${of.title(row).slice(0, 60)}`, "data-name": "select",
+      checked: picks.has(id),
       disabled: Boolean(restoring),
       on: { click: (event) => {
         lost = false;
@@ -709,6 +711,7 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       } },
     });
     box.items = of.picks(row);
+    if (picks.has(id)) picks.set(id, box.items);
     box.items.forEach((item, i) => {
       if (row.members ? row.members[i].sound : row.sound) playable.add(item);
     });
@@ -716,6 +719,48 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
   }
 
   // ---- The rows
+
+  const collapsing = () => Boolean(collapse?.enabled?.() && !scope);
+  const burstWindow = collapse?.windowSeconds ?? 5;
+
+  function rowElement(row) {
+    return grid
+      ? tableRow(row, columns, { key: row.key, rec: row.recording })
+      : of.row(row, { before: pickBox(row), ...(scope && { after: scope.play(row) }) });
+  }
+
+  function burstSummary(group) {
+    const facts = burstFacts(group);
+    return h("span", { class: "burst-summary" },
+      badge(`×${facts.count}`),
+      facts.span && h("span", { class: "burst-span" }, facts.span),
+      facts.bestSnr && h("span", { class: "burst-best" }, `Best SNR ${facts.bestSnr}`),
+      h("span", { class: "quiet small" }, `${facts.count} repeats`));
+  }
+
+  function drawCollapsed() {
+    const groups = collapseBursts(run.rows, { windowSeconds: burstWindow });
+    const made = [];
+    for (const group of groups) {
+      if (group.items.length === 1) {
+        made.push(rowElement(group.items[0]));
+        continue;
+      }
+      const children = group.items.map(rowElement);
+      if (grid) {
+        made.push(h("tr", { class: "burst-group" },
+          h("td", { colspan: columns.length },
+            h("details", { class: "burst" }, h("summary", {}, burstSummary(group)),
+              h("table", { class: "wide burst-children", "aria-label": `${grid.label}: repeated` },
+                h("tbody", {}, children))))));
+      } else {
+        made.push(h("li", { class: "row burst-group" },
+          h("details", { class: "burst" }, h("summary", {}, burstSummary(group)),
+            h("ul", { class: "rows burst-children" }, children))));
+      }
+    }
+    rows.replaceChildren(...made);
+  }
 
   function nothing() {
     const why = run.empty || (run.behind || run.loading ? "indexing" : "no_matches");
@@ -821,19 +866,26 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       drawChips();
       notes.replaceChildren(...reply.notes.map((text) => note(text)));
     }
-    const made = reply.items.map((row) => grid
-      ? tableRow(row, columns, { key: row.key, rec: row.recording })
-      : of.row(row, { before: pickBox(row), ...(scope && { after: scope.play(row) }) }));
-    if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i]), reply.items[i]));
-    rows.append(...made);
-    if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
-    if (made.length) run.asked = false;
-    Object.assign(run, { shown: run.shown + made.length, after: reply.after, back: reply.searched_back_to, loading: !scope && reply.loading, empty: run.empty || reply.empty });
+    run.rows ??= [];
+    run.rows.push(...reply.items);
+    let made;
+    if (collapsing()) {
+      drawCollapsed();
+      made = [];
+      if (run.asked) run.asked = false;
+    } else {
+      made = reply.items.map(rowElement);
+      if (decorate) made.forEach((element, i) => decorate(element, of.picks(reply.items[i]), reply.items[i]));
+      rows.append(...made);
+      if (run.asked && made.length) made[0].querySelector("[data-open]").focus({ preventScroll: true });
+      if (made.length) run.asked = false;
+    }
+    Object.assign(run, { shown: run.rows.length, after: reply.after, back: reply.searched_back_to, loading: !scope && reply.loading, empty: run.empty || reply.empty });
     run.behind ||= reply.indexing;
     // At the end the list itself is the count.
     if (run.after === null || of.page) run.count = { state: run.after ? "at least" : run.behind ? "stale" : "exact", count: run.shown };
     drawCounts();
-    if (callList) made.forEach((element, i) => {
+    if (callList && made.length) made.forEach((element, i) => {
       const evidence = callBadges(reply.items[i]);
       if (evidence) element.querySelector(".row-sub")?.append(evidence);
     });

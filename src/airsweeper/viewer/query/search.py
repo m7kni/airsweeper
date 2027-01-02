@@ -292,6 +292,7 @@ async def _items(
             coalesce(p.name,'') AS type,p.title,e.freq_hz,{ordered.LENGTH} AS seconds,
             e.snr_db,e.checked::text AS checked,
             {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
+            CASE WHEN {content.ENCRYPTED} THEN NULL ELSE encode(sha256(e.raw),'hex') END AS raw_hash,
             {transcript} AS transcript,{text} AS text,
             r.path,c.mp3,e.fields,
             ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
@@ -380,6 +381,19 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         }
         for one in public_roles(who)
     ]
+    order = {
+        "device": 0,
+        "sender": 1,
+        "source": 2,
+        "address-0": 3,
+        "address-1": 4,
+        "address-2": 5,
+    }
+    primary = min(
+        identities,
+        key=lambda one: (order.get(one["role"], 9), one["scheme"], one["value"]),
+        default=None,
+    )
     text = None if row["encrypted"] else content.words(row, row["text"])
     row |= {
         "recording": row["recording"].hex,
@@ -395,7 +409,14 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
         row["unconfirmed"] = True
     for name in ("path", "mp3", "fields"):
         del row[name]
-    return {**row, "identities": identities, "matched": matched}
+    return {
+        **row,
+        "identities": identities,
+        "matched": matched,
+        "primary_party": (
+            f"{primary['scheme']}::{primary['value']}" if primary is not None else None
+        ),
+    }
 
 
 def _shown(part: Field) -> str:

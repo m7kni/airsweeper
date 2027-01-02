@@ -88,6 +88,10 @@ _ITEM = {
     "tags": arr(S),
     "identities": arr(obj(**_IDENTITY, role=S)),
     "matched": arr(ref("SearchMatch")),
+    "primary_party": nullable(S),
+    "raw_hash": nullable(
+        S | {"description": "SHA-256 of clear frame bytes, for grouping repeats."}
+    ),
 }
 _PLACE = {
     "several": {"const": False},

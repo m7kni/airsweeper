@@ -3,8 +3,9 @@ import { link } from "../core/address.js";
 import { get, send } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
-import { anchor, badge, button, CHECKS, field } from "../core/parts.js";
-import { table } from "../core/rows.js";
+import { burstFacts, collapseBursts } from "../core/bursts.js";
+import { anchor, badge, button, check, CHECKS, field } from "../core/parts.js";
+import { table, tableRow } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
 import exportAction from "../actions/export.js";
@@ -37,7 +38,7 @@ function parseField(spec) {
   return [`field.${found[1]}${found[2] === "=" ? "" : found[2]}`, found[3]];
 }
 
-function controls(ctx, filters, sort, group) {
+function controls(ctx, filters, sort, group, collapseBox) {
   const problem = h("p", { id: "packet-date-error", class: "problem live-empty", role: "alert" });
   const clear = () => {
     problem.textContent = "";
@@ -109,6 +110,7 @@ function controls(ctx, filters, sort, group) {
     field("Tag", { name: "tag", value: filters.tag }),
     field("Sort", { name: "sort", options: SORTS, value: sort }),
     field("Group this page", { name: "group", options: GROUPS, value: group }),
+    collapseBox,
     ...["from", "to"].map((name) => field(`${LABELS[name]} (${zoneLabel()})`, {
       name, type: "datetime-local", step: "1", value: local(filters[name]),
     })),
@@ -139,8 +141,8 @@ function preview(row) {
   return Object.entries(PREVIEW).flatMap(([k, label]) => summary?.[k] != null ? [`${label}: ${summary[k]}`] : []).join(" · ");
 }
 
-function rows(items, narrow, label) {
-  return table({ label, rows: items, item: (r) => ({ key: r.key, rec: r.recording }), columns: [
+function packetColumns(narrow, items) {
+  return [
     { label: `Time (${zoneLabel()})`, cell: (r) => full(r.t) },
     { label: "Type", cell: (r) => [r.title, r.encrypted && h("span", { class: "packet-encrypted" }, badge("Encrypted", { icon: "lock" }))] },
     { label: "Frequency", num: true, cell: (r) => Number.isFinite(r.freq_hz) ? narrow("freq", r.freq_hz, mhz(r.freq_hz)) : "Not known" },
@@ -154,11 +156,37 @@ function rows(items, narrow, label) {
       when: (r) => r.path_hidden || r.path.length },
     { label: "Check", cell: (r) => CHECKS[r.checked]() },
     { label: "Payload check (LoRa)", cell: (r) => payload(r.payload_check), when: (r) => r.payload_check },
-  ].filter(({ when }) => !when || items.some(when)) });
+  ].filter(({ when }) => !when || items.some(when));
 }
 
-function grouped(items, narrow, group) {
-  if (!group) return rows(items, narrow, "Packets");
+function burstSummary(group) {
+  const facts = burstFacts(group);
+  return h("span", { class: "burst-summary" },
+    badge(`×${facts.count}`),
+    facts.span && h("span", { class: "burst-span" }, facts.span),
+    facts.bestSnr && h("span", { class: "burst-best" }, `Best SNR ${facts.bestSnr}`),
+    h("span", { class: "quiet small" }, `${facts.count} repeats`));
+}
+
+function rows(items, narrow, label, collapse = false) {
+  const columns = packetColumns(narrow, items);
+  const item = (r) => ({ key: r.key, rec: r.recording });
+  if (!collapse) return table({ label, rows: items, item, columns });
+  const groups = collapseBursts(items);
+  const body = h("tbody", {}, groups.map((group) => {
+    if (group.items.length === 1) return tableRow(group.items[0], columns, item(group.items[0]));
+    const children = h("table", { class: "wide burst-children", "aria-label": `${label}: repeated` },
+      h("tbody", {}, group.items.map((r) => tableRow(r, columns, item(r)))));
+    return h("tr", { class: "burst-group" }, h("td", { colspan: columns.length },
+      h("details", { class: "burst" }, h("summary", {}, burstSummary(group)), children)));
+  }));
+  return h("div", { class: "scroll card flush" },
+    h("table", { class: "wide", "aria-label": label },
+      h("thead", {}, h("tr", {}, columns.map((column) => h("th", { scope: "col" }, column.label)))), body));
+}
+
+function grouped(items, narrow, group, collapse = false) {
+  if (!group) return rows(items, narrow, "Packets", collapse);
   const sections = new Map();
   for (const item of items) {
     const key = group === "protocol" ? item.type : item.freq_hz;
@@ -167,7 +195,7 @@ function grouped(items, narrow, group) {
     sections.get(key).items.push(item);
   }
   return [...sections.values()].map(({ title, items }) =>
-    h("section", {}, h("h2", {}, title), rows(items, narrow, `Packets: ${title}`)));
+    h("section", {}, h("h2", {}, title), rows(items, narrow, `Packets: ${title}`, collapse)));
 }
 
 function csvCell(value) {
@@ -229,9 +257,15 @@ export default {
       address: { filters: Object.fromEntries(Object.entries(filters).map(([key, value]) => [key, [value]])) },
       freezeMatches: () => send("POST", "/exports/packets", { ...filters, sort }),
     });
-    const { form, chooseTypes } = controls(ctx, filters, sort, group);
+    let collapse = false;
+    let part;
+    const collapseBox = check("Collapse repeated bursts", {
+      id: "packet-collapse", checked: collapse,
+      on: { change: ({ target }) => { collapse = target.checked; part?.redraw(); } },
+    });
+    const { form, chooseTypes } = controls(ctx, filters, sort, group, collapseBox);
     const narrow = (name, value, text = value) => anchor(text, packetsLink({ ...filters, [name]: value }, sort, group), { cls: "" });
-    const part = region({ ...ctx, address }, {
+    part = region({ ...ctx, address }, {
       label: (key, value) => `${LABELS[key]}: ${{ check: CHECK, encrypted: PROTECTION, payload_checked: CRC, group: Object.fromEntries(GROUPS) }[key]?.[value] ?? value}`,
       load: (signal) => get("/packets", { ...filters, sort, after: ctx.filters.after?.[0] }, signal),
       show: ({ items, next, types }) => {
@@ -239,7 +273,7 @@ export default {
         return [items.length ? [h("div", { class: "acts", role: "group", "aria-label": "Download this page" },
           button("Export all matching packets", () => exportAction.run(exportTarget()), { cls: "small", icon: "down" }),
           button("Download page as CSV", () => download(items, "csv"), { cls: "small" }),
-          button("Download page as JSON", () => download(items, "json"), { cls: "small" })), grouped(items, narrow, group)]
+          button("Download page as JSON", () => download(items, "json"), { cls: "small" })), grouped(items, narrow, group, collapse)]
           : message("empty", { title: next ? "No matches in this part of the list" : "No packets matched",
             text: next ? "Continue to the next page to look further." : "Try a different check, type or other filter." }),
         next && h("p", { class: "center" }, anchor(sort ? "More packets" : "Earlier packets", packetsLink(filters, sort, group, next)))];

@@ -1003,3 +1003,76 @@ test("every screen, section and action loads", async () => {
     }
   }
 });
+
+test("packet diff computes header deltas, field changes, readings and XOR bytes", async () => {
+  const { compareItems, hexDiff } = await load("core/packet-diff.js");
+  const a = {
+    type: "Meshtastic", encrypted: false, raw: "aabbccdd",
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:10.000Z" },
+      { name: "freq_hz", value: 433_000_000 },
+      { name: "snr_db", value: 10 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [
+      { name: "hop_limit", label: "Hop limit", value: 4 },
+      { name: "packet_id", label: "Packet id", value: 7 },
+      { name: "old_only", label: "Old only", value: "gone" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 20, unit: "°C" }],
+  };
+  const b = {
+    type: "Meshtastic", encrypted: true, raw: "aabbccde",
+    heard: [
+      { name: "t", value: "2025-01-01T00:00:11.200Z" },
+      { name: "freq_hz", value: 433_012_500 },
+      { name: "snr_db", value: 16 },
+    ],
+    source: [{ name: "type", value: "meshtastic" }],
+    fields: [
+      { name: "hop_limit", label: "Hop limit", value: 3 },
+      { name: "packet_id", label: "Packet id", value: 7 },
+      { name: "new_only", label: "New only", value: "added" },
+    ],
+    readings: [{ name: "temperature_C", label: "Temperature C", value: 22.5, unit: "°C" }],
+  };
+  const diff = compareItems(a, b);
+  assert.equal(diff.time.deltaSeconds, 1.2);
+  assert.equal(diff.frequency.deltaHz, 12_500);
+  assert.equal(diff.snr.deltaDb, 6);
+  assert.equal(diff.protocol.a, "Meshtastic");
+  assert.deepEqual([diff.protection.a, diff.protection.b], ["Clear", "Encrypted"]);
+  const status = Object.fromEntries(diff.fields.map((row) => [row.name, row.status]));
+  assert.deepEqual(status, { hop_limit: "changed", new_only: "added", old_only: "removed", packet_id: "same" });
+  assert.equal(diff.measurements[0].delta, 2.5);
+  assert.equal(diff.measurements[0].unit, "°C");
+  const bytes = hexDiff(a.raw, b.raw, 0);
+  assert.equal(bytes.invalid, false);
+  assert.equal(bytes.differing, 1);
+  assert.equal(bytes.xorBits, 2);
+  assert.equal(bytes.bytes.at(-1).xor, 0x03);
+  const shifted = hexDiff(a.raw, b.raw, 1);
+  assert.ok(shifted.differing > bytes.differing, "shifting B did not change the aligned bytes");
+  assert.equal(hexDiff("zz", "00").invalid, true);
+});
+
+test("burst collapsing joins consecutive repeats and uses best SNR", async () => {
+  const { burstFacts, burstKey, collapseBursts } = await load("core/bursts.js");
+  const row = (t, snr, primary = "lora::EX-BURST", raw_hash = null) =>
+    ({ type: "lora", freq_hz: 433_000_000, t, snr_db: snr, primary_party: primary, raw_hash });
+  const rows = [
+    row("2025-01-01T00:01:41.000Z", 12),
+    row("2025-01-01T00:01:40.500Z", 21),
+    row("2025-01-01T00:01:40.000Z", 8),
+    row("2025-01-01T00:01:20.000Z", 9),
+    row("2025-01-01T00:01:39.000Z", 14, null, "abc123"),
+  ];
+  assert.equal(burstKey(rows[0]), "lora\u0000433000000\u0000lora::EX-BURST");
+  const groups = collapseBursts(rows, { windowSeconds: 5 });
+  assert.deepEqual(groups.map((group) => group.items.length), [3, 1, 1]);
+  assert.equal(groups[0].bestSnr, 21);
+  assert.deepEqual(burstFacts(groups[0]), { count: 3, span: "+1.0 s", bestSnr: "21 dB" });
+  const fallback = collapseBursts([rows[4], row("2025-01-01T00:01:38.000Z", 3, null, "abc123")]);
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].items.length, 2);
+});
