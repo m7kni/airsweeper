@@ -818,6 +818,84 @@ test("undo finds the last hand edit beyond the first history page", async (t) =>
   assert.match(announcement.textContent, /There is nothing to undo/);
 });
 
+test("message threads group by recipient or party pair", async () => {
+  const { threadKey } = await load("screens/messages.js");
+  const who = (role, value) => ({ id: `example::${value}`, role, scheme: "example", value });
+  assert.equal(
+    threadKey({ type: "pocsag", identities: [who("receiver", "EX-1")] }),
+    "pocsag|to|example::EX-1",
+  );
+  const ab = threadKey({
+    type: "dmr-data",
+    identities: [who("sender", "EX-1"), who("receiver", "EX-2")],
+  });
+  assert.equal(ab, "dmr-data|pair|example::EX-1,example::EX-2");
+  assert.equal(
+    threadKey({ type: "dmr-data", identities: [who("sender", "EX-2"), who("receiver", "EX-1")] }),
+    ab,
+  );
+  assert.notEqual(
+    threadKey({ type: "dmr-data", identities: [who("sender", "EX-2"), who("receiver", "EX-3")] }),
+    ab,
+  );
+  assert.equal(
+    threadKey({
+      type: "tetra",
+      identities: [who("sender", "EX-1"), who("group", "EX-G")],
+    }),
+    "tetra|to|example::EX-G",
+  );
+  assert.equal(
+    threadKey({ type: "aprs", identities: [who("sender", "EX-1")] }),
+    "aprs|party|example::EX-1",
+  );
+  const pskA = threadKey({ type: "psk31", freq_hz: 14_070_000 });
+  const pskB = threadKey({ type: "psk31", freq_hz: 14_074_000 });
+  assert.equal(pskA, "psk31|freq|14070000");
+  assert.equal(threadKey({ type: "psk31", freq_hz: 14_070_000 }), pskA);
+  assert.notEqual(pskA, pskB);
+});
+
+test("thread section only loads for existing text-bearing messages and frames", async () => {
+  const panel = await load("panel/thread.js");
+  const calls = [];
+  const ctx = (detail, thread) => ({
+    signal: new AbortController().signal,
+    load: async (url) => {
+      calls.push(url);
+      if (url.endsWith("/thread")) return thread;
+      if (detail instanceof Error) throw detail;
+      return detail;
+    },
+  });
+  const missing = Object.assign(new Error("gone"), { status: 404 });
+  assert.equal(await panel.default.render({ key: "missing", rec: "r" }, ctx(missing)), null);
+  assert.deepEqual(calls, ["/items/missing"]);
+  calls.length = 0;
+  const frame = { kind: "frame", key: "frame", recording: "r", texts: [] };
+  assert.equal(await panel.default.render({ key: "frame", rec: "r" }, ctx(frame)), null);
+  assert.deepEqual(calls, ["/items/frame"]);
+  calls.length = 0;
+  const signal = {
+    kind: "signal",
+    key: "signal",
+    recording: "r",
+    texts: [{ part: "message", text: "Example text" }],
+  };
+  assert.equal(await panel.default.render({ key: "signal", rec: "r" }, ctx(signal)), null);
+  assert.deepEqual(calls, ["/items/signal"]);
+  calls.length = 0;
+  const message = {
+    kind: "message",
+    key: "message",
+    recording: "r",
+    texts: [{ part: "message", text: "Example text" }],
+  };
+  const empty = { several: false, thread: null, items: [] };
+  assert.equal(await panel.default.render({ key: "message", rec: "r" }, ctx(message, empty)), null);
+  assert.deepEqual(calls, ["/items/message", "/items/message/thread"]);
+});
+
 test("item identities give readable kinds and roles", async () => {
   const panel = await load("panel/identities.js");
   const identities = [{ id: "eui64::EX-1", value: "EX-1", scheme: "eui64", role: "join-server", events: 1 }];

@@ -225,7 +225,7 @@ def test_vdl2_opaque_envelope_frame_hex(tmp_path, monkeypatch, state):
 
 
 def test_uat_adsb_reserved_and_uplink_frame_hex():
-    # Checked clear messages get corrected bytes, reserved layouts get only header fields.
+    # Every Reed-Solomon-verified frame keeps its corrected bytes, including reserved layouts.
     basic = uat_synth.aircraft(fix=False, errors=2)
     reserved = uat_synth.aircraft(kind=31, fix=False)
     uplink = ground_frame(FIS_B_FRAME, errors=3)
@@ -237,7 +237,8 @@ def test_uat_adsb_reserved_and_uplink_frame_hex():
     basic_row, reserved_row, uplink_row = (group[0][2] for group in rows)
     assert basic_row["frame_hex"] == (b"\0\x01\x02\x03" + bytes(14)).hex()
     assert reserved_row["payload_type"] == 31
-    assert not {"frame_hex", "latitude"} & reserved_row.keys()
+    assert "latitude" not in reserved_row
+    assert reserved_row["frame_hex"] == (bytes([0xF8, 1, 2, 3]) + bytes(30)).hex()
     assert uplink_row["frame_hex"] == FIS_B_FRAME.hex()
     assert uplink_row["variant"] == "fis-b"
 
@@ -360,7 +361,7 @@ def test_e9ca_encrypted_homematic_ip_omits_frame_hex():
     assert not list(listen_fields.packets(_noise(240000, 0.2), 240000, "e9ca"))
 
 
-def test_nxdn_encrypted_frames_omit_frame_hex():
+def test_nxdn_encrypted_frames_keep_clear_header_hex():
     # Positive clear data packet keeps frame_hex and data_hex.
     clear_rows = [row for _, row in nxdn_reader.frames(receive(nxdn_synth.packet(short=True)))]
     assert len(clear_rows) == 2
@@ -377,33 +378,54 @@ def test_nxdn_encrypted_frames_omit_frame_hex():
         assert "frame_hex" in weak_rows[0]
         assert weak_rows[1]["type"] == "data-packet" and "data_hex" in weak_rows[1]
 
-    # Strong NXDN encryption (cipher_type 2/3) still omits frame_hex and payload.
-    for short in (True, False):
-        enc_rows = [
-            row for _, row in nxdn_reader.frames(receive(nxdn_synth.packet(short=short, cipher=2)))
-        ]
-        assert len(enc_rows) == 1
-        assert enc_rows[0]["encrypted"] is True and enc_rows[0]["protection"] == "encrypted"
-        assert "frame_hex" not in enc_rows[0] and "data_hex" not in enc_rows[0]
+    # Strong NXDN encryption (cipher_type 2/3) keeps clear header bytes, not the payload.
+    for cipher in (2, 3):
+        for short in (True, False):
+            enc_rows = [
+                row
+                for _, row in nxdn_reader.frames(
+                    receive(nxdn_synth.packet(short=short, cipher=cipher))
+                )
+            ]
+            assert len(enc_rows) == 1
+            header = enc_rows[0]
+            assert header["encrypted"] is True and header["protection"] == "encrypted"
+            assert header["header_only"] is True
+            assert _is_lower_hex(header.get("header_hex"))
+            assert not {"frame_hex", "data_hex", "text"} & header.keys()
 
     # Weak scrambled voice-call keeps its clear header bytes; strong encryption omits them.
     weak_voice = nxdn_reader._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0x40, 0, 0]))
     assert weak_voice and weak_voice["cipher_type"] == 1
     assert weak_voice["protection"] == "scrambled" and weak_voice["encrypted"] is False
-    assert "frame_hex" in weak_voice
-    enc_voice = nxdn_reader._fields(bytes([1, 0, 32, 0, 21, 0, 23, 0x80, 0, 0]))
-    assert enc_voice and enc_voice["cipher_type"] == 2
-    assert enc_voice["protection"] == "encrypted" and "frame_hex" not in enc_voice
+    assert "frame_hex" in weak_voice and "header_only" not in weak_voice
+    for cipher, mask in ((2, 0x80), (3, 0xC0)):
+        enc_voice = nxdn_reader._fields(bytes([1, 0, 32, 0, 21, 0, 23, mask, 0, 0]))
+        assert enc_voice and enc_voice["cipher_type"] == cipher
+        assert enc_voice["protection"] == "encrypted" and enc_voice["encrypted"] is True
+        assert enc_voice["header_only"] is True and _is_lower_hex(enc_voice.get("header_hex"))
+        assert "frame_hex" not in enc_voice
+        projected = listen_fields.clear_headers(enc_voice)
+        assert projected["header_only"] is True
+        assert projected["header_hex"] == enc_voice["header_hex"]
+        assert not {"frame_hex", "text"} & projected.keys()
+        visible = list(
+            listen_fields._visible("nxdn-data", [(0.0, "LICH parity and FACCH CRC", enc_voice)])
+        )
+        assert len(visible) == 1 and visible[0][2] == enc_voice
 
-    # Weak dPMR/NXDN call-options keep frame_hex; strong encryption omits it.
+    # Weak dPMR/NXDN call-options keep frame_hex; strong encryption keeps only header_hex.
     weak_scch_raw = (((3 << 23) | (1 << 7)) << 7).to_bytes(4, "big")
     weak_scch = nxdn_reader._scch(weak_scch_raw)
     assert weak_scch and weak_scch["protection"] == "scrambled"
     assert weak_scch["protected_voice"] is False and "frame_hex" in weak_scch
-    enc_scch_raw = (((3 << 23) | (2 << 7)) << 7).to_bytes(4, "big")
-    enc_scch = nxdn_reader._scch(enc_scch_raw)
-    assert enc_scch and enc_scch["protected_voice"] is True
-    assert enc_scch["protection"] == "encrypted" and "frame_hex" not in enc_scch
+    for cipher in (2, 3):
+        enc_scch_raw = (((3 << 23) | (cipher << 7)) << 7).to_bytes(4, "big")
+        enc_scch = nxdn_reader._scch(enc_scch_raw)
+        assert enc_scch and enc_scch["protected_voice"] is True
+        assert enc_scch["protection"] == "encrypted" and enc_scch["header_only"] is True
+        assert _is_lower_hex(enc_scch.get("header_hex"))
+        assert "frame_hex" not in enc_scch
 
     # Damaged, near-miss (reordered blocks -> no data-packet), and noise.
     assert (

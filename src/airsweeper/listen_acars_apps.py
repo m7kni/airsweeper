@@ -88,22 +88,8 @@ def _miam_failed(message):
 
 
 def _miam_data(data):
-    # Project metadata, not arbitrary file data, even if it looks printable.
-    names = (
-        "pdu_len",
-        "aircraft_id",
-        "msg_num",
-        "ack_required",
-        "compression",
-        "encoding",
-        "app_type",
-    )
-    result = {k: data[k] for k in names if k in data and type(data[k]) in (str, int, bool)}
-    for key, identifiers in (("acars", ("label", "sublabel", "mfi")), ("non_acars", ("app_id",))):
-        app = _fields(data, key)
-        if app:
-            result[key] = {k: app[k] for k in identifiers if isinstance(app.get(k), str)}
-    return result
+    # Retain the verified clear MIAM body and its metadata.
+    return dict(data)
 
 
 def _miam(message):
@@ -118,9 +104,7 @@ def _miam(message):
             core["data"] = _miam_data(data)
         return {"single_transfer": {"miam_core": core}}
     if segment := _fields(message, "file_segment"):
-        return {
-            "file_segment": {k: v for k, v in segment.items() if k in {"file_id", "segment_id"}}
-        }
+        return {"file_segment": dict(segment)}
     for key in (
         "file_transfer_request",
         "file_transfer_accept",
@@ -131,6 +115,25 @@ def _miam(message):
         if control := _fields(message, key):
             return {key: control}
     return None
+
+
+def _miam_text(message):
+    """Decoded text from a verified clear MIAM transfer body."""
+    core = _fields(_fields(message, "single_transfer"), "miam_core")
+    data = _fields(core, "data")
+    bodies = [data.get("text"), data.get("message")]
+    for key in ("acars", "non_acars"):
+        bodies.append(_fields(data, key).get("message"))
+    for body in bodies:
+        if isinstance(body, dict):
+            text = body.get("text")
+        elif isinstance(body, str):
+            text = body
+        else:
+            text = None
+        if isinstance(text, str) and text:
+            return text
+    return ""
 
 
 def adsc_fix(envelope):
@@ -202,7 +205,8 @@ def _application(item, *, optional):
             if _fields(app, key).get("err") is False:
                 return {"application": key, hint: app}, False
     elif hint == "miam" and app and (miam := _miam(app)):
-        return {"application": "miam", hint: miam}, False
+        text = _miam_text(miam)
+        return {"application": "miam", hint: miam, **({"text": text} if text else {})}, False
     elif hint == "ohma":
         if app.keys() & {"sym_key", "iv", "signature", "encrypted", "protected", "octet_string"}:
             return None, True
@@ -214,5 +218,6 @@ def _application(item, *, optional):
             and isinstance(app.get("version"), str)
             and isinstance(app.get("text"), str)
         ):
-            return {"application": "ohma", hint: app}, False
+            text = app["text"]
+            return {"application": "ohma", hint: app, **({"text": text} if text else {})}, False
     return None, False

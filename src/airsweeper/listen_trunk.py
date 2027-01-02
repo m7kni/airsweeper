@@ -100,7 +100,7 @@ def _assignments(protocol, fields):
         channel = fields.get("absolute_channel", fields.get("channel"))
         slot = fields.get("grant_slot")
         target = fields.get("destination")
-        voice = op in (49, 50) and fields.get("group") is True and not fields.get("protected")
+        voice = op in (49, 50) and fields.get("group") is True
         if slot in (1, 2):
             yield (
                 channel,
@@ -108,22 +108,26 @@ def _assignments(protocol, fields):
                 target if voice and _positive(target) else None,
                 fields.get("source"),
             )
-    elif protocol == "p25-data" and kind == "tsbk" and fields.get("manufacturer") == 0:
-        if op not in (0, 2, 3, 4):
+    elif protocol == "p25-data" and kind == "tsbk":
+        manufacturer = fields.get("manufacturer")
+        allowed = {0: (0, 2, 3, 4), 0x90: (2, 3)}.get(manufacturer)
+        if allowed is None or op not in allowed:
             return
-        grants = fields.get("grants") if op == 2 else [fields]
-        if not isinstance(grants, list):
+        grants = fields.get("grants")
+        if grants is None:
+            grants = [fields]
+        elif not isinstance(grants, list):
             return
         for grant in grants:
             if not isinstance(grant, dict):
                 continue
             target = grant.get("talkgroup")
-            voice = op != 4 and not fields.get("protected_voice") and not fields.get("packet_mode")
+            voice = op != 4 and not fields.get("packet_mode")
             yield (
                 grant.get("channel"),
                 None,
                 target if voice and _positive(target) else None,
-                grant.get("source"),
+                grant.get("source", fields.get("source")),
             )
     elif protocol == "mpt" and kind == "GTC" and fields.get("variant") == "control":
         # Ordinary addresses do not distinguish groups from radios. Only follow

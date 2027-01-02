@@ -1,12 +1,13 @@
 // Packet checks describe each reception. The optional LoRa payload check is separate.
 import { link } from "../core/address.js";
-import { get } from "../core/api.js";
+import { get, send } from "../core/api.js";
 import { h } from "../core/dom.js";
 import { count, mhz } from "../core/format.js";
 import { anchor, badge, button, CHECKS, field } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { message, region } from "../core/states.js";
 import { dateOf, full, moment, moments, time, zoneLabel } from "../core/time.js";
+import exportAction from "../actions/export.js";
 
 const LABELS = { type: "Type", q: "Words", id: "Identity", snr_min: "Minimum SNR (dB)", symbol_rate: "Symbol rate", tolerance: "Within (Bd)",
   variant: "Variant", address: "Address", path: "Path", check: "Check", freq: "Frequency", receiver: "Receiver",
@@ -189,12 +190,16 @@ function download(items, format) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-function total(filters, signal) {
+function total(filters, signal, state) {
   const p = h("p", { class: "quiet", role: "status" });
   async function load() {
     p.textContent = "Counting packets…";
+    state.n = null;
+    state.complete = false;
     try {
       const { count: n, complete } = await get("/packets/count", filters, signal);
+      state.n = n;
+      state.complete = complete;
       const amount = `${count(n)} ${n === 1 ? "packet" : "packets"}`;
       p.textContent = complete ? amount : n ? `At least ${amount}` : "Packet count incomplete";
     } catch {
@@ -217,6 +222,13 @@ export default {
     const chips = group ? { ...filters, group } : filters;
     const address = { ...ctx.address, filters: Object.fromEntries(Object.entries(chips).map(([k, v]) => [k, [v]])) };
     const countLine = h("div");
+    const countState = { n: null, complete: false };
+    const exportTarget = () => ({
+      items: null,
+      count: countState.complete ? countState.n : null,
+      address: { filters: Object.fromEntries(Object.entries(filters).map(([key, value]) => [key, [value]])) },
+      freezeMatches: () => send("POST", "/exports/packets", { ...filters, sort }),
+    });
     const { form, chooseTypes } = controls(ctx, filters, sort, group);
     const narrow = (name, value, text = value) => anchor(text, packetsLink({ ...filters, [name]: value }, sort, group), { cls: "" });
     const part = region({ ...ctx, address }, {
@@ -225,6 +237,7 @@ export default {
       show: ({ items, next, types }) => {
         chooseTypes(types);
         return [items.length ? [h("div", { class: "acts", role: "group", "aria-label": "Download this page" },
+          button("Export all matching packets", () => exportAction.run(exportTarget()), { cls: "small", icon: "down" }),
           button("Download page as CSV", () => download(items, "csv"), { cls: "small" }),
           button("Download page as JSON", () => download(items, "json"), { cls: "small" })), grouped(items, narrow, group)]
           : message("empty", { title: next ? "No matches in this part of the list" : "No packets matched",
@@ -232,7 +245,7 @@ export default {
         next && h("p", { class: "center" }, anchor(sort ? "More packets" : "Earlier packets", packetsLink(filters, sort, group, next)))];
       },
     });
-    countLine.append(total(filters, ctx.signal));
+    countLine.append(total(filters, ctx.signal, countState));
     view.append(...ctx.head("Data packets and their checks"), form, countLine, part.node);
     part.reload();
   },

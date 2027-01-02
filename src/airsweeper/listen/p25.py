@@ -9,6 +9,8 @@ import numpy as np
 from airsweeper.detectors import fourfsk as radio
 from airsweeper.detectors import trunking
 
+VERSION = 7
+
 
 def _service(fields: dict) -> None:
     options = fields["service_options"]
@@ -34,18 +36,72 @@ def _parties(fields: dict) -> list[dict]:
     ]
 
 
-def _fields(raw: bytes) -> dict:
-    op = raw[0] & 63
-    fields: dict = {
-        "type": "tsbk",
-        "last": bool(raw[0] & 128),
-        "opcode": op,
-        "manufacturer": raw[1],
-        "frame_hex": raw.hex(),
-        "body_hex": raw[2:10].hex(),
-    }
-    if raw[1]:
-        return fields
+def _motorola(fields: dict, raw: bytes, op: int) -> None:
+    """Motorola MFID 0x90 TSBKs use their own opcode layouts, never the standard ones."""
+    if op in (0, 1):
+        groups = [int.from_bytes(raw[i : i + 2]) for i in (2, 4, 6, 8)]
+        fields.update(
+            message="group-regroup-add" if op == 0 else "group-regroup-delete",
+            supergroup=groups[0],
+            talkgroups=groups[1:],
+            groups=groups,
+            group_ids=groups,
+        )
+    elif op == 2:
+        # MOT_GRG_CN_GRANT: service options, channel, supergroup, source address.
+        channel = int.from_bytes(raw[3:5])
+        talkgroup = int.from_bytes(raw[5:7])
+        source = int.from_bytes(raw[7:10])
+        fields.update(
+            message="group-regroup-channel-grant",
+            service_options=raw[2],
+            channel=channel,
+            talkgroup=talkgroup,
+            source=source,
+            grants=[
+                {
+                    "channel": channel,
+                    "identifier": channel >> 12,
+                    "channel_number": channel & 4095,
+                    "talkgroup": talkgroup,
+                    "source": source,
+                }
+            ],
+        )
+    elif op == 3:
+        # MOT_GRG_CN_GRANT_UPDT: two (channel, supergroup) activity pairs.
+        grants = []
+        for index in (2, 6):
+            channel = int.from_bytes(raw[index : index + 2])
+            grants.append(
+                {
+                    "channel": channel,
+                    "identifier": channel >> 12,
+                    "channel_number": channel & 4095,
+                    "talkgroup": int.from_bytes(raw[index + 2 : index + 4]),
+                }
+            )
+        fields.update(message="group-regroup-channel-update", grants=grants)
+
+
+def _harris(fields: dict, raw: bytes, op: int) -> None:
+    """L3Harris MFID 0xA4 TSBKs use their own opcode layouts."""
+    if op == 0x30:
+        # GRG_EXENC_CMD: group regroup with explicit encryption, not a voice grant.
+        fields.update(
+            message="group-regroup-explicit-encryption",
+            regroup_type=bool(raw[2] & 0x80),
+            group=bool(raw[2] & 0x40),
+            activate=bool(raw[2] & 0x20),
+            sequence=raw[2] & 0x1F,
+            supergroup=int.from_bytes(raw[3:5]),
+            key_id=int.from_bytes(raw[5:7]),
+            algorithm=raw[7],
+            target=int.from_bytes(raw[7:10]),
+        )
+
+
+def _standard(fields: dict, raw: bytes, op: int) -> None:
     if op == 0:
         fields.update(
             service_options=raw[2],
@@ -196,6 +252,27 @@ def _fields(raw: bytes) -> dict:
                 {"name": "base_frequency", "value": int.from_bytes(raw[6:10]) * 5, "unit": "Hz"},
             ],
         )
+
+
+def _fields(raw: bytes) -> dict:
+    op = raw[0] & 63
+    fields: dict = {
+        "type": "tsbk",
+        "last": bool(raw[0] & 128),
+        "opcode": op,
+        "manufacturer": raw[1],
+        "frame_hex": raw.hex(),
+        "body_hex": raw[2:10].hex(),
+    }
+    if raw[0] & 0x40:
+        fields["protected"] = True
+    mfid = raw[1]
+    if mfid == 0:
+        _standard(fields, raw, op)
+    elif mfid == 0x90:
+        _motorola(fields, raw, op)
+    elif mfid == 0xA4:
+        _harris(fields, raw, op)
     if "service_options" in fields:
         _service(fields)
     if "channel" in fields:
@@ -303,19 +380,18 @@ def frames(bank: radio.Bank) -> Iterator[tuple[float, dict]]:
             bits = trunking.trellis_decode(levels[at])
             if radio.crc16(bits[:80]) ^ 65535 != radio.number(bits[80:]):
                 continue
-            if not bits[1]:
-                fields = _fields(np.packbits(bits).tobytes())
-                fields.update(nac=nac, duid=unit, block_index=index)
-                fields["parties"] = _parties(fields)
-                for grant in fields.get("grants", []):
-                    party = {
-                        "scheme": "p25-group",
-                        "role": "group",
-                        "value": str(grant["talkgroup"]),
-                    }
-                    if grant["talkgroup"] and party not in fields["parties"]:
-                        fields["parties"].append(party)
-                yield (hit.at + first * radio.P25.sps) / radio.P25.rate, fields
+            fields = _fields(np.packbits(bits).tobytes())
+            fields.update(nac=nac, duid=unit, block_index=index)
+            fields["parties"] = _parties(fields)
+            for grant in fields.get("grants", []):
+                party = {
+                    "scheme": "p25-group",
+                    "role": "group",
+                    "value": str(grant["talkgroup"]),
+                }
+                if grant["talkgroup"] and party not in fields["parties"]:
+                    fields["parties"].append(party)
+            yield (hit.at + first * radio.P25.sps) / radio.P25.rate, fields
             if bits[0]:
                 break
 
@@ -395,29 +471,44 @@ def _phase_one(symbols: radio.Symbols, hit: radio.Hit, unit: int, nac: int) -> d
     raw = np.packbits(bits[: size * 6]).tobytes()
     fields = {"type": "link-control", "variant": variant, "phase": 1, "nac": nac, "duid": unit}
     if unit == 0:
-        if raw[9] or raw[10] != 0x80:
+        # The HDU format octet carries the voice P-bit beside the header marker.
+        if raw[9] not in (0, 0x90, 0xA4) or raw[10] & 0x7B:
             return None
-        fields.update(message="voice-header", talkgroup=int.from_bytes(raw[13:15]))
+        fields.update(
+            message="voice-header",
+            manufacturer=raw[9],
+            talkgroup=int.from_bytes(raw[13:15]),
+        )
+        if raw[10] & 0x04:
+            fields["protected_voice"] = True
     elif unit == 10:
         if raw[9] != 0x80:
             return None
         fields["message"] = "clear-voice-indication"
-    elif unit == 15 and raw[0] == 0x4F:
+    elif unit == 15 and raw[0] & 0x7F == 0x4F:
         # Standard call termination/cancellation has no manufacturer octet.
         fields.update(message="call-termination", opcode=0x0F, source=int.from_bytes(raw[6:9]))
         fields["frame_hex"] = raw.hex()
     else:
-        # TIA-102.AABF: only explicit standard group and unit voice-channel users.
-        if raw[0] not in (0, 3) or raw[1] or raw[2] & 0x40:
+        # TIA-102.AABF: explicit standard group and unit voice-channel users.
+        opcode = raw[0] & 0x7F
+        if opcode not in (0, 3):
             return None
-        fields.update(opcode=raw[0], service_options=raw[2], source=int.from_bytes(raw[6:9]))
-        if raw[0] == 0:
+        fields.update(
+            opcode=opcode,
+            manufacturer=raw[1],
+            service_options=raw[2],
+            source=int.from_bytes(raw[6:9]),
+        )
+        if opcode == 0:
             if raw[3] & 1:  # Extended source needs the separate extension message.
                 del fields["source"]
             fields.update(message="group-voice-user", talkgroup=int.from_bytes(raw[4:6]))
         else:
             fields.update(message="unit-voice-user", destination=int.from_bytes(raw[3:6]))
         _service(fields)
+        if raw[0] & 0x80:
+            fields["protected_voice"] = True
         fields["frame_hex"] = raw.hex()
     fields["parties"] = _parties(fields)
     return fields
