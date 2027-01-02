@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from airsweeper.viewer import fields, refresh
+from airsweeper.viewer import content, fields, refresh
 from airsweeper.viewer.api.changes import body, tables
 from airsweeper.viewer.edits.store import copy_there
 from airsweeper.viewer.errors import Problem
@@ -156,6 +156,7 @@ async def show_fields(_: Request) -> JSONResponse:
                 "check": CHECKS,
                 "has": HAS,
                 "encrypted": ("yes", "no"),
+                "protection": content.TIERS,
                 "routine": ("yes", "no"),
                 "transcript_state": TRANSCRIPT_STATES,
             },

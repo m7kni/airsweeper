@@ -9,6 +9,7 @@ from collections.abc import Iterator
 import numpy as np
 from scipy import signal
 
+from airsweeper.listen_devices import CONTEXT_MODES
 from airsweeper.listen_mpt import mpt, mpt_word
 from airsweeper.listen_readers import MEASUREMENT_READERS, PACKET_READERS, reader
 
@@ -57,7 +58,11 @@ _PROTECTED_FIELDS = frozenset(
     device_version device_medium wize_version network_id counter l6_app
     latitude longitude altitude_m speed_kmh course_deg position_format fix_time
     packet_type packet_name aes_id ges_id q_no ref_no seq_no no_of_bytes_in_last_su
-    direction registration label block_id ack more incomplete
+    direction registration label block_id ack more incomplete aircraft_address bit_rate
+    channel_type ground_station flight flight_id call_details binary text_encoding application
+    announcement station satellite les_id logical_channel mes_id mes_id_hex presentation
+    message_reference_number number_of_packets sub_address downlink_mhz address_hex shape area
+    service_name
     """.split()  # noqa: SIM905 - easier to read
 )
 
@@ -236,12 +241,17 @@ def packets(
     partials=False,
     eep_context=None,
     dpt=None,
+    context=None,
 ):
     """Yield a checked event or an explicitly unverified measurement for harvest."""
     module = reader(mode)
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {}
+    if context is not None and mode in CONTEXT_MODES:
+        options["context"] = context
+    if mode == "ble-adv" and centre is not None:
+        options["centre_hz"] = centre
     if mode == "iridium":
         if centre is not None:
             options["centre"] = centre
@@ -273,6 +283,7 @@ def packets_with_checks(
     partials=False,
     eep_context=None,
     dpt=None,
+    context=None,
 ):
     """Return visible rows and independent check totals, or None when unavailable."""
     module = reader(mode)
@@ -286,10 +297,13 @@ def packets_with_checks(
             partials=partials,
             eep_context=eep_context,
             dpt=dpt,
+            context=context,
         ), None
     if rate <= 0 or iq.ndim != 1:
         raise ValueError("expected one channel at a positive sample rate")
     options = {"owned": owned} if mode in ("dsc-vhf", "dsc-mf", "ffsk-3b28") else {}
+    if context is not None and mode in CONTEXT_MODES:
+        options["context"] = context
     if mode == "iridium":
         if centre is not None:
             options["centre"] = centre

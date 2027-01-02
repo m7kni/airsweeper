@@ -234,7 +234,8 @@ def test_overlapping_packet_cuts(tmp_path, cut, mode, monkeypatch):
     iq = ax25_1200(np.random.default_rng(1), 12)
     if mode == "pocsag":
         # Deliberately vary the order and omit one sibling at the same time.
-        def events(samples, rate, reader, *, partials=False):
+        # #1643 AC3: decode_channel also forwards the centre and recording context.
+        def events(samples, rate, reader, *, centre=None, partials=False, context=None):
             assert reader == "pocsag" and partials
             left = (samples.ctypes.data - iq.ctypes.data) // iq.itemsize
             events = [(1, 1), (5, 2), (5, 3), (5, 3), (10, 4)]
@@ -496,7 +497,8 @@ def test_dmr_encryption_belongs_to_one_call(
             )
         )
 
-    def read(iq, rate, *, hz, privacy):
+    # #1643 AC3: decode_channel requests isolated DMR partial blocks.
+    def read(iq, rate, *, hz, privacy, partials=None, partial_blocks=None):
         if signal == "embedded":
             privacy.append(
                 (at, {"type": "privacy header", "protected": True, "slot": 1, "colour": 5})

@@ -1,6 +1,6 @@
 """GS1 EPC Gen2 v2.1 reader measurements (Figure 6-4, Table 6-32 and Annex F)."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import ClassVar, Literal
 
 import numpy as np
@@ -66,14 +66,31 @@ def _calibrated(iq: NDArray[np.complex64], start: int) -> tuple[float, float] | 
     return float(tari), offset
 
 
+def _noise_variance(survey: object, candidate: Candidate) -> float:
+    """Per-sample noise power after tuning to the slice rate, or zero when unavailable."""
+    density = getattr(survey, "noise_density", None)
+    if not callable(density):
+        return 0.0
+    try:
+        value = density(candidate.low_hz, candidate.high_hz)
+    except TypeError, ValueError:
+        return 0.0
+    if not isinstance(value, (int, float)) or value <= 0:
+        return 0.0
+    return float(value) * _RATE
+
+
 def _sidebands(subject: SliceSubject, reader: Candidate, carrier: float) -> dict[int, Certainty]:
     """Find copies of the reader modulation on opposite sides of its carrier."""
     survey = subject.survey
     # Neither side may wrap at the recording edge or include the reference.
-    limit = min(0.4 * _RATE, survey.rate_hz / 2 - abs(carrier - survey.centre_hz))
+    limit = min(0.48 * _RATE, survey.rate_hz / 2 - abs(carrier - survey.centre_hz))
     windows: dict[float, list[Candidate]] = {}
-    for c in subject.candidates:
-        if not (c.high_hz < carrier - 80_000 or c.low_hz > carrier + 80_000):
+    for c in subject.all_candidates:
+        if c.id == reader.id or not c.spans or c.on_air_s <= 0:
+            continue
+        # A candidate on the carrier is another view of the reader itself.
+        if c.low_hz <= carrier <= c.high_hz:
             continue
         if max(abs(c.high_hz - carrier), abs(c.low_hz - carrier)) >= limit:
             continue
@@ -88,7 +105,8 @@ def _sidebands(subject: SliceSubject, reader: Candidate, carrier: float) -> dict
     matched: dict[int, Certainty] = {}
     for start, candidates in windows.items():
         iq = subject.tune(carrier, _RATE, start, 0.08, _RATE)
-        hits = _mirrors(iq, carrier, candidates)
+        noise = {c.id: _noise_variance(survey, c) for c in candidates}
+        hits = _mirrors(iq, carrier, candidates, noise)
         for c in candidates:
             matched[c.id] = min(
                 matched.get(c.id, Certainty.MEASURED), hits.get(c.id, Certainty.UNKNOWN)
@@ -121,35 +139,54 @@ def _windows(candidate: Candidate, reader: Candidate, shared: float) -> set[floa
 
 
 def _mirrors(
-    iq: NDArray[np.complex64], carrier: float, candidates: list[Candidate]
+    iq: NDArray[np.complex64],
+    carrier: float,
+    candidates: list[Candidate],
+    noise_power: Mapping[int, float] | None = None,
 ) -> dict[int, Certainty]:
     # Remove the slowly changing carrier phase. Real amplitude modulation
     # then has conjugate sidebands, including the phase of each pulse edge.
     cw = uniform_filter1d(iq, 128)
-    iq *= cw.conj() / np.maximum(abs(cw), max(1e-12, 0.1 * float(abs(cw).max())))
+    max_abs = max(1e-12, 0.1 * float(abs(cw).max()))
+    denom = np.maximum(abs(cw), max_abs)
+    multiplier = abs(cw) / denom
+    iq *= cw.conj() / denom
     size = 1024
     blocks = iq[: iq.size // size * size].reshape(-1, size)
     if len(blocks) < 16:
         return {}
-    spectrum = np.fft.fft(blocks * np.hanning(size).astype(np.float32))
+    window = np.hanning(size).astype(np.float32)
+    spectrum = np.fft.fft(blocks * window)
     hz = np.fft.fftfreq(size, 1 / _RATE)
     # Compare the timing of the outer marks with the close-in reader pulses.
     reference = np.linalg.norm(spectrum[:, (abs(hz) > 20_000) & (abs(hz) < 80_000)], axis=1)
+    scaled = multiplier[: len(blocks) * size].reshape(-1, size)
+    noise_weight = float(np.sum((window[None, :] ** 2) * (scaled**2)))
     matched: dict[int, Certainty] = {}
     for candidate in candidates:
         bins = np.flatnonzero(
             (candidate.low_hz <= carrier + hz) & (carrier + hz <= candidate.high_hz)
         )
         if not bins.size:
-            continue
+            # A candidate narrower than one FFT bin still belongs to the bin at its centre.
+            step = _RATE / size
+            bins = np.array([round((candidate.centre_hz - carrier) / step) % size])
         side, mirror = spectrum[:, bins], spectrum[:, -bins].conj()
         power = np.vdot(side, side).real + np.vdot(mirror, mirror).real
         # Normalise by both powers so an unrelated strong tone on
         # either side counts against a match even if its timing agrees.
         if power <= 0:
             continue
-        symmetry = 2 * np.vdot(side, mirror).real / power
-        if symmetry < 0.8:
+        cross = np.vdot(side, mirror).real
+        raw = 2 * cross / power
+        symmetry = raw
+        variance = 0.0 if noise_power is None else noise_power.get(candidate.id, 0.0)
+        if variance > 0:
+            signal_power = power / 2 - len(bins) * variance * noise_weight
+            if signal_power > 0:
+                symmetry = min(1.0, cross / signal_power)
+        # Correcting for noise can inflate a noise-only match, so keep a raw floor.
+        if symmetry < 0.5 or raw < 0.15:
             continue
         marks = np.linalg.norm(side, axis=1)
         if not marks.std() or not reference.std():
@@ -159,14 +196,14 @@ def _mirrors(
         # Require closer agreement to explain a measured repetition.
         if symmetry > 0.9 and timing > 0.98:
             matched[candidate.id] = Certainty.MEASURED
-        elif timing > 0.9:
+        elif timing > 0.6:
             matched[candidate.id] = Certainty.LIKELY
     return matched
 
 
 class Gen2:
     name = "rfid-gen2"
-    version = 3
+    version = 4
     scope: Literal["slice"] = "slice"
     types = ("rfid-uhf",)
     needs: tuple[str, ...] = ()
@@ -228,6 +265,10 @@ class Gen2:
                             score_count(len(matched), _MIN_QUERIES),
                             {"queries": len(matched), "tari_us": float(np.median(matched))},
                             candidate,
+                            covers=(
+                                round(candidate.low_hz - slack),
+                                round(candidate.high_hz + slack),
+                            ),
                             sidebands=_sidebands(subject, candidate, float(carrier)),
                         )
                     break

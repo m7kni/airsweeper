@@ -498,3 +498,220 @@ def test_enocean_and_modes_and_ysf_clear_frame_hex():
         ysf_reader.frames(ysf_synth.channel(ysf_synth.frame(0, names[:10], damage=True)))
     )
     assert not list(ysf_reader.frames(_noise(48000, 0.2)))
+
+
+def _packet_events(raw, decoder, rate):
+    from types import SimpleNamespace
+
+    from airsweeper.harvest import events
+    from airsweeper.sigmf import Meta
+
+    meta = Meta("generated", "cf32_le", rate, 440_000_000, 0, "2026-01-01T00:00:00Z", "gen")
+    channel = SimpleNamespace(
+        times=[SimpleNamespace(start=0.0)],
+        candidate=SimpleNamespace(centre_hz=440_000_000, width_hz=12_500, snr_db=20.0),
+        iq=np.zeros(1, np.complex64),
+        rate_hz=rate,
+        seconds=1.0,
+    )
+    return events.packet_events(meta, channel, decoder, True, raw)
+
+
+def _store_events(tmp_path, name, events):
+    import json
+
+    from airsweeper import listen_search, listen_store
+
+    path = tmp_path / f"{name}.db"
+    recording = {
+        "path": str(tmp_path / f"{name}.sigmf-meta"),
+        "start": "2026-01-01T00:00:00+00:00",
+        "hz": 440_000_000,
+        "fs": 48_000,
+        "seconds": 1.0,
+    }
+    with listen_store.run(path, {}) as (db, run):
+        listen_store.write(db, run, tmp_path, events, recording)
+        messages = [row[0] for row in db.execute("SELECT raw FROM messages WHERE passed=1")]
+        observations = [json.loads(row[10]) for row in listen_search._rows(db, "observations")]
+    return messages, observations
+
+
+def test_clear_frame_hex_ac2_message_readers_persist_raw(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from airsweeper import (
+        listen_dgps,
+        listen_paging,
+        listen_sensors,
+        listen_sondes,
+        listen_space,
+    )
+    from airsweeper.synth import paging
+    from airsweeper.synth.timebeacons import dgps_bits, msk_iq
+    from tests.test_listen_inmarsat import _bulletin
+
+    events = []
+    events += _packet_events(
+        list(listen_dgps.read(msk_iq(dgps_bits(), 6400, 100), 6400, "dgps")),
+        "packet-dgps",
+        6400,
+    )
+    events += _packet_events(
+        listen_paging.read(paging.adjacent_pages(0), paging.RATE, "pocsag")[0],
+        "packet-pocsag",
+        paging.RATE,
+    )
+    report = (
+        b'{"model":"Citroen","mic":"CHECKSUM","id":1,"pressure_kPa":215,"codes":"{24}16cd85"}\n'
+    )
+    monkeypatch.setattr(
+        listen_sensors,
+        "run_program",
+        lambda *args, **kwargs: SimpleNamespace(stdout=report),
+    )
+    events += _packet_events(
+        list(listen_sensors.read(np.ones(10000, complex), 250000, "sensor-rtl433")),
+        "packet-sensor-rtl433",
+        250000,
+    )
+    sonde = next(
+        listen_sondes.records(
+            b'deadbeef\n{"type":"RS41","id":"TEST","frame":1,"lat":1.0,"lon":2.0,"sats":8}\n',
+            "rs41",
+        )
+    )
+    events += _packet_events([(0.0, "block CRC", sonde)], "packet-rs41", 48000)
+    inmarsat = list(
+        listen_space.signalling(_bulletin().ljust(640, b"\0"), "inmarsat-c", certainty="decoded")
+    )
+    events += _packet_events(
+        [(0.0, "Fletcher-16", row) for row in inmarsat], "packet-inmarsat-c", 12000
+    )
+
+    assert all(item.get("decoded", item).get("frame_hex") for _, item in events)
+    messages, _ = _store_events(tmp_path, "messages", events)
+    assert len(messages) == len(events)
+    assert all(raw is not None and raw for raw in messages)
+
+
+def test_clear_frame_hex_ac2_broadcast_observations_raw(tmp_path, monkeypatch):
+    from airsweeper.harvest import decode, parse
+    from airsweeper.synth.scene import write_scene
+    from tests.test_broadcast_reader import _dab_signal, _gsm_signal
+    from tests.test_harvest_broadcast import _FM_CENTRE, _rds_signal
+
+    cases = []
+    with monkeypatch.context() as mp:
+        iq, rate = _rds_signal(mp)
+        cases.append(("rds", iq, rate, _FM_CENTRE, 180_000, "metadata-rds"))
+    with monkeypatch.context() as mp:
+        iq, rate = _dab_signal(mp)
+        cases.append(("dab", iq, rate, 200_000_000, 1_650_000, "metadata-dab"))
+    iq, rate = _gsm_signal(tones=5)
+    cases.append(("gsm", iq, rate, 938_000_000, 180_000, "metadata-gsm"))
+
+    for name, iq, rate, centre, width, decoder in cases:
+        folder = tmp_path / name
+        meta = write_scene(folder, "signal", iq, centre, rate)
+        requests = parse([f"{centre}:{width}:{decoder}"])
+        work = decode.Work(folder / "signal.sigmf-meta", meta, requests, 0, False, folder, True)
+        rows, errors, _, _ = decode.scan(work, None)
+        assert not errors
+        observations = [
+            item
+            for row in rows.values()
+            for kind, item in row.output
+            if kind == "observations" and item.get("passed") is True
+        ]
+        assert observations
+        assert all(item.get("frame_hex") for item in observations)
+        _, docs = _store_events(tmp_path, name, [("observations", item) for item in observations])
+        assert docs and all(doc.get("raw") for doc in docs), name
+
+
+def test_recording_noise_bounds_promote_and_stop_on_long_captures():
+    from airsweeper import (
+        listen_802154,
+        listen_ble,
+        listen_dect,
+        listen_dgps,
+        listen_ermes,
+        listen_inmarsat,
+        listen_meters,
+        listen_timebeacons,
+    )
+    from airsweeper.detectors.base import Context
+    from airsweeper.synth.timebeacons import clock_iq, dgps_bits, msk_iq
+    from tests.test_clear_payload_readers import (
+        _ble_frame,
+        _dect_train,
+        _ermes_batch,
+        _wp_frame,
+    )
+    from tests.test_listen_meters import _wize_ld_frame
+    from tests.test_listen_timebeacons import _MINUTES
+
+    short = Context(0, 4_000_000, 1.0)
+    long = Context(0, 4_000_000, 1e12)
+
+    def certainty(rows):
+        return [row[2]["certainty"] for row in rows]
+
+    ad = b"\x03\x09QA"
+    iq, _ = _ble_frame(38, ad)
+    assert certainty(
+        list(listen_ble.read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000, context=short))
+    ) == ["decoded"]
+    assert certainty(
+        list(listen_ble.read(iq, 4_000_000, "ble-adv", centre_hz=2_426_000_000, context=long))
+    ) == ["measured"]
+
+    iq, _ = _wp_frame(0x0002, b"\x55")
+    assert certainty(list(listen_802154.read(iq, 4_000_000, "ieee802154", context=short))) == [
+        "decoded"
+    ]
+    assert certainty(list(listen_802154.read(iq, 4_000_000, "ieee802154", context=long))) == [
+        "measured"
+    ]
+
+    iq = _dect_train([(0x8E, 0x6F0F000000), (0x8E, 0x6F0F000001), (0x8E, 0x6F0F000002)])
+    assert set(certainty(list(listen_dect.read(iq, 4_608_000, "dect", context=short)))) == {
+        "decoded"
+    }
+    assert set(certainty(list(listen_dect.read(iq, 4_608_000, "dect", context=long)))) == {
+        "measured"
+    }
+
+    iq = _ermes_batch(0)
+    assert certainty(list(listen_ermes.read(iq, 50_000, "ermes", context=short))) == ["decoded"]
+    assert certainty(list(listen_ermes.read(iq, 50_000, "ermes", context=long))) == ["measured"]
+
+    _, iq = _wize_ld_frame(
+        bytes.fromhex("54 7452 01020304 0107 20 30 07 0102 05")
+        + bytes(range(1, 29))
+        + bytes.fromhex("11223344 012c aabb")
+    )
+    assert certainty(list(listen_meters.read(iq, 48_000, "wize-ld1200", context=short))) == [
+        "decoded"
+    ]
+    assert certainty(list(listen_meters.read(iq, 48_000, "wize-ld1200", context=long))) == [
+        "measured"
+    ]
+
+    iq = clock_iq("dcf77", 4000, _MINUTES)
+    assert certainty(list(listen_timebeacons.read(iq, 4000, "dcf77", context=short))) == [
+        "decoded",
+        "decoded",
+    ]
+    assert certainty(list(listen_timebeacons.read(iq, 4000, "dcf77", context=long))) == [
+        "measured",
+        "measured",
+    ]
+
+    iq = msk_iq(dgps_bits(), 6400, 100)
+    assert set(certainty(list(listen_dgps.read(iq, 6400, "dgps", context=short)))) == {"decoded"}
+    assert set(certainty(list(listen_dgps.read(iq, 6400, "dgps", context=long)))) == {"measured"}
+
+    assert listen_inmarsat._certainty(short, 1.0) == "decoded"
+    assert listen_inmarsat._certainty(long, 1.0) == "measured"

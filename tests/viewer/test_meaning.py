@@ -416,6 +416,7 @@ def test_radio_queries_and_voice_protocols(browser):
         "short-fm",
         "usb",
         "lsb",
+        "broadcast-fm",
         "dmr",
         "dpmr",
         "nxdn48",

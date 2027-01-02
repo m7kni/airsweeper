@@ -126,3 +126,47 @@ def test_one_declaration_across_overlapping_windows(tmp_path, monkeypatch, secon
     row = run(tmp_path / "quiet.sigmf-meta", "lte", width=rate, offset=0)
     assert sizes == [min(samples, 768_000)] * count
     assert row["classification"] == "declared"
+
+
+def test_mobile_continues_probing_until_sib1_and_emits_party(tmp_path, monkeypatch):
+    from airsweeper import station_search
+
+    sizes = []
+    mib_only = {"pci": 1, "frequency_hz": CENTRE - 1_800_000}
+    checked = {
+        "pci": 1,
+        "frequency_hz": CENTRE - 1_800_000,
+        "plmn": "00101",
+        "cell_id": 7,
+        "tac": 3,
+    }
+
+    def cells(iq, rate, centre):
+        sizes.append((iq.size, rate, centre))
+        return [mib_only] if len(sizes) == 1 else [checked]
+
+    monkeypatch.setattr(station_search, "lte_cells", cells)
+    row = run(capture(tmp_path, "lte", 0), "lte")
+    assert len(sizes) == 2 and sizes[0] == (4_000_000, RATE, CENTRE)
+    assert row["classification"] == "broadcast"
+    assert row["facts"]["search_start_s"] == 0.4
+    assert row["facts"]["transmitters"] == [checked]
+    assert row["parties"] == [{"scheme": "lte-cell", "role": "sender", "value": "00101/3/7"}]
+
+
+def test_mobile_runs_all_three_probes_before_mib_only_fallback(tmp_path, monkeypatch):
+    from airsweeper import station_search
+
+    sizes = []
+    mib_only = {"pci": 1, "frequency_hz": CENTRE - 1_800_000}
+
+    def cells(iq, rate, centre):
+        sizes.append((iq.size, rate, centre))
+        return [mib_only]
+
+    monkeypatch.setattr(station_search, "lte_cells", cells)
+    row = run(capture(tmp_path, "lte", 0), "lte")
+    assert len(sizes) == 3
+    assert row["classification"] == "broadcast"
+    assert row["facts"]["transmitters"] == [mib_only]
+    assert "parties" not in row

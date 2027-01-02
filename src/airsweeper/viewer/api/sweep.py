@@ -254,6 +254,9 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
     if not signals:
         return
     by_key = {row["key"]: row for row in signals}
+    for row in by_key.values():
+        row["rivals"] = []
+        row["possible_overload"] = False
     # Only snapshots without the merged dispute flag fall back to individual readings.
     for reading in await _rows(
         conn,
@@ -265,18 +268,18 @@ async def _uncertainty(conn: AsyncConnection, snapshot: str, signals: list[dict[
             coalesce(bool_or((o.detail->>'capped')::boolean) FILTER (
                 WHERE s.confidence='likely' AND o.detail->>'type'=s.type
                     AND o.detail->>'certainty'=s.confidence),false) AS capped,
+            coalesce(bool_and(coalesce((o.detail->>'possible_overload')::boolean,false)),false)
+                AS possible_overload,
             min(o.detail->>'doubt') AS suspect,
             min(o.detail->>'hint') FILTER (WHERE s.confidence='unknown') AS hint
         FROM viewer_derived.sweep_observation o JOIN viewer_derived.sweep_signal s
             ON (s.sweep,s.key)=(o.sweep,o.signal)
         WHERE o.sweep=%(id)s AND o.signal=ANY(%(keys)s::uuid[]) AND NOT o.inside
-            AND o.detail IS NOT NULL
-        GROUP BY o.signal""",
+        GROUP BY o.signal
+        HAVING bool_or(o.detail IS NOT NULL)""",
         {"id": snapshot, "keys": list(by_key)},
     ):
         by_key[reading.pop("key")].update(reading)
-    for row in by_key.values():
-        row["rivals"] = []
     disputed = [key for key, row in by_key.items() if row.get("disputed")]
     if not disputed:
         return

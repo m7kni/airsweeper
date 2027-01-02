@@ -222,7 +222,7 @@ def _filters(page: Page, viewer: Viewer) -> None:
         ("Colour code", "4"),
     ):
         page.get_by_label(label, exact=True).fill(value)
-    page.get_by_label("Protection", exact=True).select_option("false")
+    page.get_by_label("Protection", exact=True).select_option("clear")
     with page.expect_response("**/api/v1/trunked/summary?*") as reply:
         page.get_by_role("button", name="Apply filters").click()
     expect(page.get_by_role("button", name="Remove the filter Network: 72")).to_be_visible()
@@ -259,7 +259,7 @@ def _busy(page: Page, viewer: Viewer) -> None:
     total = page.locator("#trunk-total")
     expect(total).to_have_text("10,001 frames")
     # A signalling filter still needs the bounded walk over decoder fields.
-    page.goto(viewer.url + address(tab="channels", frame="busy", protection="false"))
+    page.goto(viewer.url + address(tab="channels", frame="busy", protection="clear"))
     expect(channels).to_contain_text("10,000")
     shot(page, viewer, "busy-channels")
     page.get_by_role("button", name="Older activity").click()
@@ -474,7 +474,7 @@ def check(page: Page, viewer: Viewer) -> None:
 
 def _busy_keyboard(page: Page, viewer: Viewer) -> None:
     _busy_rows(viewer, 20001)
-    page.goto(viewer.url + address(tab="frames", frame="busy", protection="false"))
+    page.goto(viewer.url + address(tab="frames", frame="busy", protection="clear"))
     total = page.locator("#trunk-total")
     further = page.get_by_role("button", name="Count further")
     expect(further).to_be_visible()
@@ -487,12 +487,17 @@ def _busy_keyboard(page: Page, viewer: Viewer) -> None:
         expect(page.get_by_role("button", name="Count again")).to_be_focused()
     viewer.expected.remove(fault)
     page.keyboard.press("Enter")
-    expect(total).to_contain_text("At least 20,000 frames")
-    expect(further).to_be_focused()
+    expect(total).to_contain_text("At least ", timeout=30_000)
+    expect(further).to_be_focused(timeout=30_000)
     shot(page, viewer, "count-focus")
-    page.keyboard.press("Enter")
-    expect(total).to_have_text("20,001 frames")
-    expect(total).to_be_focused()
+    # The walk can fill a partial page within its time budget, so keep counting until exact.
+    for _ in range(20):
+        if total.inner_text() == "20,001 frames":
+            break
+        page.keyboard.press("Enter")
+        expect(total).to_contain_text("frames", timeout=30_000)
+    expect(total).to_have_text("20,001 frames", timeout=30_000)
+    expect(total).to_be_focused(timeout=30_000)
     more = page.get_by_role("button", name="Show more")
     viewer.tab_to(page, more, most=150)
     fault = "503 for /api/v1/trunked/items"

@@ -11,3 +11,22 @@ export function segmentConfidence({ confidence }) {
   if (confidence === null) return "Segment confidence not reported";
   return Number.isFinite(confidence) ? `Segment confidence ${confidence}` : null;
 }
+
+/** A compact pill label and the full model-specific detail for its tooltip. */
+export function transcriptPill(reading, prefix = "") {
+  const detail = transcriptScore(reading);
+  if (!detail) return null;
+  return {
+    label: `Confidence ${reading.score}`,
+    detail: prefix ? `${prefix}: ${detail}` : detail,
+  };
+}
+
+export function segmentPill({ confidence }) {
+  const detail = segmentConfidence({ confidence });
+  if (!detail) return null;
+  return {
+    label: Number.isFinite(confidence) ? `Confidence ${confidence}` : "Confidence n/a",
+    detail,
+  };
+}

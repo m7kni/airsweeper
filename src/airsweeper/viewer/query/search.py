@@ -291,7 +291,9 @@ async def _items(
         f"""SELECT e.event_key AS key,r.uid AS recording,e.t,e.kind::text AS kind,
             coalesce(p.name,'') AS type,p.title,e.freq_hz,{ordered.LENGTH} AS seconds,
             e.snr_db,e.checked::text AS checked,
-            {content.ENCRYPTED} AS encrypted,e.frame_type,r.radio AS receiver,
+            {content.ENCRYPTED} AS encrypted,{content.PROTECTION} AS protection,
+            {content.HEADER_ONLY} AS header_only,{content.KEY_SOURCE} AS key_source,
+            e.frame_type,r.radio AS receiver,
             {transcript} AS transcript,{text} AS text,
             r.path,c.mp3,e.fields,
             ARRAY(SELECT DISTINCT g.name FROM viewer.item_tag g
@@ -402,6 +404,9 @@ def _public(match: Match, row: dict[str, Any], named: dict[str, str]) -> dict[st
             }
         )
     text = None if row["encrypted"] else content.words(row, row["text"])
+    row["header_only"] = bool(row.get("header_only"))
+    if row.get("key_source") is None:
+        row.pop("key_source", None)
     row |= {
         "recording": row["recording"].hex,
         "t": stamp(row["t"]),

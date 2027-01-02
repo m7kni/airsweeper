@@ -1,5 +1,6 @@
 """Search pages, conversation playback, message previews and position reports."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.export import MOST_NAMED, POSITION_MEDIA
 from airsweeper.viewer.openapi.items import SEGMENT_TIMES, TRANSCRIPT_METADATA, TRANSCRIPT_SEGMENTS
 from airsweeper.viewer.openapi.schema import (
@@ -54,7 +55,7 @@ _RESULT = {
 }
 _PERSON = {"id": S, "value": S, "name": nullable(S)}
 _IDENTITY = {**_PERSON, "scheme": S}
-_CALLER = obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)})
+_CALLER = obj(**_PERSON, optional={"scheme": S, "network": S, "stored": nullable(S)})
 _CARD_ORDER = enum("newest", "oldest", "longest", "shortest", "most_calls")
 _SEARCH_ORDERS = (
     "newest",
@@ -82,6 +83,8 @@ _ITEM = {
     "snr_db": nullable(N),
     "checked": enum("passed", "failed", "none"),
     "encrypted": B,
+    "protection": enum(*content.TIERS),
+    "header_only": B,
     "frame_type": nullable(S),
     "receiver": nullable(S),
     "text": nullable(S | {"maxLength": 300}),
@@ -140,6 +143,7 @@ SCHEMAS = {
         **_ITEM,
         sound=B,
         optional={
+            "key_source": nullable(S),
             "unconfirmed": B,
             "call_metadata": ref("CallMetadata"),
             "channel_name": nullable(S),
@@ -152,8 +156,10 @@ SCHEMAS = {
         **_ITEM,
         sound=nullable(B),  # Redacted on encrypted messages.
         optional={
+            "key_source": nullable(S),
             "unconfirmed": B,
             "report": S,
+            "summary": arr(obj(name=S, label=S, value=S)),
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
             "text_state": enum("available", "hidden", "absent"),
@@ -224,10 +230,16 @@ SCHEMAS = {
         calls=I,
         matching=I,
         optional={
+            "key_source": nullable(S),
             "call_metadata": ref("CallMetadata")
             | {"description": "Metadata of the call the card opens."},
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
+            "slot": nullable(I),
+            "colour": nullable(I),
+            "ran": I,
+            "nac": I,
+            "network": S,
             "matching_seconds": N
             | {
                 "minimum": 0,
@@ -252,6 +264,8 @@ SCHEMAS = {
         type=S,
         title=S,
         encrypted=B,
+        protection=enum(*content.TIERS),
+        header_only=B,
         some_encrypted=B,
         sound=B,
         first_words=nullable(S),
@@ -261,10 +275,14 @@ SCHEMAS = {
     | {"description": "Opens at the first matching call. Members exclude duplicate receptions."},
     "ConversationCall": obj(
         optional={
+            "key_source": nullable(S),
             "boundary": either(enum("start"), obj(key=KEY, recording=REC)),
             "voice_matching_off": B,
             "channel_name": nullable(S),
             "suggestion": ref("NamePossibility"),
+            "ran": I,
+            "nac": I,
+            "network": S,
             "turns": arr(
                 obj(
                     label=S,
@@ -288,6 +306,8 @@ SCHEMAS = {
         colour=nullable(I),
         receiver=nullable(S),
         encrypted=B,
+        protection=enum(*content.TIERS),
+        header_only=B,
         speaker=nullable(
             either(
                 obj(**_IDENTITY, optional={"network": S, "stored": nullable(S)}),
@@ -533,6 +553,13 @@ OPERATIONS = {
                 "radios": _CHOICES,
                 "talkgroups": _CHOICES,
                 "types": arr(obj(type=S, title=S, calls=I)),
+                "receivers": arr(obj(receiver=S, calls=I)),
+                "tags": arr(obj(tag=S, calls=I)),
+                "access": obj(
+                    ran=arr(obj(value=S, calls=I)),
+                    nac=arr(obj(value=S, calls=I)),
+                    network=arr(obj(value=S, calls=I)),
+                ),
             },
         ),
         query={"talkgroup": _CHOICE, "radio": _CHOICE},

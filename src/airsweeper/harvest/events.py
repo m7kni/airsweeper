@@ -50,6 +50,7 @@ ANALOGUE = {
     "short-fm",
     "usb",
     "lsb",
+    "broadcast-fm",
 }
 
 
@@ -144,6 +145,9 @@ def read_checks(channel: Channel, mode: str, *, partials=False):
     module = import_module("airsweeper." + MODULES[mode])
     read = module.read_with_partials if partials and mode in ("pocsag", "flex") else module.read
     options = {"retry_on_tool_failure": True} if mode == "flex" else {}
+    if partials and mode == "dmr":
+        options["partials"] = True
+        options["partial_blocks"] = True
     return read(channel.iq, channel.rate_hz, mode, **options)
 
 
@@ -316,6 +320,8 @@ class DmrJoin:
                 data_before=before,
                 data_after=None if extra is None else extra.iq[size:],
                 data_owned=owned / rate,
+                partials=retain,
+                partial_blocks=retain,
             )
             return packet_events(meta, channel, decoder, retain, raw), counts
 
@@ -568,16 +574,18 @@ def _packets(
     from importlib import import_module
 
     from airsweeper import listen_fields
+    from airsweeper.detectors.base import Context
 
     from .decode import MODULES
 
     mode = decoder.removeprefix("packet-")
+    context = Context(meta.centre_hz, meta.rate_hz, meta.seconds)
     counts = None
     if mode in CLEAR_BROADCAST_RATES:
         raw = (
             (delay, check, fields)
             for delay, check, fields, _, _ in device_packets(
-                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz
+                channel.iq, channel.rate_hz, mode, hz=channel.centre_hz, context=context
             )
         )
     elif mode in listen_fields.MEASUREMENT_READERS:
@@ -607,6 +615,7 @@ def _packets(
             mode,
             centre=channel.candidate.centre_hz,
             band_width=channel.candidate.width_hz,
+            context=context,
         )
     elif mode in ("pocsag", "flex", "dmr", "dcs"):
         raw, counts = read_checks(channel, mode, partials=retain)
@@ -623,7 +632,7 @@ def _packets(
         )
     elif decoder.startswith("packet-"):
         raw, counts = listen_fields.packets_with_checks(
-            channel.iq, channel.rate_hz, mode, partials=retain
+            channel.iq, channel.rate_hz, mode, partials=retain, context=context
         )
     else:
         raw = listen_fields.narrow(channel.iq, channel.rate_hz, mode)
@@ -855,12 +864,11 @@ def packet_events(meta, channel, decoder, retain, raw, *, identities=None) -> li
                 ordinal = copies.get(key, 0)
                 item["event_index"] = f"{identity}:{ordinal}"
                 copies[key] = ordinal + 1
+        if isinstance(decoded.get("certainty"), str):
+            item["certainty"] = decoded["certainty"]
         item.update(passed=bool(check), check=check, decoded=decoded if retain else {})
         if identities is not None and check and (key := packet_identity(mode, decoded)):
             identities[id(item)] = key
-        if mode in CLEAR_BROADCAST_RATES:
-            # A wire check does not establish the detector's recording-level certainty.
-            item["certainty"] = "measured"
         if decoder == SENSOR and not retain and decoded:
             # Only the opaque comparison key reaches the private summary checkpoint.
             item["_sensor_fingerprint"] = _sensor_fingerprint(decoded)
@@ -1227,13 +1235,13 @@ def _voice(
     from scipy.signal import resample_poly
 
     from airsweeper import listen, listen_store
+    from airsweeper.listen.analogue import PROFILES
+    from airsweeper.listen.analogue import rate as analogue_rate
     from airsweeper.listen.bank import RATE
     from airsweeper.listen_devices import LISTEN_DEVICES
 
     family, registered = LISTEN_DEVICES.get(mode, ("", RATE))
-    rate = registered if family == "amateur" else RATE
-    if mode == "broadcast-fm":
-        raise ValueError("broadcast FM is metadata only")
+    rate = analogue_rate(mode) if mode in PROFILES else registered if family == "amateur" else RATE
     hz = channel.candidate.centre_hz
     cut = _listen_cut(meta, channel, path)
     factor = math.gcd(channel.rate_hz, rate)
@@ -1252,8 +1260,23 @@ def _voice(
             call_iq = resample_poly(calling_context.iq, up, down).astype(np.complex64, copy=False)
             call_cut = _listen_cut(meta, calling_context, path)
         for row in calling.messages(call_iq, call_cut, hz):
-            row["decoded"].pop("frame_hex", None)
-            yield "messages", row
+            fields = row.get("decoded", {})
+            if (
+                fields.get("position_format")
+                and fields.get("latitude") is not None
+                and fields.get("longitude") is not None
+            ):
+                yield (
+                    "positions",
+                    {
+                        **row,
+                        "format": fields["position_format"],
+                        "latitude": fields["latitude"],
+                        "longitude": fields["longitude"],
+                    },
+                )
+            else:
+                yield "messages", row
         for row in tones.messages(iq, cut, hz, dtmf=False):
             yield "messages", partial_event(row)
     if mode == FM_SIGNALLING:

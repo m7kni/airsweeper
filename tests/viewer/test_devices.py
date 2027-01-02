@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from starlette.testclient import TestClient
@@ -10,10 +11,15 @@ from starlette.testclient import TestClient
 from airsweeper import listen_search
 from airsweeper.viewer import create_app
 from airsweeper.viewer.api.packets import _packet
+from airsweeper.viewer.refresh import devices as totals
 from airsweeper.viewer.settings import Settings
+from tests.viewer import data
 from tests.viewer.data import devices, servers
+from tests.viewer.test_edits import World, world
+from tests.viewer.test_refresh import catch_up, load
 
 pytest_plugins = ["tests.test_listen_search"]
+__all__ = ["world"]
 
 
 @pytest.fixture
@@ -39,6 +45,8 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     assert (meter["receptions"], meter["readings"], meter["last_measured"]) == (12, 0, None)
     assert not sealed["series"]
     assert {r["reading_state"] for r in sealed["recent"]} == {"encrypted"}
+    assert meter["last_heard"]["protection"] == "encrypted"
+    assert {r["protection"] for r in sealed["recent"]} == {"encrypted"}
     assert meter["last_heard"]["checked"] == "passed"
     assert meter["last_heard"]["unit"] is None
 
@@ -66,7 +74,10 @@ def test_receptions_and_readings_are_different(browser: TestClient) -> None:
     [default] = found["devices"]
     assert (default["receptions"], default["readings"]) == (1, 1)
     assert default["last_measured"]["value"] == 7
+    assert default["last_heard"]["protection"] == "default_key"
+    assert default["last_measured"]["protection"] == "default_key"
     assert [r["reading_state"] for r in found["recent"]] == ["measured"]
+    assert [r["protection"] for r in found["recent"]] == ["default_key"]
     sparse = ask(browser, "devices", tab="sensors", device=devices.SPARSE)
     assert [
         (s["name"], s["unit"], [p["value"] for p in s["points"]]) for s in sparse["series"]
@@ -227,3 +238,68 @@ def test_device_and_packet_report_states(browser: TestClient) -> None:
             "count": len(want),
             "complete": True,
         }
+
+
+def test_new_sensor_protocols_appear_in_devices(world: World) -> None:
+    rec = data.Recording("device-protocols", "EX-Radio", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard("ble-adv", 1, decoded={"pdu_type": "ADV_IND", "adva": "EX-BLE"},
+              parties=[{"scheme": "ble-addr", "value": "EX-BLE", "role": "sender"}])  # fmt: skip
+    rec.heard("meshcore", 2, decoded={"route_type": 1},
+              parties=[{"scheme": "meshcore", "value": "EX-MC", "role": "sender"}])  # fmt: skip
+    rec.heard("ieee802154", 3, decoded={"protocol": "zigbee"},
+              parties=[{"scheme": "eui64", "value": "EX-EUI", "role": "sender"}])  # fmt: skip
+    rec.heard("ieee802154", 4, decoded={"protocol": "zigbee"},
+              parties=[{"scheme": "802.15.4-short", "value": "EX-SHORT", "role": "sender"}])  # fmt: skip
+    rec.heard("dect", 5, decoded={"rfpi": "EX-RFPI"},
+              parties=[{"scheme": "dect-rfpi", "value": "EX-RFPI", "role": "sender"}])  # fmt: skip
+    load(world, rec)
+    catch_up(world)
+    client = world.browser()
+    assert totals.STEP == "devices-v5"
+
+    def ids() -> set[str]:
+        return {row["device"]["id"] for row in ask(client, "devices")["devices"]}
+
+    expected = {
+        "ble-addr::EX-BLE", "meshcore::EX-MC", "eui64::EX-EUI",
+        "802.15.4-short::EX-SHORT", "dect-rfpi::EX-RFPI",
+    }  # fmt: skip
+    assert expected <= ids()
+    # Simulate an existing copy refreshed by devices-v4 before these roles were recognised.
+    uid = UUID(hex=rec.source["uid"][:32])
+    stamp = world.pg.execute(
+        "SELECT stamp FROM viewer_derived.loaded WHERE step=%s AND recording=%s",
+        (totals.STEP, uid),
+    ).fetchone()[0]
+    assert stamp
+
+    def stored() -> set[str]:
+        return {
+            f"{scheme}::{device}"
+            for scheme, device in world.pg.execute(
+                "SELECT DISTINCT scheme,device FROM viewer_derived.device_total WHERE recording=%s",
+                (uid,),
+            ).fetchall()
+        }
+
+    assert expected <= stored()
+    world.pg.execute("DELETE FROM viewer_derived.device_total WHERE recording=%s", (uid,))
+    world.pg.execute(
+        "DELETE FROM viewer_derived.loaded WHERE step=%s AND recording=%s", (totals.STEP, uid)
+    )
+    world.pg.execute(
+        "INSERT INTO viewer_derived.loaded(step,recording,stamp) VALUES('devices-v4',%s,%s)",
+        (uid, stamp),
+    )
+    assert expected.isdisjoint(stored())
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [("devices-v4",)]
+    catch_up(world)
+    assert expected <= stored()
+    assert expected <= ids()
+    assert world.pg.execute(
+        "SELECT step FROM viewer_derived.loaded WHERE recording=%s AND step IN ('devices-v4',%s) ORDER BY step",
+        (uid, totals.STEP),
+    ).fetchall() == [(totals.STEP,)]

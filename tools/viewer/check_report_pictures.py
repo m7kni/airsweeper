@@ -41,16 +41,16 @@ def _check(page: Page, viewer: Viewer, *, keys_only: bool) -> None:
     ):
         box = form.get_by_label(label, exact=True)
         if keys_only:
-            viewer.tab_to(page, box)
+            viewer.tab_to(page, box, most=250)
             page.keyboard.type(value)
         else:
             box.fill(value)
     checked = form.get_by_label("Check", exact=True)
     apply = form.get_by_role("button", name="Apply filters")
     if keys_only:
-        viewer.tab_to(page, checked)
+        viewer.tab_to(page, checked, most=250)
         page.keyboard.press("End")
-        viewer.tab_to(page, apply)
+        viewer.tab_to(page, apply, most=250)
         page.keyboard.press("Enter")
     else:
         checked.select_option("clear")

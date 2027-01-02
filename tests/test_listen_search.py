@@ -771,7 +771,11 @@ def test_radio_near_misses_stay_out_of_projections(postgres, tmp_path, monkeypat
             [partial] = [event for event in events if "partial_decode" in event[1]]
             listen_store.write(db, run, tmp_path, [partial])
         [(text, raw)] = db.execute("SELECT count(text),count(raw) FROM messages").fetchall()
-        assert (text, raw) == (0, 0)
+        # #1643 AC3: only the AX.25 clear frame_hex is kept in raw; text stays out.
+        assert (text, raw) == (0, 1)
+        assert [
+            row[0] for row in db.execute("SELECT protocol FROM messages WHERE raw IS NOT NULL")
+        ] == ["ax25"]
     assert cli.main(["listen", "sync", "--dsn-file", str(dsn), "--database", str(path)]) == 0
     rows = pg.execute("""SELECT checked::text,kind::text,fields->'partial_decode'->>'reason',
         fields->>'certainty' FROM radio.event ORDER BY checked::text""").fetchall()
@@ -1270,3 +1274,26 @@ def test_embedding_scan_is_bounded(postgres, tmp_path, monkeypatch, capsys):
     fetched.clear()
     listen_embed.embed(pg, options, True)
     assert sum(fetched) == 0 and len(sent) == 129
+
+
+def test_mixed_mib_and_sib1_cells_keep_sib1_check():
+    from airsweeper.listen_search import _broadcast_check
+
+    fields = {
+        "metadata_only": True,
+        "decoder": "metadata-lte",
+        "classification": "broadcast",
+        "facts": {
+            "transmitters": [
+                {"pci": 1, "sib1": "no checked SIB1"},
+                {"pci": 2, "plmn": "00101", "plmns": ["00101"], "tac": 3, "cell_id": 7},
+            ]
+        },
+    }
+    assert _broadcast_check("lte", fields) == "LTE PBCH CRC and SIB1 transport CRC"
+    fields["decoder"] = "metadata-nr"
+    assert _broadcast_check("nr", fields) == "NR PBCH CRC and SIB1 transport CRC"
+    fields["facts"]["transmitters"] = [{"pci": 1, "sib1": "no checked SIB1"}]
+    assert _broadcast_check("nr", fields) == "NR PBCH CRC"
+    fields["decoder"] = "metadata-lte"
+    assert _broadcast_check("lte", fields) == "LTE PBCH CRC"

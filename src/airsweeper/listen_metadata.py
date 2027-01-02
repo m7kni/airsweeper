@@ -97,6 +97,10 @@ def _parties(data, protocol, kind):
             yield from party("destination", family + "-radio", "receiver")
     elif mode in ("pocsag", "flex"):
         yield from party("address", mode, "receiver")
+    elif mode == "ermes":
+        for value in data.get("addresses", ()):
+            if type(value) is int and value >= 0:
+                yield {"scheme": "ermes", "role": "receiver", "value": str(value)}
     elif mode == "ysf" and kind == "positions":
         # A checked source callsign and radio ID name the same sender in
         # different schemes. Keep both; owner ranking prefers the callsign.
@@ -179,7 +183,7 @@ _PARTIAL_KEYS = {
 }
 
 
-def _validate_content(value: object) -> None:
+def _validate_content(value: object, *, allow_hex: bool = False) -> None:
     if isinstance(value, dict):
         if (
             value.keys()
@@ -202,14 +206,17 @@ def _validate_content(value: object) -> None:
             or value.get("security_mode")
             or value.get("air_interface_encryption")
             or value.get("certainty", "measured") not in ("unknown", "likely", "measured")
-            or any(not isinstance(k, str) or k.endswith("_hex") for k in value)
+            or any(
+                not isinstance(k, str) or k == "frame_hex" or (k.endswith("_hex") and not allow_hex)
+                for k in value
+            )
         ):
             raise ValueError("invalid partial content")
         for item in value.values():
-            _validate_content(item)
+            _validate_content(item, allow_hex=allow_hex)
     elif isinstance(value, list | tuple):
         for item in value:
-            _validate_content(item)
+            _validate_content(item, allow_hex=allow_hex)
 
 
 def partial_packet(fields: dict, reason: str) -> dict:
@@ -270,7 +277,9 @@ def partial_event(row: dict, kind: str = "messages", *, columns: dict | None = N
         if not isinstance(raw, str) or not re.fullmatch(r"[0-9a-fA-F]+", raw) or len(raw) % 2:
             raise ValueError("invalid partial frame")
         frame = raw.lower()
-    _validate_content({key: value for key, value in data.items() if key != "frame_hex"})
+    _validate_content(
+        {key: value for key, value in data.items() if key != "frame_hex"}, allow_hex=True
+    )
     # The loader maps integer 0 to failed. A JSON boolean false would instead
     # become none. Never let inconsistent columns create unmarked projections.
     if columns is not None and (

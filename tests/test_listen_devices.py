@@ -165,10 +165,8 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         assert "rfpi" in fields[0] and "pari" in fields[0] and "fpn" in fields[0]
     elif mode == "ermes":
         assert fields[0]["addresses"] == [0x12345] and len(fields[0]["messages"]) == 1
-    # A successful wire check does not prove the recording-level noise bound.
-    assert all(row["certainty"] == "measured" for row in fields), (
-        "checked clear broadcasts must stay measured"
-    )
+    # A short recording passes the analytical noise bound, promoting checked frames.
+    assert all(row["certainty"] == "decoded" for row in fields)
 
     requests = parse([f"{hz}:{width}:packet-{mode}"])
     for retain in (False, True):
@@ -178,7 +176,7 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
         [result] = rows.values()
         assert (result.state, result.certainty, result.frames) == (
             "found",
-            Certainty.MEASURED,
+            Certainty.DECODED,
             count,
         )
         if not retain:
@@ -186,7 +184,7 @@ def test_clear_broadcast_private_store_and_harvest(tmp_path, mode):
             continue
         events = [item for kind, item in result.output if kind == "messages"]
         assert len(events) == count
-        assert all(item["passed"] and item["certainty"] == "measured" for item in events)
+        assert all(item["passed"] and item["certainty"] == "decoded" for item in events)
         actual = [item["decoded"] for item in events]
         assert sorted(json.dumps(row, sort_keys=True) for row in actual) == sorted(
             json.dumps(row, sort_keys=True) for row in fields
@@ -239,12 +237,10 @@ def test_clear_broadcast_harvest_certainty_across_cuts(tmp_path, first_all_check
             assert all((passed, check) == (1, "DECT A-field R-CRC") for passed, check, _ in frames)
             assert [event["decoded"]["multiframe_number"] for event in fields] == expected
             assert all(event["certainty"] == event["decoded"]["certainty"] for event in fields)
-            assert all(event["certainty"] == "measured" for event in fields), (
-                "checked clear broadcasts must stay measured"
-            )
+            assert all(event["certainty"] == "decoded" for event in fields)
         else:
             assert not frames
-        assert certainty == "measured", "checked clear broadcasts must stay measured"
+        assert certainty == "decoded"
 
 
 def test_802154_secured_frame_keeps_clear_header_without_raw_payload(tmp_path):

@@ -84,12 +84,14 @@ def _mdc(symbols):
         # RepeaterController names this as rekeying, not clear call signalling.
         if addressed and extra[0] == 0x86:
             return None
+        second_unit = int.from_bytes(extra[2:4])
+        fields.update(
+            second_opcode=extra[0],
+            second_argument=extra[1],
+            second_unit=second_unit,
+        )
         if addressed and (command := _MDC_DOUBLE_COMMANDS.get((extra[0], extra[1]))):
-            second_unit = int.from_bytes(extra[2:4])
             fields.update(
-                second_opcode=extra[0],
-                second_argument=extra[1],
-                second_unit=second_unit,
                 command=command,
                 source=second_unit,
                 destination=unit,
@@ -109,6 +111,70 @@ def _fleet_block(symbols, offset: int) -> bytes | None:
     return raw
 
 
+def _gps_bits(blocks):
+    """Read sdrtrunk LocationReport bit indexes from the checked 48-bit block fields."""
+    info = b"".join(block[:6] for block in blocks)
+    bits = "".join(f"{byte:08b}" for byte in info)
+
+    def at(index: int) -> int:
+        if not 0 <= index < len(bits):
+            raise IndexError("GPS field outside checked blocks")
+        return int(bits[index])
+
+    def get(first: int, last: int) -> int:
+        value = 0
+        for index in range(first, last + 1):
+            offset = index - 21
+            block, within = divmod(offset, 64)
+            if block >= len(blocks) or within >= 48:
+                raise IndexError("GPS field outside checked blocks")
+            value = value << 1 | at(block * 48 + within)
+        return value
+
+    def get_info(first: int, last: int) -> int:
+        value = 0
+        for index in range(first, last + 1):
+            value = value << 1 | at(index)
+        return value
+
+    return get, get_info
+
+
+def _gps(blocks):
+    """FleetSync 0xF4 GPS coordinates from the public LocationReport layout."""
+    get, get_info = _gps_bits(blocks)
+    lat_dm, lat_frac = get(221, 236), get(238, 251)
+    lon_dm = get(301, 316)
+    # Bits 237 and 317 are the skipped hemisphere indicators; the longitude
+    # fraction continues in the next block's info bits rather than its CRC.
+    lat_south = get(237, 237)
+    lon_west = get(317, 317)
+    lon_frac = get_info(233, 246)
+    lat_deg, lat_min = divmod(lat_dm, 100)
+    lon_deg, lon_min = divmod(lon_dm, 100)
+    if lat_deg > 90 or lat_min > 59 or lon_deg > 180 or lon_min > 59:
+        return None
+    latitude = lat_deg + lat_min / 60.0 + lat_frac / 600_000.0
+    longitude = lon_deg + lon_min / 60.0 + lon_frac / 600_000.0
+    if lat_south:
+        latitude = -latitude
+    if lon_west:
+        longitude = -longitude
+    result: dict[str, object] = {
+        "latitude": round(latitude, 7),
+        "longitude": round(longitude, 7),
+        "position_format": "fleetsync-gps",
+    }
+    speed = get(484, 491)
+    fractional = get(492, 499)
+    if speed != 0xFF:
+        result["speed_kmh"] = round(speed + fractional / 255.0, 2)
+    heading = get(353, 365)
+    if heading != 0xFFF:
+        result["course_deg"] = round(heading / 10.0, 1)
+    return result
+
+
 def _fleet(symbols):
     first = _fleet_block(symbols, 0)
     if first is None:
@@ -117,6 +183,7 @@ def _fleet(symbols):
     extended_fleet = bool(first[1] & 1)
     command = first[1] & 0xFE
     is_data = command == 0x42
+    is_gps = is_data and (first[0] & 0xFE) == 0xF4
     is_status = bool(first[1] & 0x40) and not (first[1] & 0x22)
     text: str | None = None
     destination_fleet: int | None = None
@@ -132,20 +199,24 @@ def _fleet(symbols):
             paylen = int.from_bytes(second[3:5])
             if paylen > _FLEET_MAX_PAYLOAD:
                 return None
-            data_blocks = (paylen + 5) // 6
-            payload = bytearray()
-            for index in range(data_blocks):
-                block = _fleet_block(symbols, 64 * (2 + index))
-                if block is None:
-                    return None
-                blocks.append(block)
-                payload.extend(block[5::-1])
-            # Subcommand 0xF4 carries GPS data whose byte order and coordinates
-            # are not settled in public sources; keep the checked blocks only.
-            if (first[0] & 0xFE) != 0xF4 and paylen:
-                raw_text = bytes(payload[:paylen])
-                if all(0x20 <= byte <= 0x7E for byte in raw_text):
-                    text = raw_text.decode("ascii")
+            if is_gps:
+                for index in range(2, 8):
+                    block = _fleet_block(symbols, 64 * index)
+                    if block is None:
+                        return None
+                    blocks.append(block)
+            else:
+                data_blocks = (paylen + 5) // 6
+                payload = bytearray()
+                for index in range(data_blocks):
+                    block = _fleet_block(symbols, 64 * (2 + index))
+                    if block is None:
+                        return None
+                    blocks.append(block)
+                    payload.extend(block[5::-1])
+                raw = bytes(payload[:paylen])
+                if paylen and all(0x20 <= byte <= 0x7E for byte in raw):
+                    text = raw.decode("ascii")
 
     pair = int.from_bytes(first[3:6])
     raw_all = b"".join(blocks)
@@ -162,6 +233,13 @@ def _fleet(symbols):
         fields["destination_fleet"] = destination_fleet
     if is_status:
         fields["status"] = first[0] >> 1
+    if is_data:
+        if is_gps:
+            fields["payload_hex"] = b"".join(block[:6] for block in blocks[1:]).hex()
+            if (gps := _gps(blocks)) is not None:
+                fields.update(gps)
+        elif paylen:
+            fields["payload_hex"] = raw.hex()
     if text is not None:
         fields["text"] = text
     return 64 * len(blocks), fields

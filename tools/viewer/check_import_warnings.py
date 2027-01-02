@@ -31,6 +31,8 @@ _LIKELY = CENTRE - 300_000
 _UNKNOWN = CENTRE - 200_000
 _DISPUTED = CENTRE - 400_000
 _CAPTURE_WARNING = "Capture clipped. This observation may be an overload product."
+_SIGNAL_WARNING = "Clipped capture only. This signal may be an overload product."
+_SIGNAL_LIST_WARNING = "Possible overload product"
 _WEAK_WARNING = "Disputed identification: 1"
 _PRIVATE = "fixture-private-text"
 
@@ -166,6 +168,8 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
         assert (signal["disputed"], signal["capped"], signal["hint"]) == (False, False, None), (
             "superseded observations changed the merged identification warnings"
         )
+        assert signal["possible_overload"] is True, "clipped-only signal lost its overload warning"
+    assert overload["possible_overload"] is False, "an overload signal must stay as it was"
     likely = next(s for s in signals if s["hz"] == _LIKELY)
     unknown = next(s for s in signals if s["hz"] == _UNKNOWN)
     disputed = next(s for s in signals if s["hz"] == _DISPUTED)
@@ -179,6 +183,7 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
     legacy = _get(viewer, legacy_url)
     assert legacy["visits"][0]["radio"] == "EX-A"
     assert not legacy["signal"]["disputed"]  # The old measured observation lost to decoded.
+    assert legacy["signal"]["possible_overload"] is False  # Older snapshots lack the flag.
     viewer.pg.execute(
         """UPDATE viewer_derived.sweep_observation SET detail=detail || '{"certainty":"decoded"}'
         WHERE sweep=%s AND signal=%s""",
@@ -243,6 +248,8 @@ def _check(page: Page, viewer: Viewer, keys: bool) -> None:
         assert "Disputed identification" not in text
         assert "An experimental detector limited" not in text
         assert "Possible type only" not in text
+    assert _SIGNAL_LIST_WARNING in table_text
+    assert _SIGNAL_WARNING in header_text
     assert any(o["detail"]["disputed"] and o["detail"]["capped"] for o in observations)
     assert any(o["detail"]["hint"] == "Bare carrier" for o in observations)
     assert "Confidence is limited to likely" in observation_text

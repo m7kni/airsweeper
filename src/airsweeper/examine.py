@@ -262,7 +262,11 @@ class Examiner:
                 continue
             wanted = tuple(c for c in found if detector.wants(c))
             subject = SliceSubject(
-                survey, wanted, self.reader, checkpoint=self._slice_checkpoint(detector)
+                survey,
+                wanted,
+                self.reader,
+                checkpoint=self._slice_checkpoint(detector),
+                all_candidates=tuple(found),
             )
             for finding in self.ask(detector, subject):
                 target = finding.evidence.candidate if finding.evidence else None
@@ -305,7 +309,7 @@ class Examiner:
         inside: set[int] = set()
         for c in found:
             for w, bursts in wide:
-                if c.id == w.id or c.width_hz >= 0.95 * w.width_hz:
+                if c.id == w.id:
                     continue
                 overlap = min(c.high_hz, w.high_hz) - max(c.low_hz, w.low_hz)
                 if (
@@ -314,8 +318,8 @@ class Examiner:
                     and overlap_s(c.spans, bursts)
                 ):
                     # Search can join a gap signal and a coincident fragment in one candidate.
-                    # Keep sustained unexplained activity, but allow a missed frame: long
-                    # recordings are only sampled for synchronisation.
+                    # Keep sustained unexplained activity, but allow a missed frame or a coarse
+                    # survey box around the owner's bursts.
                     if any(
                         s.seconds > max_missed and s.seconds - overlap_s((s,), bursts) > max_missed
                         for s in c.spans
@@ -525,7 +529,16 @@ class Examiner:
         inside = self._covered(found, findings, made.burst_row_s) | self._explained(
             found, findings, before_channels=True
         )
-        protected = {index for index, rows in findings.items() if self._own(rows)}
+        sidebands = {
+            index: level
+            for rows in findings.values()
+            for row in rows
+            if isinstance(row.evidence, Inventory)
+            for index, level in row.evidence.sidebands.items()
+        }
+        # Matched sidebands still get channel checks, so a stronger independent
+        # signal can prove itself before the reader sideband is hidden.
+        protected = {index for index, rows in findings.items() if self._own(rows)} | set(sidebands)
         inside |= candidates.companions(
             [c for c in found if c.id not in inside], made.burst_row_s, protected=protected
         )
@@ -601,12 +614,10 @@ class Examiner:
                 )
         inside |= self._explained(found, findings)
         inside |= self._paired_duplicates(found, findings, paired_checks, inside)
-        sidebands = {
-            index: level
-            for rows in findings.values()
-            for row in rows
-            if isinstance(row.evidence, Inventory)
-            for index, level in row.evidence.sidebands.items()
+        # A matched mirror of the reader modulation is a piece of the reader,
+        # unless channel checks or another detector proved it is its own signal.
+        inside |= {
+            c.id for c in found if c.id in sidebands and not self._own(findings.get(c.id, ()))
         }
         self.step("naming")
         observations = []

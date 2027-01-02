@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import Any, LiteralString, cast
 
 from airsweeper import listen_conversations
 
@@ -30,20 +30,172 @@ def too_short(row: dict[str, Any]) -> bool:
     return seconds is not None and seconds <= listen_conversations.SHORT_SECONDS
 
 
-# A decoded obfuscated, scrambled, RAS or default-key row is open over the air, not encrypted.
-WEAK = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}','')
-        IN ('obfuscated','scrambled')
-    OR coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}','')
-        IN ('default','published')
-    OR coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}','false')='true'
-    OR coalesce(e.fields->>'algorithm',e.fields#>>'{decoded,algorithm}','')
-        IN ('basic','Hytera basic'))"""
+# A decoded obfuscated, scrambled or default-key row is open over the air, not encrypted.
+# Access restriction is its own tier and never masks an independent protected indication.
+_ACCESS: LiteralString = """(coalesce(e.fields->>'access_restricted',e.fields#>>'{decoded,access_restricted}',e.fields#>>'{facts,access_restricted}','')='true'
+    OR coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='access_restricted')"""
+_DEFAULT_KEY: LiteralString = """(coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}',e.fields#>>'{facts,key_source}','') IN ('default','published')
+    OR coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}',e.fields#>>'{facts,default_key}','')='true'
+    OR coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='default_key')"""
+_SCRAMBLED: LiteralString = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='scrambled'
+    OR coalesce(e.fields->>'scrambled',e.fields#>>'{decoded,scrambled}',e.fields#>>'{facts,scrambled}','')='true')"""
+_OBFUSCATED: LiteralString = """(coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='obfuscated'
+    OR coalesce(e.fields->>'obfuscated',e.fields#>>'{decoded,obfuscated}',e.fields#>>'{facts,obfuscated}','')='true'
+    OR coalesce(e.fields->>'algorithm',e.fields#>>'{decoded,algorithm}',e.fields#>>'{facts,algorithm}','') IN ('basic','Hytera basic'))"""
+WEAK: LiteralString = f"({_DEFAULT_KEY} OR {_SCRAMBLED} OR {_OBFUSCATED})"
+# The M-Bus transport header marks protected readings independently of the link check.
+METER_PROTOCOLS = ("mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200")
+SECURED: LiteralString = f"""(coalesce(e.fields#>>'{{decoded,security_mode}}',
+    e.fields->>'security_mode','0') ~ '^[1-9][0-9]*$' AND NOT {WEAK})"""
+_METER_SECURED: LiteralString = f"""(e.protocol_id IN (SELECT id FROM radio.protocol WHERE name IN
+    ('mbus-2400','mbus-n-b','wmbus','wmbus-c','wmbus-t','wize-ld1200')) AND {SECURED})"""
 # A message can also have only a protected body. The fields of the decoder say so, and not the
 # column. Written so that the indexes of the search copy find such messages among millions.
-MARKED = f"""(e.encrypted OR (NOT {WEAK} AND (e.fields @> '{{"protected":true}}'
-    OR e.fields @> '{{"decoded":{{"protected":true}}}}')))"""
+MARKED: LiteralString = f"""(e.encrypted OR (NOT {WEAK} AND (e.fields @> '{{"protected":true}}'
+    OR e.fields @> '{{"decoded":{{"protected":true}}}}')) OR {_METER_SECURED})"""
 # For a statement with parameters, on event e and call c.
-ENCRYPTED = f"coalesce({MARKED} OR c.status LIKE 'encrypted%%',false)"
+ENCRYPTED: LiteralString = f"coalesce({MARKED} OR c.status LIKE 'encrypted%%',false)"
+
+# The six protection tiers, most protective first. A weak row stays open over the air.
+TIERS = ("clear", "default_key", "obfuscated", "scrambled", "access_restricted", "encrypted")
+
+
+def protection_sql(encrypted: str | None = None) -> LiteralString:
+    """SQL over event e classifying the row into one of TIERS."""
+    enc = MARKED if encrypted is None else f"coalesce({encrypted},false)"
+    return cast(
+        LiteralString,
+        f"""CASE WHEN {enc} THEN 'encrypted'
+    WHEN {_ACCESS} THEN 'access_restricted'
+    WHEN {_DEFAULT_KEY} THEN 'default_key'
+    WHEN {_SCRAMBLED} THEN 'scrambled'
+    WHEN {_OBFUSCATED} THEN 'obfuscated'
+    ELSE 'clear' END""",
+    )
+
+
+# A call can be encrypted by its status even when its event row has no encrypted flag.
+_CALL_ENCRYPTED = f"""coalesce((SELECT {ENCRYPTED} FROM (VALUES (1)) AS one
+    LEFT JOIN call c ON c.event_id=e.id),false)"""
+PROTECTION: LiteralString = protection_sql(_CALL_ENCRYPTED)
+KEY_SOURCE: LiteralString = """coalesce(nullif(coalesce(e.fields->>'key_source',e.fields#>>'{decoded,key_source}',e.fields#>>'{facts,key_source}',''),''),
+    CASE WHEN coalesce(e.fields->>'default_key',e.fields#>>'{decoded,default_key}',e.fields#>>'{facts,default_key}','')='true'
+    OR coalesce(e.fields->>'protection',e.fields#>>'{decoded,protection}',e.fields#>>'{facts,protection}','')='default_key'
+    THEN 'default' ELSE NULL END)"""
+# Clear outer header fields that a decoder may keep on an encrypted item.
+HEADER_KEYS = (
+    "source", "destination", "sender", "receiver", "target", "talkgroup", "group", "address",
+    "addresses", "parties", "command_class", "command", "message_name", "home", "routed",
+    "type", "subtype", "frame_type", "message_type", "call_type", "slot", "colour", "color",
+    "algorithm", "key_id", "key_source", "encryption_mode", "air_interface_encryption",
+    "protected_voice", "access_restricted", "access_label", "service_options", "cipher_type",
+    "security_mode", "manufacturer", "variant",
+)  # fmt: skip
+_PRESENT = " OR ".join(
+    f"(coalesce(e.fields ? '{name}',false) OR coalesce(e.fields->'decoded' ? '{name}',false)"
+    f" OR coalesce(e.fields->'facts' ? '{name}',false))"
+    for name in HEADER_KEYS
+)
+
+
+def header_only_sql(encrypted: str | None = None) -> LiteralString:
+    """SQL over event e: whether an encrypted item kept clear outer headers."""
+    enc = MARKED if encrypted is None else f"coalesce({encrypted},false)"
+    return cast(
+        LiteralString,
+        f"({enc} AND (coalesce(e.fields->>'header_only',e.fields#>>'{{decoded,header_only}}',"
+        f"e.fields#>>'{{facts,header_only}}','')='true' OR {_PRESENT}))",
+    )
+
+
+HEADER_ONLY: LiteralString = header_only_sql(_CALL_ENCRYPTED)
+
+
+def _levels(fields: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(fields, dict):
+        return ()
+    return tuple(
+        level
+        for level in (fields, fields.get("decoded"), fields.get("facts"))
+        if isinstance(level, dict)
+    )
+
+
+def _value(fields: Any, name: str) -> Any:
+    for level in _levels(fields):
+        value = level.get(name)
+        if value is not None:
+            return value
+    return None
+
+
+def _is_true(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.lower() == "true")
+
+
+def _weak_fields(fields: Any) -> bool:
+    return (
+        _value(fields, "key_source") in ("default", "published")
+        or _is_true(_value(fields, "default_key"))
+        or _value(fields, "protection") in ("default_key", "scrambled", "obfuscated")
+        or _is_true(_value(fields, "scrambled"))
+        or _is_true(_value(fields, "obfuscated"))
+        or _value(fields, "algorithm") in ("basic", "Hytera basic")
+    )
+
+
+def _protected(fields: Any) -> bool:
+    if not isinstance(fields, dict) or _weak_fields(fields):
+        return False
+    decoded = fields.get("decoded")
+    return fields.get("protected") is True or (
+        isinstance(decoded, dict) and decoded.get("protected") is True
+    )
+
+
+def protection(fields: Any, encrypted: bool = False) -> str:
+    """The protection tier of one item, matching protection_sql()."""
+    if encrypted or _protected(fields):
+        return "encrypted"
+    if _is_true(_value(fields, "access_restricted")) or (
+        _value(fields, "protection") == "access_restricted"
+    ):
+        return "access_restricted"
+    if (
+        _value(fields, "key_source") in ("default", "published")
+        or _is_true(_value(fields, "default_key"))
+        or _value(fields, "protection") == "default_key"
+    ):
+        return "default_key"
+    if _value(fields, "protection") == "scrambled" or _is_true(_value(fields, "scrambled")):
+        return "scrambled"
+    if (
+        _value(fields, "protection") == "obfuscated"
+        or _is_true(_value(fields, "obfuscated"))
+        or _value(fields, "algorithm") in ("basic", "Hytera basic")
+    ):
+        return "obfuscated"
+    return "clear"
+
+
+def header_only(fields: Any, encrypted: bool) -> bool:
+    """Whether an encrypted item kept clear outer headers, matching header_only_sql()."""
+    if not encrypted:
+        return False
+    if _is_true(_value(fields, "header_only")):
+        return True
+    return any(name in level for level in _levels(fields) for name in HEADER_KEYS)
+
+
+def key_source(fields: Any) -> str | None:
+    """The known key source of a weak-protected row, or None."""
+    value = _value(fields, "key_source")
+    if isinstance(value, str) and value:
+        return value
+    if _is_true(_value(fields, "default_key")) or _value(fields, "protection") == "default_key":
+        return "default"
+    return None
+
 
 # Fields of a decoder.
 FIELDS = frozenset(
@@ -60,8 +212,10 @@ FIELDS = frozenset(
     type subtype frame_type message_type call_type pdu_type slot_type kind mode protocol variant
     service service_options opcode function sap extended_sap packet_format blocks sequence priority
     emergency
-    encrypted protected cipher_type algorithm key_id encryption_mode air_interface_encryption
-    protection key_source default_key privacy_evidence access_restricted access_label
+    encrypted protected protected_voice body_encrypted cipher_type algorithm key_id
+    encryption_mode air_interface_encryption protection key_source default_key privacy_evidence
+    access_restricted access_label obfuscated scrambled whitened header_only command_class command
+    message_name home routed security_mode
     payload_state payload_skipped
     check passed checked certainty crc corrected_bits corrected_words phase_corrected_bits
     phase_corrected_words address_corrected payload_checked payload_crc_present
@@ -76,8 +230,8 @@ COLUMNS = FIELDS | {"t", "status", "signal_group", "group_note", "evidence"}
 # The parts of an item, as the panel and the export call them.
 PARTS = frozenset(
     """
-    key recording kind type type_title family encrypted reason state moved_to
-    time seconds freq_hz bandwidth_hz snr_db level_db frame_type checked sample_start
+    key recording kind type type_title family encrypted protection header_only key_source reason
+    state moved_to time seconds freq_hz bandwidth_hz snr_db level_db frame_type checked sample_start
     identities call conversation signal heard source decoder runs
     fields corrections tags favourite note
     """.split()  # noqa: SIM905
@@ -124,6 +278,54 @@ def call_metadata(row: dict[str, Any], protocol: str | None) -> dict[str, Any]:
         if row["encrypted"]
         else found
     )
+
+
+def _access_code(value: Any, limit: int) -> int | None:
+    if type(value) is int and 0 <= value <= limit:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,4}", value):
+        number = int(value)
+        if 0 <= number <= limit:
+            return number
+    return None
+
+
+def call_access(fields: Any) -> dict[str, Any]:
+    """Access codes and network identity from typed decoder fields, obeying field redaction."""
+    if not isinstance(fields, dict):
+        return {}
+    levels = [level for level in (fields, fields.get("decoded")) if isinstance(level, dict)]
+    found: dict[str, Any] = {}
+    for name, limit in (("ran", 1023), ("nac", 4095)):
+        for level in levels:
+            value = _access_code(level.get(name), limit)
+            if value is not None and shows((name,), value):
+                found[name] = value
+                break
+    for level in levels:
+        for name in ("network", "system"):
+            value = level.get(name)
+            if isinstance(value, str | int) and not isinstance(value, bool):
+                text = str(value).strip()
+                if text and len(text) <= 60 and shows((name,), text):
+                    found["network"] = text
+                    break
+        if "network" in found:
+            break
+    if "network" not in found:
+        for level in levels:
+            mcc, mnc = level.get("mcc"), level.get("mnc")
+            if all(isinstance(v, str | int) and not isinstance(v, bool) for v in (mcc, mnc)):
+                text = f"{mcc}:{mnc}"
+                if (
+                    len(text) <= 60
+                    and shows(("mcc",), mcc)
+                    and shows(("mnc",), mnc)
+                    and shows(("network",), text)
+                ):
+                    found["network"] = text
+                    break
+    return found
 
 
 def partial_decode(fields: Any, places: Sequence[str]) -> dict[str, Any] | None:

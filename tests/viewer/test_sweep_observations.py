@@ -302,3 +302,88 @@ def test_disputed_signal_rivals_named_on_list_and_history(
     assert legacy.get("rivals") == ["EX pulse"], (
         "an older snapshot must still name rivals at the winning rank"
     )
+
+
+def test_possible_overload_warning_only_when_every_hearing_clipped(
+    world: World, taxonomy: Taxonomy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(types, "load", lambda: taxonomy)
+    folder = Folder(world.folder / "clipped-only")
+    folder.make()
+    clipped_hz = CENTRE
+    mixed_hz = CENTRE + 20_000
+    clean_hz = CENTRE + 40_000
+    overload_hz = CENTRE + 60_000
+    clipped = heard(taxonomy, clipped_hz, ("invented-a", MEASURED, 0.9))
+    mixed = heard(taxonomy, mixed_hz, ("invented-a", MEASURED, 0.9))
+    clean = heard(taxonomy, clean_hz, ("invented-a", MEASURED, 0.9))
+    overload = heard(taxonomy, overload_hz, ("overload", MEASURED, 0.9))
+    with closing(Catalogue(folder.catalogue)) as catalogue:
+        visit(catalogue, 0, clipped, clip=0.02)
+        visit(catalogue, 1, clipped, clip=0.02)
+        visit(catalogue, 2, mixed, clip=0.02)
+        visit(catalogue, 3, mixed, clip=0.0)
+        visit(catalogue, 4, clean, clip=0.0)
+        visit(catalogue, 5, overload, clip=0.02)
+
+    expected = ((clipped_hz, True), (mixed_hz, False), (clean_hz, False), (overload_hz, False))
+    with TestClient(create_app(folder, Config()), base_url="http://localhost") as old:
+        local = {
+            row["centre_hz"]: row
+            for row in old.get("/api/signals").raise_for_status().json()["signals"]
+        }
+        for hz, wanted in expected:
+            assert local[hz].get("possible_overload") is wanted, (
+                f"local signal list at {hz} must carry possible_overload={wanted}"
+            )
+            detail = old.get(f"/api/signals/{local[hz]['id']}").raise_for_status().json()
+            assert detail.get("possible_overload") is wanted, (
+                f"local signal header at {hz} must carry possible_overload={wanted}"
+            )
+        local_obs = {
+            hz: old.get(f"/api/signals/{local[hz]['id']}").raise_for_status().json()["observations"]
+            for hz, _ in expected
+        }
+        assert [o["possible_overload"] for o in local_obs[clipped_hz]] == [True, True]
+        assert sorted(o["possible_overload"] for o in local_obs[mixed_hz]) == [False, True]
+        assert [o["possible_overload"] for o in local_obs[clean_hz]] == [False]
+        assert [o["possible_overload"] for o in local_obs[overload_hz]] == [False]
+
+    snapshot = import_sweep(world.pg, folder)
+    client = world.browser()
+    base = f"/api/v1/sweep/{snapshot}/signals"
+    viewer = {row["hz"]: row for row in client.get(base).raise_for_status().json()["signals"]}
+    for hz, wanted in expected:
+        assert viewer[hz].get("possible_overload") is wanted, (
+            f"viewer signal list at {hz} must carry possible_overload={wanted}"
+        )
+        history = client.get(f"{base}/{viewer[hz]['key']}").raise_for_status().json()["signal"]
+        assert history.get("possible_overload") is wanted, (
+            f"viewer signal header at {hz} must carry possible_overload={wanted}"
+        )
+    viewer_obs = {
+        hz: client.get(f"{base}/{viewer[hz]['key']}/observations")
+        .raise_for_status()
+        .json()["observations"]
+        for hz, _ in expected
+    }
+    assert [o["detail"]["possible_overload"] for o in viewer_obs[clipped_hz]] == [True, True]
+    assert sorted(o["detail"]["possible_overload"] for o in viewer_obs[mixed_hz]) == [
+        False,
+        True,
+    ]
+    assert [o["detail"]["possible_overload"] for o in viewer_obs[clean_hz]] == [False]
+    assert [o["detail"]["possible_overload"] for o in viewer_obs[overload_hz]] == [False]
+
+    world.pg.execute(
+        """UPDATE viewer_derived.sweep_observation SET detail=detail - 'possible_overload'
+        WHERE sweep=%s AND signal=%s""",
+        (snapshot, viewer[clipped_hz]["key"]),
+    )
+    legacy = client.get(f"{base}/{viewer[clipped_hz]['key']}").raise_for_status().json()["signal"]
+    assert legacy.get("possible_overload") is False, "older snapshots without the flag stay quiet"
+    fill(world.pg)
+    old_signal = (
+        client.get(f"/api/v1/sweep/{SNAPSHOT}/signals/{PAGER}").raise_for_status().json()["signal"]
+    )
+    assert old_signal.get("possible_overload") is False, "older snapshot fixture stays quiet"

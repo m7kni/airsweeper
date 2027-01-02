@@ -8,7 +8,8 @@ and Address Partition Terminator (0x24E188E4, coset syndrome 0x9BB at distance
 and Message Delimiter (0x3579FBBB, same coset 0x9BB, distance 14 from APT),
 and the 36-bit fixed message header.
 
-Checked batches stay measured without a recording-level noise bound.
+A recording-level noise bound promotes a checked batch to decoded only when
+the whole recording's false-pass probability stays below one in a million.
 """
 
 from itertools import combinations
@@ -17,12 +18,12 @@ import numpy as np
 
 from airsweeper.channel import Channel
 from airsweeper.detectors.paging import Ermes, _Frequency
+from airsweeper.listen_noise import label
 from airsweeper.model import Candidate, Span
 
 NAME = "ermes"
-VERSION = 3
+VERSION = 5
 MODES = ("ermes",)
-RATE = 50_000
 _BAUD = Ermes.BAUD
 _SYNC = np.array([int(x) * 3 for x in Ermes.START], dtype=np.uint8)
 _GRAY = np.array([0, 1, 3, 2], dtype=np.uint8)
@@ -32,6 +33,9 @@ _WEIGHTS = 1 << np.arange(29, -1, -1)
 _APT = 0x24E188E4
 _MD = 0x3579FBBB
 _CATEGORIES = ("tone", "numeric", "alphanumeric", "transparent")
+# ETS 300 133-4 message body alphabets: 4-bit numeric and 7-bit alphanumeric.
+_NUMERIC = "0123456789/ U-.%"
+_ALPHA = "@?$??????? ?? ??            ????"
 
 
 def _syndrome(word: int) -> int:
@@ -141,6 +145,26 @@ def _parse_address_partition(words: list[int]) -> tuple[int, list[int], int, int
     return None
 
 
+def _message_text(words: list[int], category: str) -> str | None:
+    bits = "".join(f"{word:018b}" for word in words[2:])
+    if category == "numeric":
+        width, table = 4, _NUMERIC
+    elif category == "alphanumeric":
+        width, table = 7, None
+    else:
+        return None
+    chars = []
+    for start in range(0, len(bits) - width + 1, width):
+        value = int(bits[start : start + width], 2)
+        if table is not None:
+            chars.append(table[value])
+        elif value < len(_ALPHA):
+            chars.append(_ALPHA[value])
+        else:
+            chars.append(chr(value))
+    return "".join(chars)
+
+
 def _parse_message_frame(words: list[int]) -> dict:
     # ETS 300 133-4 clause 6.5.1: 36-bit fixed message header (MSB first).
     header = (words[0] << 18) | words[1]
@@ -160,9 +184,12 @@ def _parse_message_frame(words: list[int]) -> dict:
         "frame_hex": _pack_18(words),
     }
     if not additional_info:
-        item["category"] = _CATEGORIES[(vif >> 4) & 3]
+        category = _CATEGORIES[(vif >> 4) & 3]
+        item["category"] = category
         item["urgent"] = bool((vif >> 3) & 1)
         item["alert"] = vif & 7
+        if (text := _message_text(words, category)) is not None:
+            item["text"] = text
     else:
         item["ait"] = (vif >> 4) & 7
         item["ain"] = vif & 0xF
@@ -205,12 +232,20 @@ def _parse_message_partition(bits) -> tuple[int, int, list[dict], int]:
     return blocks, delimiters, messages, corrected
 
 
-def read(iq, rate, mode):
+def read(iq, rate, mode, context=None):
     """Read checked ERMES system information and address/message framing."""
     if mode not in MODES or rate < 16_000:
         raise ValueError("expected ERMES at 16 kS/s or more")
     x = np.asarray(iq, dtype=np.complex64)
     seconds = len(x) / rate
+    # The batch BCH checks, fixed message header and delimiters are counted
+    # conservatively as 48 effective bits over the whole recording.
+    certainty = label(
+        context,
+        seconds=seconds,
+        bits=48.0,
+        trials_per_second=50_000.0,
+    )
     if seconds < 75 / _BAUD:
         return
     subject = Channel(Candidate(-1, -6500, 6500, 0, 0, 0, 0, ()), rate, x, (Span(0, seconds),), 0)
@@ -267,4 +302,8 @@ def read(iq, rate, mode):
                     row["corrected_bits"] += msg_err
                 if messages:
                     row["messages"] = messages
+                    text = " ".join(m["text"] for m in messages if m.get("text")).strip()
+                    if text:
+                        row["text"] = text
+        row["certainty"] = certainty
         yield (hit.at - symbol / 2) / rate, "ERMES BCH(30,18)", row

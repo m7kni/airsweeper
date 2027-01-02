@@ -116,3 +116,148 @@ def test_packet_sorted_pages_hold_their_place(world: World, sort: str) -> None:
         ]
     if sort == "strongest":
         assert [r["snr_db"] for r in rows] == [15] + [5] * 62 + [-1, None]
+
+
+def test_packet_summary_and_extra_filters(world: World) -> None:
+    rec = data.Recording("packet-summary", "EX-Summary", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard(
+        "meshtastic", 1, snr_db=14,
+        decoded={
+            "type": "PHY frame", "source": "EX-MS1", "destination": "EX-MS2",
+            "portnum": 3, "hop_limit": 2, "text": "Example mesh text",
+            "frame_hex": "aabbcc",
+        },
+        parties=[
+            {"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"},
+            {"scheme": "meshtastic", "value": "EX-MS2", "role": "receiver"},
+        ],
+        measurements=[{"name": "temperature_C", "unit": "°C", "value": 21.5}],
+    )  # fmt: skip
+    rec.heard(
+        "ramses2", 2, snr_db=8,
+        decoded={"opcode": "02", "addresses": ["EX-A"], "variant": "sum-zero"},
+        parties=[{"scheme": "ramses2", "value": "EX-A", "role": "address-0"}],
+        measurements=[{"name": "temperature_C", "unit": "°C", "value": 21.5}],
+    )  # fmt: skip
+    rec.heard(
+        "zwave", 3, snr_db=20,
+        decoded={"home": "01020304", "source": 1, "destination": 5, "command_class": 0x25},
+        parties=[{"scheme": "zwave", "value": "01020304/1", "role": "sender"}],
+    )  # fmt: skip
+    rec.heard("meshtastic", 4, decoded={"protected": True})
+    load(world, rec)
+    client = world.browser()
+
+    mesh = next(row for row in ask(client, type="meshtastic")["items"] if not row["encrypted"])
+    summary = {part["label"]: part["value"] for part in mesh["summary"]}
+    assert summary["From"] == "EX-MS1" and summary["To"] == "EX-MS2"
+    assert summary["Text"] == "Example mesh text"
+    sealed = next(row for row in ask(client, type="meshtastic")["items"] if row["encrypted"])
+    assert sealed["summary"] == []
+    ram = ask(client, type="ramses2")["items"][0]
+    assert {part["label"]: part["value"] for part in ram["summary"]}["Opcode"] == "02"
+    assert any(part["label"] == "Temperature C" for part in ram["summary"])
+
+    assert [r["key"] for r in ask(client, q="Example mesh")["items"]] == [mesh["key"]]
+    assert [r["key"] for r in ask(client, id="EX-MS1")["items"]] == [mesh["key"]]
+    assert [r["key"] for r in ask(client, id="meshtastic::EX-MS1")["items"]] == [mesh["key"]]
+    zwave = ask(client, type="zwave")["items"][0]
+    assert [r["key"] for r in ask(client, snr_min="19")["items"]] == [zwave["key"]]
+    assert [r["key"] for r in ask(client, **{"field.opcode": "02"})["items"]] == [ram["key"]]
+    assert [r["key"] for r in ask(client, **{"field.portnum": "3"})["items"]] == [mesh["key"]]
+    assert [r["key"] for r in ask(client, **{"field.hop_limit>=": "2"})["items"]] == [mesh["key"]]
+    assert ask(client, True, q="Example mesh") == {"count": 1, "complete": True}
+    assert ask(client, True, snr_min="19")["count"] == 1
+    assert client.get("/api/v1/packets", params={"snr_min": "nan"}).status_code == 400
+    assert client.get("/api/v1/packets", params={"field.bad name": "1"}).status_code == 400
+
+
+def test_zero_minimum_snr_filters_count_and_binds_cursor(world: World) -> None:
+    rec = data.Recording("packet-snr-zero", "EX-Snr", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard("ax25", 1, snr_db=-3, decoded={"address": "EX-Below"})
+    rec.heard("ax25", 2, decoded={"address": "EX-Missing"})
+    rec.heard("ax25", 3, snr_db=0, decoded={"address": "EX-Zero"})
+    for index in range(60):
+        rec.heard("ax25", 4, snr_db=5, event_index=index, decoded={"address": f"EX-Pos-{index}"})
+    load(world, rec)
+    client = world.browser()
+
+    assert ask(client, True, type="ax25", snr_min="0") == {"count": 61, "complete": True}
+    first = ask(client, type="ax25", snr_min="0")
+    assert len(first["items"]) == 60 and first["after"]
+    second = ask(client, type="ax25", snr_min="0", after=first["after"])
+    rows = first["items"] + second["items"]
+    assert len(rows) == 61 and second["after"] is None
+    assert {row["address"] for row in rows} == {"EX-Zero", *(f"EX-Pos-{i}" for i in range(60))}
+    assert all(row["snr_db"] >= 0 for row in rows)
+
+    for changed in ({}, {"snr_min": "1"}):
+        reply = client.get(
+            "/api/v1/packets",
+            params={"type": "ax25", "after": first["after"], **changed},
+        )
+        assert reply.status_code == 410, "Newest-first cursor ignored a changed zero SNR filter"
+
+
+def test_packet_identity_scheme_restricts_field_fallbacks(world: World) -> None:
+    rec = data.Recording("packet-identity", "EX-Identity", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard(
+        "meshtastic", 1, snr_db=10,
+        decoded={"type": "PHY frame", "source": "EX-MS1"},
+        parties=[{"scheme": "meshtastic", "value": "EX-MS1", "role": "sender"}],
+    )  # fmt: skip
+    rec.heard("aprs", 2, snr_db=11, decoded={"source": "EX-MS1"})
+    load(world, rec)
+    client = world.browser()
+
+    mesh = ask(client, type="meshtastic")["items"][0]
+    aprs = ask(client, type="aprs")["items"][0]
+    assert ask(client, True, id="meshtastic::EX-MS1") == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, id="meshtastic::EX-MS1")["items"]] == [mesh["key"]]
+    assert {r["key"] for r in ask(client, id="EX-MS1")["items"]} == {
+        mesh["key"],
+        aprs["key"],
+    }
+    assert ask(client, True, id="EX-MS1") == {"count": 2, "complete": True}
+
+
+def test_packet_identity_network_restricts_party_lookup(world: World) -> None:
+    rec = data.Recording("packet-network", "EX-Network", data.EMPTY_HOUR, data.SENSOR)
+    for second, network, snr in ((1, "EX-NET-A", 10), (2, "EX-NET-B", 11)):
+        rec.heard(
+            "meshtastic", second, snr_db=snr,
+            decoded={"type": "PHY frame", "source": "EX-MS1", "network": network},
+            parties=[{"scheme": "meshtastic", "network": network, "value": "EX-MS1", "role": "sender"}],
+        )  # fmt: skip
+    load(world, rec)
+    client = world.browser()
+
+    a = ask(client, id="meshtastic:EX-NET-A:EX-MS1")
+    b = ask(client, id="meshtastic:EX-NET-B:EX-MS1")
+    assert [row["snr_db"] for row in a["items"]] == [10]
+    assert [row["snr_db"] for row in b["items"]] == [11]
+    assert ask(client, True, id="meshtastic:EX-NET-A:EX-MS1") == {"count": 1, "complete": True}
+    assert ask(client, True, id="meshtastic:EX-NET-B:EX-MS1") == {"count": 1, "complete": True}
+    assert ask(client, id="meshtastic:EX-NET-C:EX-MS1")["items"] == []
+    assert ask(client, True, id="meshtastic:EX-NET-C:EX-MS1") == {"count": 0, "complete": True}
+    for identity in ("meshtastic::EX-MS1", "EX-MS1"):
+        assert {row["snr_db"] for row in ask(client, id=identity)["items"]} == {10, 11}
+        assert ask(client, True, id=identity) == {"count": 2, "complete": True}
+
+
+def test_packet_field_equality_matches_array_members(world: World) -> None:
+    rec = data.Recording("packet-field-array", "EX-Array", data.EMPTY_HOUR, data.SENSOR)
+    rec.heard(
+        "ramses2", 1, snr_db=8,
+        decoded={"opcode": "02", "addresses": ["EX-A", "EX-B"], "variant": "sum-zero"},
+    )  # fmt: skip
+    rec.heard("zwave", 2, snr_db=9, decoded={"home": "01020304", "source": 1})
+    load(world, rec)
+    client = world.browser()
+
+    ram = ask(client, type="ramses2")["items"][0]
+    zwave = ask(client, type="zwave")["items"][0]
+    assert ask(client, True, **{"field.addresses": "EX-A"}) == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, **{"field.addresses": "EX-A"})["items"]] == [ram["key"]]
+    assert ask(client, True, **{"field.home": "01020304"}) == {"count": 1, "complete": True}
+    assert [r["key"] for r in ask(client, **{"field.home": "01020304"})["items"]] == [zwave["key"]]

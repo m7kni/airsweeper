@@ -15,7 +15,6 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import import_module
-from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -143,7 +142,7 @@ def reader_context(name: str) -> ReaderContext:
         return ReaderContext(
             amateur.HISTORY.get(mode, 0),
             amateur.RIGHT.get(mode, 0),
-            adjacent=mode in amateur.CALLS,
+            adjacent=mode in amateur.CALLS and mode != "broadcast-fm",
         )
     if name == "packet-dmr":
         from airsweeper.listen_dmr import DATA_LOOKAHEAD
@@ -391,8 +390,13 @@ def _scoped_inputs(name: str) -> set[str]:
             files.append(package / f"{family}.py")
         if name[7:] in OFFLINE_PACKET_RATES:
             files.append(package / "listen_bundled.py")
-        if name == "packet-inmarsat-aero-1200":
-            files.append(package / "listen_aero.py")
+        if name[7:] in {
+            "inmarsat-aero-600",
+            "inmarsat-aero-1200",
+            "inmarsat-aero-10500",
+            "inmarsat-aero-8400",
+        }:
+            files.extend((package / "listen_aero.py", package / "listen_acars_apps.py"))
         # Follow the active mode, not every import in a multi-mode reader.
         # For example, X3D shares the home reader but uses the external sensor path.
         if name == "packet-slotted-fsk":
@@ -669,6 +673,18 @@ class Work:
         return self.staged or self.path
 
 
+_MEASURED_CERTAINTIES = frozenset({"measured", "uncertain", "unknown", "likely"})
+
+
+def _decoded_frame(kind: str, item: dict) -> bool:
+    """Whether one reader event is a verified frame rather than a measurement."""
+    return (
+        kind != "observations"
+        and "partial_decode" not in item
+        and item.get("certainty") not in _MEASURED_CERTAINTIES
+    )
+
+
 class PacketOverlap:
     """Match checked packets one-to-one in consecutive cuts of one request."""
 
@@ -688,7 +704,7 @@ class PacketOverlap:
         from airsweeper.listen_metadata import packet_identity
 
         current = defaultdict(list)
-        for _, item in reports:
+        for kind, item in reports:
             if not item.get("passed"):
                 continue
             mode = item.get("mode", self.mode)
@@ -698,30 +714,35 @@ class PacketOverlap:
                 else identities.get(id(item))
             )
             if key is not None:
-                current[key].append(item)
+                current[key].append((kind, item))
 
         before, end = self.bounds
         if self.row is not None and before < first <= end:
             # Sort only the two active cuts. The linear merge examines each
             # onset once and never matches two events from the same cut.
-            at = itemgetter("sample_offset")
+
+            def offset(entry):
+                return entry[1]["sample_offset"]
+
             for key in self.previous.keys() & current.keys():
-                earlier = iter(sorted(self.previous[key], key=at))
+                earlier = iter(sorted(self.previous[key], key=offset))
                 prior = next(earlier, None)
-                for item in sorted(current[key], key=at):
-                    sample = at(item)
+                for entry in sorted(current[key], key=offset):
+                    sample = offset(entry)
                     if sample >= end + self.tolerance:
                         break
-                    while prior is not None and sample - at(prior) >= self.tolerance:
+                    while prior is not None and sample - offset(prior) >= self.tolerance:
                         prior = next(earlier, None)
                     if prior is None:
                         break
-                    if abs(sample - at(prior)) < self.tolerance:
+                    if abs(sample - offset(prior)) < self.tolerance:
                         if retain:
                             # As with stored observation conflicts, the later cut owns the row.
-                            prior["_packet_copy"] = True
+                            prior[1]["_packet_copy"] = True
                         self.row.frames -= 1
                         self.row.checked_words -= int(self.counted)
+                        if _decoded_frame(*prior) and _decoded_frame(*entry):
+                            self.row.good_frames -= 1
                         prior = next(earlier, None)
         self.bounds, self.row, self.counted = (first, stop), row, counted
         self.previous = current
@@ -736,6 +757,7 @@ class Result:
     certainty: Certainty = Certainty.UNKNOWN
     checked_words: int = 0
     frames: int = 0
+    good_frames: int = 0
     failures: int | None = None
     protocol: str = ""
     output: list[events.Event] = field(default_factory=list)
@@ -756,7 +778,7 @@ class Result:
         if evidence.certainty > self.certainty or not self.protocol:
             self.protocol = evidence.type
             self.certainty = evidence.certainty
-            self.checked_words = self.frames = 0
+            self.checked_words = self.frames = self.good_frames = 0
         if evidence.type == self.protocol and evidence.certainty == self.certainty:
             for attribute in ("checked_words", "frames"):
                 value = evidence.facts.get(attribute)
@@ -1367,11 +1389,11 @@ def _scan(
                 result.state = "found"
                 result.protocol = name[7:]
                 result.frames += len(out)
+                decoded = any(kind != "observations" for kind, _ in out)
+                result.good_frames += len(out) if decoded else 0
                 result.certainty = max(
                     result.certainty,
-                    Certainty.DECODED
-                    if any(kind != "observations" for kind, _ in out)
-                    else Certainty.MEASURED,
+                    Certainty.DECODED if decoded else Certainty.MEASURED,
                 )
                 result.attempts = [
                     (a, b, c, "found" if a <= first_sample < b else state)
@@ -1404,6 +1426,17 @@ def _scan(
             )
             probes = mobile.Probes(samples, meta.rate_hz)
 
+        attempted = Counter()
+        fallback = {}
+
+        def publish_mobile(req, cells, start, size):
+            broadcasts[req] = {
+                "transmitters": cells,
+                "search_start_s": start / meta.rate_hz,
+                "search_duration_s": size / meta.rate_hz,
+            }
+            searching.remove(req)
+
         def on_mobile(block):
             if not searching:
                 return
@@ -1416,13 +1449,17 @@ def _scan(
                             found[req.decoder] = mobile.search(iq, meta, None, req.decoder)
                         timings[req.decoder] += time.monotonic() - before
                     cells = mobile.in_tuning(found[req.decoder], req.tuning)
-                    if cells:
-                        broadcasts[req] = {
-                            "transmitters": cells,
-                            "search_start_s": start / meta.rate_hz,
-                            "search_duration_s": iq.size / meta.rate_hz,
-                        }
-                        searching.remove(req)
+                    attempted[req] += 1
+                    checked = any(cell.get("cell_id") is not None for cell in cells)
+                    if cells and (checked or req not in fallback):
+                        fallback[req] = (cells, start, iq.size)
+                    if checked:
+                        publish_mobile(req, cells, start, iq.size)
+                    elif attempted[req] >= probes.total:
+                        if req in fallback:
+                            publish_mobile(req, *fallback[req])
+                        elif req in searching:
+                            searching.remove(req)
 
         frames = source(
             work,
@@ -1894,17 +1931,19 @@ def _scan(
                             else name.removeprefix("packet-")
                         )
                         row.frames += len(accepted) if name == SENSOR else found
-                        row.certainty = (
-                            Certainty.MEASURED
-                            if row.protocol in events.ANALOGUE
-                            or isinstance(packet_history, ClockJoin)
-                            or all(
-                                k == "observations" or "partial_decode" in item for k, item in out
-                            )
-                            else Certainty.DECODED
+                        measured = row.protocol in events.ANALOGUE
+                        decoded_frames = (
+                            0
+                            if measured
+                            else sum(1 for kind, item in accepted if _decoded_frame(kind, item))
                         )
-                        if row.protocol in CLEAR_BROADCAST_RATES:
-                            row.certainty = Certainty.MEASURED
+                        row.good_frames += decoded_frames
+                        row.certainty = max(
+                            row.certainty,
+                            Certainty.MEASURED
+                            if measured or not decoded_frames
+                            else Certainty.DECODED,
+                        )
                     if work.retain:
                         events.annotate(
                             accepted, channel, name, build(name), first, stop, meta.rate_hz
@@ -2007,6 +2046,27 @@ def _scan(
             started = time.monotonic()
         for req, facts in broadcasts.items():
             declarations[req].update(classification="broadcast", facts=facts)
+            protocol = req.decoder.removeprefix("metadata-")
+            parties = []
+            for cell in facts.get("transmitters", []):
+                if not isinstance(cell, dict) or type(cell.get("cell_id")) is not int:
+                    continue
+                plmns = cell.get("plmns")
+                plmn = plmns[0] if isinstance(plmns, list) and plmns else cell.get("plmn")
+                if not isinstance(plmn, str):
+                    continue
+                tac = cell.get("tac")
+                value = (
+                    f"{plmn}/{tac}/{cell['cell_id']}"
+                    if type(tac) is int
+                    else f"{plmn}/{cell['cell_id']}"
+                )
+                if protocol == "lte":
+                    parties.append({"scheme": "lte-cell", "role": "sender", "value": value})
+                elif protocol == "nr":
+                    parties.append({"scheme": "nr-cell", "role": "sender", "value": value})
+            if parties:
+                declarations[req]["parties"] = parties
         for req, group in tracks.items():
             if req not in errors:
                 before = time.monotonic()
@@ -2049,7 +2109,7 @@ def _scan(
                 good[name] += (
                     sum(1 for _, r in row.output if r.get("passed") and r.get("check"))
                     if work.retain
-                    else (row.frames if row.certainty == Certainty.DECODED else 0)
+                    else row.good_frames
                 )
             elif row.certainty == Certainty.DECODED:
                 good[name] += row.checked_words or sum(

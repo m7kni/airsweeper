@@ -61,10 +61,14 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
     expect(filters).to_have_attribute("open", "")
     press(filters.locator("summary"))
 
-    press(panel.get_by_role("button", name="Next item"))
+    with page.expect_response(lambda reply: second in reply.url and reply.status == 200):
+        press(panel.get_by_role("button", name="Next item"))
     assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["item"] == [second]
-    press(panel.get_by_role("button", name="Previous item"))
+    with page.expect_response(lambda reply: first in reply.url and reply.status == 200):
+        press(panel.get_by_role("button", name="Previous item"))
     assert parse_qs(urlsplit(page.url).fragment.partition("?")[2])["item"] == [first]
+    # Wait for hashchange + draw() + item reply so #panel is not replaced mid-drag.
+    expect(panel.get_by_role("heading", level=2)).not_to_have_text("Details")
     resize = panel.get_by_role("separator", name="Resize details")
     resize.wait_for()
     if keys:
@@ -76,7 +80,7 @@ def triage(page: Page, viewer: Viewer, keys: bool) -> None:
         x, y = handle["x"] + handle["width"] / 2, handle["y"] + handle["height"] / 2
         page.mouse.move(x, y)
         page.mouse.down()
-        page.mouse.move(x - 40, y)
+        page.mouse.move(x - 40, y, steps=4)
         page.mouse.up()
     wider = panel.bounding_box()
     assert wider and wider["width"] > drawer["width"]

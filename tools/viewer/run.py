@@ -81,7 +81,7 @@ class Viewer:
     copies: Path | None = None  # the folder of cleaned sound, for a check that sets COPIES = True
     prepared: bool = False
 
-    def tab_to(self, page: Page, target: Locator, most: int = 100) -> None:
+    def tab_to(self, page: Page, target: Locator, most: int = 250) -> None:
         """Press Tab until the target has the focus, as someone without a mouse would."""
         for _ in range(most):
             page.keyboard.press("Tab")

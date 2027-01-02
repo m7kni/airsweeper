@@ -38,7 +38,7 @@ def test_lossless_seek_and_size(bits: int) -> None:
     assert size < plain
     start = process_time()
     for second in (2, 0, 1):
-        assert index.read_second(stream, second) == seconds[second]
+        assert b"".join(index.blocks(stream, second)) == seconds[second]
     decode_cpu = process_time() - start
     print(
         f"{bits} bits: plain {plain} B in {baseline_cpu:.6f} CPU s, "
@@ -48,10 +48,10 @@ def test_lossless_seek_and_size(bits: int) -> None:
     # Neither neighbouring frame is available. Seeking must not depend on decoding either.
     start_byte, end_byte = index.offsets[1:3]
     isolated = BytesIO(bytes(start_byte) + stream.getvalue()[start_byte:end_byte])
-    assert index.read_second(isolated, 1) == seconds[1]
+    assert b"".join(index.blocks(isolated, 1)) == seconds[1]
     isolated.truncate(end_byte - 1)
     with pytest.raises(ValueError, match="short read"):
-        index.read_second(isolated, 1)
+        b"".join(index.blocks(isolated, 1))
 
 
 @pytest.mark.parametrize("bits", [12, 14])
@@ -90,8 +90,8 @@ def test_export_seek_and_restore(tmp_path: Path, bits: int) -> None:
     with output.open("r+b") as stream:
         stream.write(bytes(4))
         index, _ = read_index(stream)
-        assert index.read_second(stream, 1) == raw[4 * rate : 8 * rate]
-        assert index.read_second(stream, 2) == raw[8 * rate :]
+        assert b"".join(index.blocks(stream, 1)) == raw[4 * rate : 8 * rate]
+        assert b"".join(index.blocks(stream, 2)) == raw[8 * rate :]
     assert main(args) != 0
     assert not meta_path(restored.recordings, "invented-2").exists()
     assert original.read_bytes() == before and data.read_bytes() == raw
@@ -106,7 +106,7 @@ def test_frame_streaming() -> None:
     raw = adc_noise(14, 300_003)
     stream = Chunked()
     index = write_frames(stream, raw, 1_000_000_000)
-    assert index.read_second(stream, 0) == raw
+    assert b"".join(index.blocks(stream, 0)) == raw
 
 
 def test_known_planes_and_short_tail() -> None:
@@ -115,10 +115,10 @@ def test_known_planes_and_short_tail() -> None:
     stream = BytesIO()
     index = write_frames(stream, raw, 5)
     assert zstd.decompress(stream.getvalue()) == b"\x40" + bytes(14) + b"\x02" + raw[-4:]
-    assert index.read_second(stream, 0) == raw
+    assert b"".join(index.blocks(stream, 0)) == raw
     for second in (-1, 1):
         with pytest.raises(IndexError):
-            index.read_second(stream, second)
+            b"".join(index.blocks(stream, second))
 
 
 @pytest.mark.parametrize(("size", "rate"), [(2, 1), (4, 0)])

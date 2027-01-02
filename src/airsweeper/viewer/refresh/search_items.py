@@ -38,8 +38,15 @@ _WORTH: LiteralString = f"""SELECT {_EVENT} FROM radio.recording r JOIN radio.ev
 _LABEL_KEYS: tuple[tuple[tuple[LiteralString, ...], LiteralString], ...] = (
     (("ads-b", "mode-s", "uat"), "callsign"),
     (("acars", "vdl2"), "callsign flight flight_id registration"),
+    (
+        ("inmarsat-aero-600", "inmarsat-aero-1200", "inmarsat-aero-10500", "inmarsat-aero-8400"),
+        "registration aircraft_address flight ground_station",
+    ),
     (("ais",), "callsign vessel_name"),
-    (("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"), "satellite station"),
+    (
+        ("lrpt", "hrpt", "orbcomm", "inmarsat-c", "iridium", "sat-telemetry"),
+        "satellite station mes_id_hex address_hex",
+    ),
     (("rds", "nav-ident", "navtex"), "station"),
     (("dab",), "station ensemble_label"),
 )

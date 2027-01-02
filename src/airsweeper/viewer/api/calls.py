@@ -56,12 +56,14 @@ _LINE = """SELECT call,copy_of,speaker,gap_seconds,row_number() OVER w AS n,coun
     WINDOW w AS (ORDER BY ordinal)"""
 _ALONE = """SELECT %(id)s::bigint AS call,NULL::bigint AS copy_of,NULL::text AS speaker,
     0::float8 AS gap_seconds,1::bigint AS n,1::bigint AS total,0::bigint AS copies,1 AS tunings,NULL::bigint AS before"""
-_CALLS = """WITH line AS ({line})
+_CALLS = (
+    """WITH line AS ({line})
     SELECT l.call AS id,l.copy_of AS original,l.tunings,c.audio_seconds,l.n,l.total,l.copies,l.gap_seconds,l.speaker,
         l.before IS NOT NULL AND l.before<>coalesce(l.copy_of,l.call) AS joined,
         o.event_key AS copy_of,e.event_key AS key,r.uid AS recording,e.t,e.seconds,e.freq_hz,
         p.name AS type,p.title,c.status,c.slot,c.colour,c.mp3 IS NOT NULL AS stored,
-        {encrypted} AS encrypted,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
+        {encrypted} AS encrypted,{protection} AS protection,{header_only} AS header_only,
+        {key_source} AS key_source,r.radio AS receiver,r.path,c.mp3,e.fields,c.restricted,c.historical_reason,
         (SELECT d.text FROM document d WHERE d.event_id=e.id AND d.part='transcript') AS joined_text,
         (SELECT jsonb_agg(jsonb_build_object('role',x.role,'scheme',q.scheme,'value',q.value,
             'network',q.network) ORDER BY x.role,q.scheme,q.value,q.network)
@@ -72,7 +74,11 @@ _CALLS = """WITH line AS ({line})
     LEFT JOIN LATERAL (SELECT event_key FROM event WHERE id=l.copy_of AND kind='call' OFFSET 0) o ON true
     WHERE l.n BETWEEN (SELECT n FROM line WHERE call=%(id)s)+%(low)s
         AND (SELECT n FROM line WHERE call=%(id)s)+%(high)s ORDER BY l.n""".replace(
-    "{encrypted}", content.ENCRYPTED
+        "{encrypted}", content.ENCRYPTED
+    )
+    .replace("{protection}", content.protection_sql(content.ENCRYPTED))
+    .replace("{header_only}", content.header_only_sql(content.ENCRYPTED))
+    .replace("{key_source}", content.KEY_SOURCE)
 )
 _HEARD = """SELECT v.event_id,v.model,v.version,v.state,v.text,v.segments,v.score,v.attempts,
         t.failure,v.run_started FROM call_transcript v
@@ -213,6 +219,10 @@ def _call(row: Row, uncertain: bool, readings: list[Row], named: dict[str, str])
     names_ = ("key", "copy_of", "seconds", "freq_hz", "type", "status", "slot", "colour")
     return {
         **{name: row[name] for name in (*names_, "receiver", "encrypted")},
+        "protection": row["protection"],
+        "header_only": bool(row["header_only"]),
+        **({"key_source": row["key_source"]} if row["key_source"] is not None else {}),
+        **content.call_access(row["fields"]),
         "recording": row["recording"].hex,
         "t": stamp(row["t"]),
         "title": row["title"] or title(row["type"]),
@@ -471,6 +481,50 @@ async def _people(conn: AsyncConnection, *, groups: bool, text: str = "") -> lis
     return found
 
 
+async def _filter_choices(conn: AsyncConnection) -> Row:
+    """Receivers, tags and access codes that calls have, busiest first."""
+    most = {"most": _CHOICES}
+    receivers = await _rows(
+        conn,
+        """SELECT r.radio AS receiver,count(*)::bigint AS calls FROM radio.event e
+        JOIN radio.recording r ON r.id=e.recording_id WHERE e.kind='call' AND r.radio<>''
+        GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+        most,
+    )
+    tags = (
+        await _rows(
+            conn,
+            """SELECT t.name AS tag,count(DISTINCT e.id)::bigint AS calls FROM viewer.item_tag t
+            JOIN radio.recording r ON r.uid=t.recording
+            JOIN radio.event e ON e.recording_id=r.id AND e.event_key=t.key AND e.kind='call'
+            GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+            most,
+        )
+        if await refresh.existing(conn, "viewer.item_tag")
+        else []
+    )
+    network = """coalesce(e.fields->>'network',e.fields#>>'{decoded,network}',
+        e.fields->>'system',e.fields#>>'{decoded,system}',
+        CASE WHEN coalesce(e.fields->>'mcc',e.fields#>>'{decoded,mcc}') IS NOT NULL
+            AND coalesce(e.fields->>'mnc',e.fields#>>'{decoded,mnc}') IS NOT NULL
+        THEN coalesce(e.fields->>'mcc',e.fields#>>'{decoded,mcc}')||':'||
+            coalesce(e.fields->>'mnc',e.fields#>>'{decoded,mnc}') END)"""
+    access: Row = {}
+    for name, expr in (
+        ("ran", "coalesce(e.fields->>'ran',e.fields#>>'{decoded,ran}')"),
+        ("nac", "coalesce(e.fields->>'nac',e.fields#>>'{decoded,nac}')"),
+        ("network", network),
+    ):
+        access[name] = await _rows(
+            conn,
+            f"""SELECT {expr} AS value,count(*)::bigint AS calls FROM radio.event e
+            WHERE e.kind='call' AND {expr} IS NOT NULL AND {expr}<>''
+            GROUP BY 1 ORDER BY 2 DESC,1 LIMIT %(most)s""",
+            most,
+        )
+    return {"receivers": receivers, "tags": tags, "access": access}
+
+
 async def choices(request: Request) -> JSONResponse:
     """List the types, talkgroups and radios of the calls, the busiest first.
 
@@ -494,6 +548,7 @@ async def choices(request: Request) -> JSONResponse:
                 {},
             )
             found["types"] = [one | {"title": title(one["type"])} for one in types]
+            found.update(await _filter_choices(conn))
     return JSONResponse(found)
 
 

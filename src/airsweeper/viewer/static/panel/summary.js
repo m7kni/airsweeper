@@ -4,7 +4,7 @@ import { inform } from "../core/dialog.js";
 import { h } from "../core/dom.js";
 import { copyText } from "../core/hex-inspector.js";
 import { roleHeading, statusName } from "../core/names.js";
-import { anchor, button, exactIdentity, note } from "../core/parts.js";
+import { anchor, button, exactIdentity, note, protectionBadge } from "../core/parts.js";
 import { channelWho, registerLookup } from "../core/suggestions.js";
 import { openItem } from "../core/router.js";
 import { date, full, time } from "../core/time.js";
@@ -15,6 +15,92 @@ import { about, callObservationParts, callParts, lines, words } from "./shared/i
 const KINDS = { __proto__: null, call: ["Call", "call"], message: ["Message", "msg"], frame: ["Control frame", "packet"], signal: ["Signal", "q"] };
 const FROM = ["sender", "source", "device"];
 const LONG = 90;
+const PROTOCOL_FIELDS = {
+  __proto__: null,
+  pocsag: [["address", "Address"], ["function", "Function"], ["speed", "Speed"]],
+  flex: [["address", "Address"], ["service", "Service"], ["speed", "Speed"]],
+  ermes: [["country_code", "Country"], ["operator_code", "Operator"], ["paging_area", "Paging area"], ["zone", "Zone"]],
+  tetra: [["source", "From"], ["destination", "To"], ["type", "Type"]],
+  dmr: [["source", "From"], ["destination", "To"], ["type", "Type"]],
+  "dmr-data": [["source", "From"], ["destination", "To"], ["type", "Type"]],
+  meshtastic: [["source", "From"], ["destination", "To"], ["portnum", "Port"], ["hop_limit", "Hops"]],
+  meshcore: [["source", "From"], ["destination", "To"], ["route_type", "Route"], ["payload_type", "Type"]],
+  aprs: [["source", "From"], ["destination", "To"], ["type", "Type"]],
+  acars: [["label", "Label"], ["mode", "Mode"], ["block_id", "Block"]],
+  navtex: [["b1_station", "Station"], ["b2_subject", "Subject"], ["serial", "Serial"]],
+  ramses2: [["opcode", "Opcode"], ["addresses", "Addresses"], ["variant", "Variant"]],
+  zwave: [["home", "Home"], ["source", "Source"], ["destination", "Destination"], ["command_class", "Class"]],
+  "knx-rf": [["source", "From"], ["destination", "To"], ["apci", "APCI"]],
+  enocean: [["eep", "EEP"], ["rorg", "RORG"], ["sender", "Sender"]],
+  e9ca: [["subtype", "Subtype"], ["counter", "Counter"], ["key_source", "Key"]],
+  x3d: [["action", "Action"], ["id", "ID"], ["model", "Model"]],
+  sigfox: [["device", "Device"], ["sequence", "Sequence"], ["frame_class", "Class"]],
+  "mains-energy": [["device_type", "Device"], ["voltage_v", "Voltage"], ["frequency_hz", "Frequency"]],
+  wmbus: [["manufacturer", "Manufacturer"], ["medium", "Medium"], ["address", "Address"]],
+  "wize-ld1200": [["length", "Length"]],
+  "ble-adv": [["pdu_type", "PDU"], ["adva", "Address"], ["local_name", "Name"], ["tx_power_dbm", "Power"]],
+  "sensor-rtl433": [["model", "Model"], ["id", "ID"], ["status", "Status"]],
+  "tyre-rtl433": [["model", "Model"], ["id", "ID"], ["status", "Status"]],
+  dect: [["rfpi", "RFPI"], ["ari_class", "Class"], ["arc", "ARC"]],
+  ieee802154: [["protocol", "Protocol"], ["network_name", "Network"], ["update_id", "Update"]],
+  "inmarsat-c": [["satellite", "Satellite"], ["station", "Station"], ["variant", "Variant"], ["network_version", "Network"]],
+  "inmarsat-aero-1200": [["signal_units", "Signal units"], ["variant", "Variant"]],
+  iridium: [["sv_id", "Satellite"], ["beam_id", "Beam"], ["slot", "Slot"], ["variant", "Variant"]],
+  orbcomm: [["variant", "Variant"], ["channel_hz", "Channel"], ["list_index", "List"]],
+  "sat-telemetry": [["octets", "Octets"], ["type", "Type"]],
+  dab: [["eid", "Ensemble"], ["ensemble_label", "Name"], ["service_labels", "Services"]],
+  rds: [["pi", "Programme"], ["ps", "Service"], ["pty", "Type"], ["station", "Station"]],
+  gsm: [["mcc", "MCC"], ["mnc", "MNC"], ["lac", "LAC"], ["cell_id", "Cell"]],
+  lte: [["pci", "PCI"], ["plmn", "PLMN"], ["tac", "TAC"], ["cell_id", "Cell"]],
+  nr: [["pci", "PCI"], ["plmn", "PLMN"], ["tac", "TAC"], ["cell_id", "Cell"]],
+};
+const TEXT_PROTOCOLS = new Set(["pocsag", "flex", "ermes", "tetra", "dmr", "dmr-data", "meshtastic", "meshcore", "aprs", "acars", "navtex", "inmarsat-c", "inmarsat-aero-1200", "rds", "dab"]);
+// Mirrors refresh/devices.py METERS and its wmbus meter scheme.
+const METER_PROTOCOLS = new Set(["mbus-2400", "mbus-n-b", "wmbus", "wmbus-c", "wmbus-t", "wize-ld1200"]);
+const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function protocolOf(found) {
+  return found.source?.find((part) => part.name === "type")?.value;
+}
+
+function meterDevice(found, device) {
+  return Boolean(device) && (device.scheme === "wmbus" || METER_PROTOCOLS.has(protocolOf(found)));
+}
+
+/** Decoder fields that the protocol card takes out of the ordinary fields list. */
+export function protocolParts(found, fields) {
+  const wanted = PROTOCOL_FIELDS[protocolOf(found)];
+  if (!wanted) return [];
+  const byName = new Map(fields.map((part) => [part.name, part]));
+  const limit = TEXT_PROTOCOLS.has(protocolOf(found)) ? 3 : 4;
+  const chosen = [];
+  for (const [name] of wanted) {
+    const part = byName.get(name);
+    if (part && !part.hidden) {
+      chosen.push(part);
+      if (chosen.length >= limit) break;
+    }
+  }
+  return chosen;
+}
+
+function protocolText(found) {
+  if (!TEXT_PROTOCOLS.has(protocolOf(found)) || found.encrypted) return null;
+  const text = found.texts?.find((one) => one.text)?.text?.trim();
+  if (!text) return null;
+  return text.length > LONG ? `${text.slice(0, LONG)}…` : text;
+}
+
+function readingCard(part) {
+  if (part.hidden) return h("li", { class: "card" }, h("dl", {}, h("div", {}, h("dt", {}, part.label), h("dd", {}, h("span", { class: "quiet" }, part.hidden)))));
+  const exact = words(part);
+  const value = Number(part.value);
+  const shown = Number.isFinite(value) ? NUMBER.format(value) : String(part.value);
+  const text = part.unit ? `${shown} ${part.unit}` : shown;
+  return h("li", { class: "card" }, h("dl", {}, h("div", {},
+    h("dt", {}, part.label),
+    h("dd", {}, text, text !== exact && h("span", { class: "quiet small" }, ` (${exact})`)))));
+}
 
 const PARTIAL = {
   __proto__: null,
@@ -101,9 +187,16 @@ export default {
     if (!found) return h("div", {}, choose(item, await ctx.load(`/items/${encodeURIComponent(item.key)}`, { recording: item.rec })));
     const { kind, encrypted, texts, transcripts, corrections, identities } = found;
     const { facts, fields, readings } = callParts(found);
+    const chosen = protocolParts(found, fields);
+    const preview = protocolText(found);
+    const device = identities.find((who) => ["device", "sender", "source", "address-0", "address-1", "address-2"].includes(who.role))
+      || (readings.length > 0 ? identities[0] : undefined);
     const hz = Number(found.heard.find((part) => part.name === "freq_hz")?.value);
     const type = found.source.find((part) => part.name === "type")?.value;
     ctx.moreActions(button("Copy permalink", () => copyLink(found), { cls: "small" }));
+    const tier = protectionBadge(found.protection || (encrypted ? "encrypted" : "clear"), {
+      headerOnly: found.header_only, keySource: found.key_source, detail: true,
+    });
     const targets = [];
     // registerLookup resolves the saved channel name before askName so guarded writes carry was.
     if (type && Number.isInteger(hz) && hz > 0 && hz <= 6e9) targets.push({ who: channelWho(type, hz), label: "channel" });
@@ -111,15 +204,19 @@ export default {
     if (group) targets.push({ who: group, label: "talkgroup" });
     else if (!targets.length && identities[0]) targets.push({ who: identities[0], label: "identity" });
     ctx.head({
-      icon: encrypted ? "lock" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
+      icon: encrypted ? "lock" : found.protection === "default_key" ? "key" : KINDS[kind]?.[1] || "q", dashed: kind === "signal",
       type: found.type, title: found.unconfirmed ? "Unconfirmed sensor report" : heading(found),
     });
     const body = h("div", {},
       found.unconfirmed && note("A short check alone cannot confirm this reading. It does not count as a checked result."),
       kind === "call" && h("h3", {}, "This call"),
       found.moved && note("A newer decoder gave this item a new key. This is where it is now."),
+      tier && h("div", { class: "acts" }, tier),
       found.partial_decode && partial(found.partial_decode),
       encrypted && note(found.reason),
+      (chosen.length > 0 || preview) && h("section", { class: "card", "aria-label": "Protocol summary" },
+        chosen.length > 0 && lines(chosen),
+        preview && h("p", { class: "text" }, preview)),
       lines(facts),
       kind === "call" && lines(callObservationParts(found.call_observation)),
       found.partial_decode && fields.length > 0 && lines(fields),
@@ -143,7 +240,9 @@ export default {
             favourite && "Favourite", note && "Note", ...tags].filter(Boolean).join(" · ");
           return h("li", {}, button(label, () => openItem({ key, rec: recording }), { cls: "link value" }));
         }))],
-      readings.length > 0 && [h("h3", {}, "Readings"), lines(readings)],
+      readings.length > 0 && [h("h3", {}, "Readings"),
+        device && anchor("Open device chart", link("devices", { tab: meterDevice(found, device) ? "meters" : undefined, filters: { device: device.id } }), { cls: "btn small" }),
+        h("ul", { class: "cards", "aria-label": "Readings" }, readings.map(readingCard))],
       found.position.length > 0 && [h("h3", {}, "Position"), lines(found.position)]);
     const jsonText = JSON.stringify(found, null, 2);
     const jsonView = h("pre", { class: "json-view", tabindex: "0", "aria-label": "Item JSON" });

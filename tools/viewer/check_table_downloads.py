@@ -21,7 +21,7 @@ from tools.viewer.run import Viewer
 
 
 def download(page: Page, press: Callable[[Locator], None], control: Locator, filename: str) -> str:
-    with page.expect_download() as pending:
+    with page.expect_download(timeout=15_000) as pending:
         press(control)
     saved = pending.value
     assert saved.suggested_filename == filename

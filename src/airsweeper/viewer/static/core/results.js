@@ -33,7 +33,7 @@ import { redraw } from "./focus.js";
 import { count, hz, mhz, seconds } from "./format.js";
 import { roleName, schemeName, statusName } from "./names.js";
 import { icon } from "./icons.js";
-import { anchor, badge, button, check, CHECKS, chip, field, note, partyChip } from "./parts.js";
+import { anchor, badge, button, check, CHECKS, chip, field, note, partyChip, PROTECTION_LABELS, protectionBadge } from "./parts.js";
 import { itemList, itemRow, table, tableRow } from "./rows.js";
 import { message } from "./states.js";
 import { SELECT_RESULT_KEY, singleKeysEnabled } from "./shortcuts.js";
@@ -47,7 +47,7 @@ const LOOK_AGAIN = 30_000; // for new arrivals
 const LISTS = {
   kind: "kinds", type: "types", check: "checks", receiver: "receivers", recording: "recordings",
   decoder: "decoders", frame: "frame_types", modulation: "modulations", signal_group: "signal_groups",
-  role: "roles", tag: "tags", has: "has",
+  role: "roles", tag: "tags", has: "has", protection: "protections",
 };
 const RANGES = { snr: "snr_db", level: "level_db", width: "width_hz", length: "seconds" };
 const SINGLES = ["from", "to", "message_group", "call_visibility"];
@@ -277,6 +277,9 @@ export function describe(name, value) {
   if (name === "field.status" && !/^\d+$/.test(value)) return statusName(value);
   if (name === "field.ctcss_hz") return `CTCSS tone: ${value} Hz`;
   if (name === "field.dcs_code") return `DCS code: ${value}`;
+  if (name === "field.ran") return `RAN: ${value}`;
+  if (name === "field.nac") return `NAC: ${value}`;
+  if (name === "field.network") return `Network: ${value}`;
   if (name === "audio_peak_min") return `Audio peak: at least ${value} dBFS`;
   if (name === "field.privacy_evidence") return `DMR privacy evidence: ${value}`;
   if (name === "kind") return KINDS[value] || value;
@@ -288,6 +291,7 @@ export function describe(name, value) {
   if (name === "has") return `Has: ${HAS[value] || value}`;
   if (name === "mode") return value === "fuzzy" ? "Fuzzy" : value;
   if (name === "encrypted") return FLAGS[value] ? "Encrypted" : "Not encrypted";
+  if (name === "protection") return `Protection: ${PROTECTION_LABELS[value] || value}`;
   if (name === "call_visibility") return value === "visible" ? "Without short and silent calls" : value === "hidden" ? "Hidden calls" : "All calls";
   if (name === "historical") return FLAGS[value] ? "Historical calls only" : "Any history";
   if (name === "routine") return FLAGS[value] ? "With routine frames" : "Without routine frames";
@@ -387,7 +391,9 @@ export function asRow(row, extra) {
       row.channel_name && h("span", { class: "channel-name" }, row.channel_name),
       row.suggestion && h("span", { class: "tag suggestion" }, possible(row.suggestion.label)),
       row.seconds !== null && seconds(row.seconds),
-      row.encrypted && "Encrypted",
+      protectionBadge(row.protection || (row.encrypted ? "encrypted" : "clear"), {
+        headerOnly: row.header_only, keySource: row.key_source,
+      }),
       (row.checked === "failed" || (row.checked === "none" && !row.unconfirmed && row.kind !== "call" && row.kind !== "signal")) && CHECKS[row.checked](),
       ...row.tags.map((tag) => chip(tag)),
       ...reasons(row),
@@ -435,6 +441,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  *   the list goes on after pause(), because that stopped the signal and all that was asked with it.
  * of: what the list holds, such as conversations. Without it, items.
  * decorate(element, items): add an indicator to a new row. pauseArrivals(): defer polling.
+ * followArrivals(): when true, new arrivals refresh the list and keep filters, selection and place.
  * sort: the order to pass to this list's page endpoint, if it offers a choice.
  * scope: a worklist that owns its request, response check, freeze body and matching playback.
  * It can supply an expiry action when reloading the same address cannot recover.
@@ -443,7 +450,7 @@ const COUNTS = (one, items = (n) => many(n, one)) => ({
  * stops on its own.
  */
 export function resultList(ctx, { fixed = {}, first, open, refused, answered, of = ITEMS, endpoint = of.path, grid, decorate, pauseArrivals,
-  sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
+  followArrivals, sort = ctx.address.screen === "search" ? ctx.address.sort : undefined, scope } = {}) {
   styles("screens/search.css");
   const ask = scope?.ask || question;
   const counts = COUNTS(of.one);
@@ -954,6 +961,12 @@ export function resultList(ctx, { fixed = {}, first, open, refused, answered, of
       let words = run.news;
       try {
         const { count: n, state } = await get(`${of.path}/arrivals`, { ...ask(filters), marker: run.reply.marker }, mine.signal);
+        if (mine.signal.aborted) return;
+        if (n && followArrivals?.()) {
+          restoring = place();
+          reload();
+          return;
+        }
         if (n) words = state === "exact" ? many(n, of.fresh) : `${count(n)}+ ${of.fresh[1]}`;
       } catch (error) {
         if (mine.signal.aborted || abandon(error)) return;

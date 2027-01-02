@@ -322,6 +322,43 @@ def test_fragmented_sds_window_boundary():
     assert not any(abs(pos - target) < rate // 4 for pos, _, _ in messages(shifted))
 
 
+def test_failed_bsch_partial_window_boundary():
+    # A failed BSCH block inside the 100 ms context around a four-second window
+    # boundary is visible to both windows; only the owning window may emit it.
+    iq = resample_poly(make_down(np.random.default_rng(8), 2), 2, 3)
+    at = next(at for at, f in blocks(iq) if f["type"] == "sync")
+    # Break the middle of the 60-symbol BSCH block before the sync training so
+    # the training still matches while the block fails its checksum.
+    iq[at + 40 : at + 120] = 0
+    rate = 48_000
+    for target in (4 * rate - 2400, 4 * rate + 2400):
+        shifted = np.pad(iq, (target - at, 0))
+        partials = [(pos, d) for pos, d in blocks(shifted, partials=True) if "partial_decode" in d]
+        assert [pos for pos, _ in partials] == [target], "duplicate partial across windows"
+        fields = partials[0][1]
+        assert fields["passed"] is False
+        assert fields["partial_decode"] == {
+            "reason": "check_failed",
+            "corrected": 0,
+            "fields": [
+                "type",
+                "variant",
+                "frame",
+                "multiframe",
+                "mcc",
+                "mnc",
+                "frame_hex",
+                "bytes",
+                "bytes_hex",
+                "frame_bits",
+            ],
+        }
+        decoded = fields["decoded"]
+        assert decoded["frame_bits"] == 120
+        assert len(decoded["bytes"]) == 10
+        assert decoded["frame_hex"] == decoded["bytes_hex"] and len(decoded["frame_hex"]) == 20
+
+
 def test_aach_three_uncertain_bits():
     from airsweeper.listen.tetra import _assign
     from airsweeper.synth.tetra import _scrambling, _turns

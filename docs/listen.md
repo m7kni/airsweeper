@@ -363,11 +363,22 @@ sync, slot code and BPTC(196,96) product code with zero bit errors, carry either
 bits or Motorola’s restricted-access mark (`R(2)=1`, stored as `access_restricted`), and match an
 adjacent repeat, preamble countdown or following header on the same slot and colour.
 
-Only announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
-and `access_restricted` where set) are kept. Radio addresses, raw check bytes and the data blocks
-that follow are never unpacked, and no party, link, position, measurement or alert comes from such
-a row. Checked bursts always take precedence over partial rows. `listen_dmr.announcement_candidates`
-runs this check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
+Announcement fields (`type`, `slot`, `colour`, `group`, `blocks`, plus `packet_format`, `sap`
+and `access_restricted` where set) are kept, with the clear block bytes in `bytes` and
+`bytes_hex` inside the isolated partial row. Radio addresses and the data blocks that follow are
+never unpacked, and no party, link, position, measurement or alert comes from such a row. Checked
+bursts always take precedence over partial rows. `listen_dmr.announcement_candidates` runs this
+check on its own, and `listen_dmr.read(..., partial_announcements=False)` turns it off.
+
+Private data reads also keep failed AX.25, rtl_433, paging and trunked DMR, TETRA, P25 and NXDN
+blocks as isolated `partial_decode` rows. Their `decoded` payload may include clear `text`,
+`readings`, `callsigns`, `bytes` and `*_hex` fields, but never becomes a checked message, text
+index, party, position or measurement. A nested `frame_hex` is rejected; only the top-level
+`decoded.frame_hex` of the partial row may hold the clear frame for replay.
+
+Verified BLE, 802.15.4, DECT, ERMES, Wize, MSF/DCF77/TDF162 and DGPS frames carry `certainty=decoded`
+when the recording-level noise bound stays below one false pass in a million. A short or noisy
+recording that cannot meet the bound keeps `certainty=measured`.
 
 ### Use your own access words
 
@@ -740,15 +751,27 @@ with `--save-data`. An existing checkpoint can reuse the earlier result.
 
 SatDump frames and weak native frames share one STD-C packet parser. The reader keeps checked
 bulletin, EGC and non-EGC packets, including SafetyNET text and areas, FleetNET/system/group EGC,
-long EGC headers, multi-packet EGC reassembly and `frame_hex`. It walks checksum-verified packet
-boundaries, skips unrelated or unchecked packets and stops at padding or an invalid length. It
-never searches inside a packet or rejoins a broken packet chain. If SatDump is absent or gives no
-checked output, the built-in reader looks for complete frames lasting 8.64 seconds, starting at a
-checked bulletin and continuing across later frames for an anchored EGC message.
+long EGC headers, multi-packet EGC reassembly and `frame_hex`. It joins single-ship packets by
+station, logical channel and sequence into one message, links an announcement when both were
+recorded, decodes IA5 and ITA2 text and keeps clear headers with `payload_hex` for binary content.
+It walks checksum-verified packet boundaries, skips unrelated or unchecked packets and stops at
+padding or an invalid length. It never searches inside a packet or rejoins a broken packet chain.
+If SatDump is absent or gives no checked output, the built-in reader looks for complete frames
+lasting 8.64 seconds, starting at a checked bulletin and continuing across later frames for an
+anchored EGC message. Strong SatDump and weak native readings of the same channel produce the same
+fields and counts; both are stored as checked messages and searched.
 
 The native fallback reports checked bulletin and packet fields as checked messages, and the
 explicit `inmarsat-sniffer` adapter still reports its output as measured observations because its
 JSON feed cannot show whether a checksum was present. Do not use either for safety decisions.
+
+For Aero, tune to a known channel and select `inmarsat-aero-600`, `inmarsat-aero-1200`,
+`inmarsat-aero-10500` or `inmarsat-aero-8400`, or let a scan name the channel by rate. The reader
+needs the file-only SatDump adapter `satframe` on Linux. It keeps every CRC-16-valid signal unit with
+`frame_hex`, direction, channel type and aircraft address where sent, joins ACARS, ADS-C and CPDLC
+messages, and marks incomplete messages. The 8,400 bit/s C-channel keeps its signalling and call
+details; AMBE voice audio is not decoded because the codec licence does not allow redistribution
+here.
 
 The coordinator tested the installed fallback on private recordings and independently confirmed the
 expected geographic SafetyNET service and priority, with no message output. Synthetic tests also

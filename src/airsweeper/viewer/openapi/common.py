@@ -1,5 +1,6 @@
 """Shared search filters and errors, health checks and byte ranges for stored calls."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     ANY,
     BINARY,
@@ -41,10 +42,12 @@ _LISTS = {
     "fields": obj(
         name=S, value=either(_TEXT, N, B), optional={"op": enum("=", "<", "<=", ">", ">=")}
     ),
+    "readings": obj(name=S, value=N, optional={"op": enum("=", "<", "<=", ">", ">=")}),
     "has": enum(*filters.HAS),
     "band_ranges": _RANGE,
     "transcript_states": enum(*filters.TRANSCRIPT_STATES),
     "collections": _TEXT,
+    "protections": enum(*content.TIERS),
     **dict.fromkeys(
         (
             "roles",

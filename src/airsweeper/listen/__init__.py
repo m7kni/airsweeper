@@ -292,7 +292,10 @@ def _reader_revision(mode: str) -> int | str | None:
     if mode in (
         "orbcomm",
         "inmarsat-c",
+        "inmarsat-aero-600",
         "inmarsat-aero-1200",
+        "inmarsat-aero-10500",
+        "inmarsat-aero-8400",
         "lrpt",
         "hrpt",
     ):
@@ -582,6 +585,16 @@ def _packet_position(row: dict, format_: str, coordinates: dict) -> dict:
     )
 
 
+def _recording_context(cut: Cut):
+    """Full recording context for readers with a recording-level noise bound."""
+    from airsweeper.detectors.base import Context
+
+    samples = sum(file.source_samples or 0 for file in cut.files)
+    if not samples:
+        return None
+    return Context(cut.source_centre or cut.centre, cut.rate, samples / cut.rate)
+
+
 def decode_channel(
     cut: Cut,
     hz: int,
@@ -676,15 +689,9 @@ def decode_channel(
                 for delay, check, fields in listen_air_cli.read(iq, rate, mode, hz=hz)
             )
         elif mode == "mains-energy":
-            from airsweeper.detectors.base import Context
-
-            samples = sum(file.source_samples or 0 for file in cut.files)
-            context = (
-                None
-                if not samples
-                else Context(cut.source_centre or cut.centre, cut.rate, samples / cut.rate)
+            reports, batch.checks = packets_with_checks(
+                iq, rate, mode, context=_recording_context(cut)
             )
-            reports, batch.checks = packets_with_checks(iq, rate, mode, mains_context=context)
         else:
             reports, batch.checks = packets_with_checks(
                 iq,
@@ -693,6 +700,7 @@ def decode_channel(
                 start=start_utc,
                 hz=hz,
                 work=work,
+                context=_recording_context(cut),
                 **({"partials": True} if mode == "sensor-rtl433" else {}),
                 **({"band_width": cut.width} if iridium_band else {}),
             )
@@ -754,13 +762,23 @@ def decode_channel(
                         "mode-s",
                         "uat",
                         "dumphfdl",
+                        "inmarsat-aero-600",
                         "inmarsat-aero-1200",
+                        "inmarsat-aero-10500",
+                        "inmarsat-aero-8400",
                     )
                     and "latitude" in fields
                 ):
                     format_ = (
                         fields.get("position_format") or mode
-                        if mode in ("dumphfdl", "inmarsat-aero-1200")
+                        if mode
+                        in (
+                            "dumphfdl",
+                            "inmarsat-aero-600",
+                            "inmarsat-aero-1200",
+                            "inmarsat-aero-10500",
+                            "inmarsat-aero-8400",
+                        )
                         else mode
                     )
                     positions.append(_packet_position(row, format_, fields))
@@ -789,7 +807,7 @@ def decode_channel(
     if mode == "tetra-bsch":
         from airsweeper.listen.tetra import read
 
-        return read(iq, cut, hz)
+        return read(iq, cut, hz, partials=database)
 
     if mode == "dstar-data":
         from airsweeper.listen.dstar import read
@@ -804,13 +822,15 @@ def decode_channel(
     if mode in ("p25-data", "smartnet", "edacs", "dpmr-data", "nxdn-data"):
         from airsweeper.listen.control import read
 
-        return read(iq, cut, hz, mode)
+        return read(iq, cut, hz, mode, partials=database)
 
     dmr_rows = None
     privacy = []
 
     def dmr_data():
-        rows = listen_dmr.read(iq, RATE, hz=hz, privacy=privacy)[0]
+        rows = listen_dmr.read(
+            iq, RATE, hz=hz, privacy=privacy, partials=database, partial_blocks=database
+        )[0]
         for delay, check, fields in rows:
             if previous is not None and previous.data_saved and not upgrade:
                 continue
@@ -862,7 +882,7 @@ def decode_channel(
         from airsweeper.listen_fields import PACKET_MODES, narrow, packets
 
         if database:
-            packets = partial(packets, partials=True)
+            packets = partial(packets, partials=True, context=_recording_context(cut), centre=hz)
         levels = {}
         packet_mode = "ax25" if mode == "aprs" else mode
         module = reader(packet_mode) if packet_mode in PACKET_MODES else None
@@ -1504,10 +1524,12 @@ def listen(
                     if store:
                         stamps = keys.copy()
                         # Without --save-data, keep an older completed read of this input.
-                        # APRS revision seven also supersedes retained older windows.
+                        # APRS revision eight also supersedes retained older windows.
                         # Do not alias a new revision: a later --save-data must reread it.
                         previous_revisions = (
-                            (6, 5, 4, None) if mode == "aprs" and reader_revision == 7 else (None,)
+                            (7, 6, 5, 4, None)
+                            if mode == "aprs" and reader_revision == 8
+                            else (None,)
                         )
                         legacy = (
                             {

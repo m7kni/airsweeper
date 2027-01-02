@@ -234,6 +234,19 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
             )
         else:
             target.extend(tests)
+    if part.name == "network":
+        # Network means a TETRA MCC/MNC pair or a system name on older decoder fields too.
+        for value in values:
+            for outer in ((), ("decoded",)):
+                system = nest(value, (*outer, "system"))
+                own.append(f"e.fields @> {match.value(system)}::jsonb")
+            mcc, sep, mnc = str(part.value).partition(":")
+            if sep and mcc.isdigit() and mnc.isdigit():
+                for outer in ((), ("decoded",)):
+                    pair = {"mcc": int(mcc), "mnc": int(mnc)}
+                    if outer:
+                        pair = {outer[0]: pair}
+                    own.append(f"e.fields @> {match.value(json.dumps(pair))}::jsonb")
     # The panel links to the call column, not a decoder's status of the same name.
     if part.name == "status" and content.shows(path, part.value, content.COLUMNS):
         status = match.value(str(part.value))
@@ -266,6 +279,22 @@ def _field(match: Match, part: Field) -> tuple[str, str]:
         AND d.value=ANY({match.value(values)}::jsonb[])"""
     )
     return f"({' OR '.join(own)})", corrected
+
+
+def _reading(match: Match, part: Field) -> str:
+    """A normalised measurement row of a clear item."""
+    if isinstance(part.value, bool) or not isinstance(part.value, int | float):
+        try:
+            value = float(part.value)
+        except TypeError, ValueError:
+            match.nothing = True
+            return "FALSE"
+    else:
+        value = float(part.value)
+    name = match.value(part.name)
+    edge = match.value(value)
+    return f"""EXISTS(SELECT FROM measurement m WHERE m.event_id=e.id AND m.name={name}
+        AND {_CLEAR} AND m.value{part.op}{edge}::float8)"""
 
 
 def _whole(text: str) -> str:
@@ -854,6 +883,9 @@ async def _compile_flat(
     if given.encrypted is not None:
         # Read the current item even when the search row predates its latest state.
         match.add(f"NOT {_CLEAR}" if given.encrypted else _CLEAR)
+    if given.protections:
+        tiers = ",".join(f"'{one}'" for one in given.protections)  # from a fixed list
+        match.add(f"({content.PROTECTION}) IN ({tiers})")
     if given.receivers:
         match.add(f"r.radio=ANY({match.value(list(given.receivers))})")
     if given.recordings:
@@ -888,6 +920,8 @@ async def _compile_flat(
         own, corrected = _field(match, part)
         match.corrected.append(corrected)
         match.add(f"({own} OR {_ITEM.format(corrected)})", plain=own)
+    for part in given.readings:
+        match.add(_reading(match, part))
     _call_visibility(match)
     if given.historical:
         match.add(
@@ -954,6 +988,10 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
     given = match.filter
     if "audio" in given.has:
         match.add("EXISTS(SELECT FROM call c WHERE c.event_id=e.id AND c.mp3 IS NOT NULL)")
+    if "raw" in given.has:
+        match.add(f"{_CLEAR} AND e.raw IS NOT NULL")
+    if "readings" in given.has:
+        match.add(f"{_CLEAR} AND EXISTS(SELECT FROM measurement m WHERE m.event_id=e.id)")
     if "position" in given.has or given.near or given.bbox:
         match.position = _position(match)
         match.add(f"""e.checked='passed' AND EXISTS(SELECT FROM radio.position o
@@ -967,7 +1005,7 @@ async def _edits(conn: AsyncConnection, match: Match) -> None:
             _EDITED.format(f" AND d.kind='tag' AND d.subject=ANY({match.value(numbers)})")
         )
     for kind in given.has:
-        if kind not in ("audio", "position", "transcript"):
+        if kind not in ("audio", "position", "transcript", "raw", "readings"):
             match.edits.append(_EDITED.format(f" AND d.kind='{kind}'"))
     if match.edits:
         match.add(_ITEM.format(" AND ".join(match.edits)))

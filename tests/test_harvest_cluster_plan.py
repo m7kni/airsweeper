@@ -85,7 +85,7 @@ def test_remote_scan_uses_staged_samples(scan, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("baud", [512, 1200, 2400])
-def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
+def test_batch_discovery_plans_for_any_pocsag(tmp_path, capsys, baud):
     folder = Folder(tmp_path / "scan")
     folder.make()
     burst = invented_iq(invented_words(), baud=baud)
@@ -104,16 +104,13 @@ def test_batch_discovery_uses_detected_baud(tmp_path, capsys, baud):
             entry.rsplit(":", 1)[-1] for entry in json.loads(capsys.readouterr().out)["channels"]
         }
         assert "packet-pocsag" in names
-        assert (f"packet-{MODE}" in names) is (baud == 512), (
-            "batch discovery must follow detected baud"
-        )
-    if baud == 512:
-        with closing(Catalogue(folder.catalogue)) as db, db.db:
-            db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
-        assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
-        channels = json.loads(capsys.readouterr().out)["channels"]
-        assert any(row.endswith(":packet-pocsag") for row in channels)
-        assert not any(row.endswith(f":packet-{MODE}") for row in channels)
+        assert f"packet-{MODE}" in names, "pocsag planning must include the batch reader"
+    with closing(Catalogue(folder.catalogue)) as db, db.db:
+        db.db.execute("UPDATE evidence SET facts='{}' WHERE detector='pocsag'")
+    assert cli.main(["cluster-plan", str(folder.catalogue)]) == 0
+    channels = json.loads(capsys.readouterr().out)["channels"]
+    assert any(row.endswith(":packet-pocsag") for row in channels)
+    assert any(row.endswith(f":packet-{MODE}") for row in channels)
 
 
 def test_default_plan_seals_pager_messages(tmp_path):
@@ -191,18 +188,36 @@ def test_reader_preview_reports_tools_without_changing_the_plan(
     assert (f"{reader} needs {tool} (installed" in available.err) is required
 
 
-def test_aero_preview_requires_an_explicit_1200_channel(scan, capsys, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("kind", "reader"),
+    [
+        ("inmarsat-aero-600", "packet-inmarsat-aero-600"),
+        ("inmarsat-aero-1200", "packet-inmarsat-aero-1200"),
+        ("inmarsat-aero-10500", "packet-inmarsat-aero-10500"),
+        ("inmarsat-aero-8400", "packet-inmarsat-aero-8400"),
+    ],
+)
+def test_aero_preview_selects_reader_by_rate(scan, capsys, monkeypatch, tmp_path, kind, reader):
     with closing(Catalogue(scan.catalogue)) as db:
-        db.db.execute("UPDATE observation SET type='inmarsat-aero'")
+        db.db.execute("UPDATE observation SET type=?", (kind,))
     args = ["cluster-plan", str(scan.catalogue)]
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert cli.main(args) == 1
+    assert cli.main(args) == 0
     automatic = capsys.readouterr()
-    assert not automatic.out and "no channel reader for inmarsat-aero" in automatic.err
+    channels = json.loads(automatic.out)["channels"]
+    assert [channel.rsplit(":", 1)[1] for channel in channels] == [reader]
+    assert f"{reader} needs satframe (missing" in automatic.err
+
+
+def test_aero_preview_accepts_explicit_channel(scan, capsys, monkeypatch, tmp_path):
+    with closing(Catalogue(scan.catalogue)) as db:
+        db.db.execute("UPDATE observation SET type='inmarsat-aero-1200'")
+    args = ["cluster-plan", str(scan.catalogue)]
+    monkeypatch.setenv("PATH", str(tmp_path))
     channel = "200031000:12000:packet-inmarsat-aero-1200"
     assert cli.main([*args, "--channel", channel]) == 0
     manual = capsys.readouterr()
-    assert json.loads(manual.out)["channels"] == [channel]
+    assert channel in json.loads(manual.out)["channels"]
     assert "packet-inmarsat-aero-1200 needs satframe (missing" in manual.err
 
 

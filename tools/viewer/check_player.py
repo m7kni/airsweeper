@@ -158,6 +158,7 @@ def where(viewer: Viewer, one: str) -> str:
 
 def check(page: Page, viewer: Viewer) -> None:
     key = begin(page, viewer)
+    timeline_without_sound(page, viewer, key)
     whole_conversation(page, key)
     the_queue(page, viewer, key)
     twice(page, key)
@@ -174,6 +175,44 @@ def check(page: Page, viewer: Viewer) -> None:
     a_file_that_went(page, viewer, key)
     storage_that_is_away(page, viewer, key)
     gone_and_moved(page, viewer, key)
+
+
+def timeline_without_sound(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
+    """A turn without stored sound only jumps to its row; it never replaces the queue."""
+    early = where(viewer, key["ex-night-early"])
+    play(page, early)
+    reaches(page, 0.2)
+    press(page, "Pause")
+    says(page, "Paused 1 of 1")
+    segments = page.locator("#panel .turn-timeline .timeline-seg")
+    expect(segments).to_have_count(5)
+    missing = page.locator(f"#panel .turn-timeline .timeline-seg[data-call='{key['audio']}']")
+    expect(missing).to_have_count(1)
+    page.evaluate("""() => {
+        window.played = [];
+        document.addEventListener('viewer:play', event => { window.played.push(event.detail); }, { capture: true });
+    }""")
+    missing.click()
+    page.wait_for_timeout(100)
+    expect(line(page, key["audio"])).to_be_in_viewport()
+    assert page.evaluate("window.played.length") == 0
+    says(page, "Paused 1 of 1")
+    assert key["ex-night-early"] in page.evaluate(f"{AUDIO}.dataset.source")
+    assert paused(page)
+    playable = page.locator(f"#panel .turn-timeline .timeline-seg[data-call='{key['one']}']")
+    expect(playable).to_have_count(1)
+    playable.click()
+    until(page, f"{AUDIO}.dataset.source?.includes('{key['one']}')")
+    assert not paused(page)
+    played = page.evaluate("window.played")
+    assert len(played) == 1
+    assert played[0]["start"] == 1
+    assert [one["key"] for one in played[0]["calls"]] == [
+        key[name] for name in ("zero", "one", "two", "three")
+    ]
+    press(page, "Clear the queue and close the player")
+    expect(player(page)).to_be_hidden()
+    show(page, viewer, key["three"])
 
 
 def whole_conversation(page: Page, key: dict[str, str]) -> None:
@@ -617,11 +656,28 @@ def words(page: Page, viewer: Viewer, key: dict[str, str]) -> None:
     expect(marked).to_have_count(0, timeout=300)
     expect(marked).to_have_text("to EX-Mill")
     expect(line(page, key["three"])).to_have_class("mine now")
+    until(
+        page,
+        """() => {
+          const c = document.querySelector('#player canvas');
+          if (!c || !c.width || !c.height) return false;
+          const ctx = c.getContext('2d');
+          const alpha = x => ctx.getImageData(Math.round(x * c.width), c.height / 2, 1, 1).data[3];
+          return alpha(.1) > alpha(.8) + 20;
+        }""",
+    )
     page.evaluate(f"{AUDIO}.pause()")
     seek = player(page).get_by_role("slider", name="Place in the call")
     seek.press("Home")
     assert place(page) == 0
     expect(marked).to_have_text("bring the lantern")
+    # Clicking a timed word seeks to its start and starts playing.
+    word = said.get_by_role("button", name="to EX-Mill", exact=True)
+    expect(word).to_be_visible()
+    word.click()
+    until(page, f"{AUDIO}.currentTime >= 1.9 && !{AUDIO}.paused")
+    assert 1.9 <= place(page) < 3.5
+    page.evaluate(f"{AUDIO}.pause()")
     for bad in (
         [],
         [{"start": 2, "end": 1, "text": "x"}],

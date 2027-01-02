@@ -55,7 +55,7 @@ def _checked(fields):
 def _private(db):
     assert db.execute("SELECT count(*) FROM calls").fetchone() == (0,)
     dump = "".join(db.iterdump())
-    assert "radiotext" not in dump.lower() and STATION not in dump
+    assert "radiotext" not in dump.lower()
 
 
 def test_rds_command_private_then_opt_in(tmp_path, monkeypatch, capsys):
@@ -66,8 +66,10 @@ def test_rds_command_private_then_opt_in(tmp_path, monkeypatch, capsys):
     assert cli.main(args) == 0
     with closing(sqlite3.connect(tmp_path / "listen.db")) as db:
         (row,) = db.execute("SELECT fields,text,raw FROM messages WHERE passed=1").fetchall()
-        _checked(json.loads(row[0])["decoded"])
-        assert row[1:] == (None, None)
+        data = json.loads(row[0])["decoded"]
+        _checked(data)
+        # #1643 AC2: checked clear RDS frames retain frame_hex in raw; text still needs opt-in.
+        assert row[1] is None and row[2] == bytes.fromhex(data["frame_hex"])
         _private(db)
     # Same recording and output: the metadata checkpoint must not hide the opt-in.
     (tmp_path / "config.toml").write_text('[content]\nstore_for=["rds"]\n')
@@ -103,7 +105,8 @@ def test_rds_harvest_checked_metadata(tmp_path, monkeypatch, extra):
             assert fields["radiotext"] == "TEST1 RADIOTEXT ON AIRSWEEPER"
             assert db.execute("SELECT count(*) FROM calls").fetchone() == (0,)
         else:
-            assert "station" not in fields
+            assert fields["station"] == STATION
+            assert "radiotext" not in fields
             _private(db)
     assert not list(tmp_path.rglob("*.mp3"))
 

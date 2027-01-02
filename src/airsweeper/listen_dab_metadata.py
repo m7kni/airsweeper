@@ -4,6 +4,7 @@ Only checked Fast Information Blocks. Never follow services into the Main
 Service Channel. The harvest reader can request additional public FIG fields.
 """
 
+import json
 from collections.abc import Iterator
 from math import gcd
 
@@ -14,8 +15,9 @@ from scipy.signal import resample_poly
 from airsweeper import dab_fic
 
 NAME = "dab-metadata"
-VERSION = 1
+VERSION = 3
 RATE = dab_fic.RATE
+SEARCH_SECONDS = 10
 _COMMON = b" !\"#%&'()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
@@ -46,23 +48,50 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
     subchannels: dict[int, dict[str, int]] = {}
     programme_types: dict[int, int] = {}
     transmitters: dict[int, dict[str, int | float]] = {}
+    service_components: dict[int, dict[str, object]] = {}
+    user_applications: dict[tuple[int, int], dict[str, object]] = {}
+    announcement_rows: dict[int, dict[str, object]] = {}
+    country: dict[str, object] = {}
     utc = None
     for block in blocks:
         for kind, group in dab_fic._groups(block):
             if kind == 0:
-                extension = group[0]
+                if group[0] & 0xC0:  # next configuration (C/N) or other ensemble (OE)
+                    continue
+                extension = group[0] & 0x1F
+                long_sid = bool(group[0] & 0x20)
                 if extension == 0 and len(group) in (5, 6):
                     ensembles.add(group[1:3])
                 if public_fields and extension == 1:
                     for info in dab_fic.subchannels(group[1:]):
                         subchannels[info["id"]] = info
+                elif public_fields and extension == 2:
+                    for info in dab_fic.services(group[1:], long_sid=long_sid):
+                        service_id = info["service_id"]
+                        if isinstance(service_id, int):
+                            service_components[service_id] = info
+                elif public_fields and extension == 9:
+                    if info := dab_fic.country_lto(group[1:]):
+                        country.update(info)
                 elif public_fields and extension == 10:
                     utc = dab_fic.clock(group[1:]) or utc
+                elif public_fields and extension == 13:
+                    for info in dab_fic.user_applications(group[1:], long_sid=long_sid):
+                        service_id, component = info["service_id"], info["component"]
+                        if isinstance(service_id, int) and isinstance(component, int):
+                            user_applications[(service_id, component)] = info
                 elif public_fields and extension == 17:
                     programme_types.update(dab_fic.programme_types(group[1:]))
+                elif public_fields and extension == 18:
+                    for info in dab_fic.announcements(group[1:]):
+                        service_id = info["service_id"]
+                        if isinstance(service_id, int):
+                            announcement_rows[service_id] = info
                 elif public_fields and extension == 22:
                     for info in dab_fic.transmitters(group[1:]):
-                        transmitters[int(info["main_id"])] = info
+                        main_id = info["main_id"]
+                        if isinstance(main_id, int):
+                            transmitters[main_id] = info
             if kind != 1 or (label := dab_fic._label(group)) is None:
                 continue
             extension, reference, text = label
@@ -74,7 +103,10 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
     if len(ensembles) != 1:
         return {}
     (eid,) = ensembles
-    fields: dict[str, object] = {"eid": int.from_bytes(eid, "big")}
+    fields: dict[str, object] = {
+        "eid": int.from_bytes(eid, "big"),
+        "frame_hex": b"".join(blocks).hex(),
+    }
     if eid in names and len(names[eid]) == 1:
         (fields["ensemble_label"],) = names[eid]
     if services:
@@ -89,6 +121,18 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
             ]
         if subchannels:
             fields["subchannels"] = [subchannels[sid] for sid in sorted(subchannels)]
+        if service_components:
+            fields["service_components"] = [
+                service_components[sid] for sid in sorted(service_components)
+            ]
+        if country:
+            fields.update(country)
+        if user_applications:
+            fields["user_applications"] = [
+                user_applications[key] for key in sorted(user_applications)
+            ]
+        if announcement_rows:
+            fields["announcements"] = [announcement_rows[sid] for sid in sorted(announcement_rows)]
         if programme_types:
             fields["programme_types"] = [
                 {"service_id": sid, "pty": pty} for sid, pty in sorted(programme_types.items())
@@ -101,7 +145,7 @@ def _metadata(frame: NDArray[np.complex64], public_fields: bool) -> dict[str, ob
 
 
 def read_dab_broadcast(
-    iq: NDArray[np.complex64], *, public_fields: bool = False
+    iq: NDArray[np.complex64], *, public_fields: bool = True
 ) -> dict[str, object] | None:
     """Inspect the first complete null and FIC in one station-command window."""
     first = next(read(iq, RATE, NAME, public_fields=public_fields), None)
@@ -109,7 +153,7 @@ def read_dab_broadcast(
 
 
 def read(
-    iq: NDArray[np.complex64], rate: int, mode: str, *, public_fields: bool = False
+    iq: NDArray[np.complex64], rate: int, mode: str, *, public_fields: bool = True
 ) -> Iterator[tuple[float, str, dict[str, object]]]:
     """Report each checked frame at its null onset on the supplied channel clock."""
     if mode != NAME or rate != RATE:
@@ -134,9 +178,8 @@ def search_dab_broadcast(
     """Acquire Mode I from a centred wide channel, with a bounded FIC search."""
     if rate < 1_600_000:
         return None
-    # Cover a whole harvest window, including its overlap, without accepting
-    # an unbounded station-command input here.
-    probe = iq[: 3 * rate]
+    # Cover a longer harvest window without accepting an unbounded input here.
+    probe = iq[: SEARCH_SECONDS * rate]
     if probe.size * RATE < dab_fic.PREFIX * rate or not np.isfinite(probe).all():
         return None
     if rate != RATE:
@@ -156,14 +199,22 @@ def search_dab_broadcast(
         _, merged = best
         if fields["eid"] != merged["eid"]:
             continue
-        for key in ("ensemble_label", "ct_utc"):
+        for key in (
+            "ensemble_label",
+            "ct_utc",
+            "ecc",
+            "lto_half_hours",
+            "international_table",
+        ):
             if key in fields and key not in merged:
                 merged[key] = fields[key]
         for key, identity in (
             ("services", "id"),
             ("subchannels", "id"),
+            ("service_components", "service_id"),
             ("programme_types", "service_id"),
             ("transmitters", "main_id"),
+            ("announcements", "service_id"),
         ):
             current, incoming = merged.get(key, []), fields.get(key)
             if isinstance(current, list) and isinstance(incoming, list):
@@ -171,7 +222,23 @@ def search_dab_broadcast(
                 for row in incoming:
                     rows.setdefault(row[identity], row)
                 merged[key] = [rows[k] for k in sorted(rows)]
-        current, incoming = merged.get("service_labels", []), fields.get("service_labels")
-        if isinstance(current, list) and isinstance(incoming, list):
-            merged["service_labels"] = sorted(set(current) | set(incoming))
+        for key, identity in (
+            ("service_labels", None),
+            ("service_ecc", "service_id"),
+            ("user_applications", None),
+        ):
+            current, incoming = merged.get(key, []), fields.get(key)
+            if isinstance(current, list) and isinstance(incoming, list):
+                if key == "service_labels":
+                    merged[key] = sorted(set(current) | set(incoming))
+                elif identity is None:
+                    seen = {json.dumps(row, sort_keys=True) for row in current}
+                    merged[key] = current + [
+                        row for row in incoming if json.dumps(row, sort_keys=True) not in seen
+                    ]
+                else:
+                    rows = {row[identity]: row for row in current}
+                    for row in incoming:
+                        rows.setdefault(row[identity], row)
+                    merged[key] = [rows[k] for k in sorted(rows)]
     return best

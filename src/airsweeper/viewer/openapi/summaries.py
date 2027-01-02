@@ -1,5 +1,6 @@
 """Activity summaries, trunked radio, unknown signals, devices and packets."""
 
+from airsweeper.viewer import content
 from airsweeper.viewer.openapi.schema import (
     AFTER,
     KEY,
@@ -75,6 +76,8 @@ _CHANNEL = obj(
         "seconds": nullable(N),
         "recording": nullable(REC),
         "key": nullable(KEY),
+        "channel_name": nullable(S),
+        "suggestion": ref("NamePossibility"),
     },
 )
 _IDENTITY_USE = obj(**_WHEN, identity=_IDENTITY, events=I, uses=arr(obj(role=S, kind=S, events=I)))
@@ -135,9 +138,12 @@ _TRUNKED_ITEM = obj(
     freq_hz=I,
     frame_type=nullable(S),
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
     slot=nullable(S),
     activity=S,
     optional={
+        "key_source": nullable(S),
         "seconds": nullable(N),
         "audio": nullable(enum("stored", "not_stored", "encrypted", "left_out")),
         "snippet": nullable(S | {"maxLength": 160}),
@@ -416,11 +422,15 @@ _PACKETS = {
     },
     "receiver": _TEXT | {"description": "Exact recording receiver label."},
     "encrypted": enum("true", "false"),
+    "protection": enum(*content.TIERS),
     "payload_checked": enum("true", "false", "absent", "unknown")
     | {
         "description": "LoRa CRC: passed, present but not verified, not present, or presence not known. Not the reception check."
     },
     "tag": _TEXT | {"description": "Exact viewer tag name, ignoring case."},
+    "q": _TEXT | {"description": "Words to find in clear decoded fields, text or protocol."},
+    "id": _TEXT | {"description": "A whole identity or its value."},
+    "snr_min": N | {"description": "Minimum signal-to-noise ratio in dB."},
     "sort": enum("newest", "oldest", "frequency", "strongest")
     | {
         "default": "newest",
@@ -432,6 +442,9 @@ _PACKET = obj(
     type=S,
     title=S,
     encrypted=B,
+    protection=enum(*content.TIERS),
+    header_only=B,
+    optional={"key_source": nullable(S)},
     symbol_rate=nullable(N),
     variant=nullable(S),
     address=nullable(S),
@@ -446,6 +459,8 @@ _PACKET = obj(
         "additionalProperties": either(S, N),
         "description": "Selected decoded fields only. Empty for protected and partial items. No payload bytes or text.",
     },
+    summary=arr(obj(name=S, label=S, value=S))
+    | {"description": "Protocol-aware summary pills for clear, verified rows."},
 )
 
 SCHEMAS = {
@@ -510,9 +525,12 @@ SCHEMAS = {
     "DeviceReception": obj(
         **_HEARD,
         reading_state=enum("encrypted", "measured", "not_decoded", "missing"),
+        protection=enum(*content.TIERS),
+        header_only=B,
         name=nullable(S),
         unit=nullable(S),
         value=nullable(N),
+        optional={"key_source": nullable(S)},
     ),
 }
 

@@ -93,13 +93,66 @@ def test_paging_batch_does_not_bridge_damage_or_eof():
     assert not listen_paging_batch.assemble_words(checked, sync_errors=0)
 
 
-def test_paging_batch_keeps_damaged_sync_as_words_only():
+def test_paging_batch_keeps_one_sync_error_with_pages():
     ((_, check, batch),) = list(
         listen_fields.packets(invented_iq(invented_words(), sync_errors=1), paging.RATE, MODE)
     )
     assert check and batch["valid_words"] == 16 and batch["sync_errors"] == 1
-    assert "pages" not in batch
-    assert not listen_paging_batch.assemble_words(batch["words"], sync_errors=1)
+    assert batch["pages"] == listen_paging_batch.assemble_words(batch["words"], sync_errors=1)
+    assert [p["text"] for p in batch["pages"]] == [p[-1] for p in PAGES]
+
+
+def test_paging_batch_repairs_one_bit_codewords():
+    canonical = invented_words()
+    words = invented_words()
+    words[3] ^= 1  # one bit wrong in the numeric message word
+    ((_, check, batch),) = list(listen_fields_packets(words))
+    assert check
+    page = batch["pages"][0]
+    assert (page["text"], page["type"]) == ("10293", "Numeric")
+    assert (page["corrected_words"], page["corrected_bits"]) == (1, 1)
+    assert page["address_corrected"] is False
+    assert page["words"] == [
+        {"index": index, "word_hex": f"{word:08x}"} for index, word in enumerate(words[2:5], 2)
+    ]
+    assert page["frame_hex"] == "".join(f"{word:08x}" for word in canonical[2:5])
+
+
+def listen_fields_packets(words):
+    return listen_fields.packets(invented_iq(words), paging.RATE, MODE)
+
+
+def _batches_iq(*batches):
+    sync = paging.bits_of(0x7CD215D8, 32)
+    bits = [np.tile([1, 0], 288)]
+    for words in batches:
+        bits.extend([sync, *(paging.bits_of(word, 32) for word in words)])
+    bits.append(np.zeros(5))
+    return paging.fm(
+        paging._hold(3800 * (1 - 2 * np.concatenate(bits).astype(float)), 512), paging.RATE
+    )
+
+
+def test_paging_batch_carries_pages_across_adjacent_batches():
+    numeric = _address(0x1FFFF9, 0)
+    data = _message("1029384756", 4)
+    first = [IDLE] * 14 + [numeric, data[0]]
+    second = [data[1], IDLE] + [IDLE] * 14
+    (batch1, batch2) = list(listen_fields.packets(_batches_iq(first, second), paging.RATE, MODE))
+    pages = batch1[2].get("pages", [])
+    assert [(page["text"], page["type"]) for page in pages] == [("1029384756", "Numeric")]
+    assert [word["index"] for word in pages[0]["words"]] == [14, 15, 16, 17]
+    assert not batch2[2].get("pages")
+
+
+def test_paging_batch_flushes_slot_fifteen_page():
+    numeric = _address(0x1FFFF9, 0)
+    data = _message("1029384756", 4)
+    words = [IDLE] * 14 + [numeric, data[0]]
+    ((_, check, batch),) = list(listen_fields.packets(invented_iq(words), paging.RATE, MODE))
+    assert check
+    assert [(page["text"], page["type"]) for page in batch["pages"]] == [("10293", "Numeric")]
+    assert [word["index"] for word in batch["pages"][0]["words"]] == [14, 15]
 
 
 @pytest.mark.parametrize("sync_errors", [0, 1, 2])

@@ -6,7 +6,7 @@ import { h } from "../core/dom.js";
 import { editEvents } from "../core/editing.js";
 import { count, mhz, seconds } from "../core/format.js";
 import { systemName } from "../core/names.js";
-import { anchor, badge, button, facts, field, note, partyChip, tabs } from "../core/parts.js";
+import { anchor, badge, button, facts, field, note, partyChip, protectionBadge, tabs } from "../core/parts.js";
 import { table } from "../core/rows.js";
 import { channelWho, possible, registerLookup } from "../core/suggestions.js";
 import { message, region } from "../core/states.js";
@@ -29,6 +29,9 @@ const ADVANCED = [["network", "Network"], ["site", "Site"], ["opcode", "Opcode"]
 const LABELS = new Map([...ADVANCED, ["system", "System"], ["slot", "Slot"], ["group", "Talkgroup"],
   ["radio", "Radio"], ["sender", "From radio"], ["recipient", "To radio or group"], ["from", "From"],
   ["to", "Before"], ["frame", "Frame type"], ["kind", "Kind"], ["talkgroup", "Talkgroup"], ["activity", "Activity"]]);
+const PROTECTIONS = [["", "Any"], ["clear", "Clear"], ["default_key", "Default key"], ["obfuscated", "De-whitened"],
+  ["scrambled", "Scrambled"], ["access_restricted", "Access restricted"], ["encrypted", "Encrypted"]];
+const PROTECTION_NAMES = new Map(PROTECTIONS.slice(1).concat([["true", "Protected"], ["false", "Not marked protected"]]));
 const ACTIVITIES = new Map([["call", "Call"], ["grant", "Grant"], ["registration", "Registration"],
   ["status", "Status"], ["text", "Text"], ["position", "Location"], ["text with position", "Text with location"],
   ["control", "Control frame"], ["reading", "Reading"], ["message", "Message"], ["frame", "Frame"]]);
@@ -85,7 +88,7 @@ function callsTarget(scope, extra = {}) {
 
 const label = (name, value) => `${LABELS.get(name) || name}: ${["from", "to"].includes(name) ? stamp(value)
   : ["radio", "group", "sender", "recipient"].includes(name) ? identity(value)
-  : name === "freq" && /^\d+$/.test(value) ? channelLabel(value) : name === "protection" ? (value === "true" ? "Protected" : "Not marked protected") : value}`;
+  : name === "freq" && /^\d+$/.test(value) ? channelLabel(value) : name === "protection" ? (PROTECTION_NAMES.get(value) ?? value) : value}`;
 
 function controls(filters, apply, signal) {
   const input = (name, title, options) => field(title, { id: `trunk-${name}`, name, value: one(filters, name), options, "aria-label": title });
@@ -146,7 +149,7 @@ function controls(filters, apply, signal) {
         h("div", { class: "controls" }, ADVANCED.map(([name, title]) => name === "freq"
           ? field(title, { id: "trunk-freq", name, value: channelMHz(one(filters, name)), "aria-label": title,
             placeholder: "MHz or Hz with units", on: { input: (event) => event.target.setCustomValidity("") } })
-          : input(name, title, name === "protection" ? [["", "Any"], ["true", "Protected"], ["false", "Not marked protected"]]
+          : input(name, title, name === "protection" ? PROTECTIONS
             : name === "grant" ? [["", "Any"], ["true", "Grant"], ["false", "Not a grant"]] : undefined))))));
 }
 
@@ -398,9 +401,9 @@ function ranking(ctx, selected, href, filters) {
       }
       return [scope, h("div", { class: "controls trunk-rank" }, h("b", {}, total), controls(),
         (short || all) && (partial ? button(toggle, () => move(after, data.marker, short), { cls: "small" })
-          : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))), RANKINGS[selected](data.rows, href, ctx.who, ctx,
-            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through }),
-        exportHost];
+          : anchor(toggle, href(selected, {}, { sort, all: short }), { cls: "btn small" }))),
+        exportHost, RANKINGS[selected](data.rows, href, ctx.who, ctx,
+            { ...filters, ...ctx.range, marker: data.marker, before: after || ctx.range.before, through: data.after || ctx.range.through })];
     },
   });
   return part;
@@ -416,7 +419,9 @@ function itemTable(rows, frames, ctx) {
     item: (x) => ({ key: x.key, rec: x.recording }), columns: [col("Time", (x) => full(x.t), true),
       col("System", (x) => x.system),
       col(frames ? "Frame type" : "Activity", (x) => h("div", { class: "trunk-activity" },
-        frames ? x.frame_type || "Unspecified" : activityName(x.activity), x.encrypted && badge("Encrypted", { icon: "lock" }))),
+        frames ? x.frame_type || "Unspecified" : activityName(x.activity), protectionBadge(x.protection || (x.encrypted ? "encrypted" : "clear"), {
+          headerOnly: x.header_only, keySource: x.key_source,
+        }))),
       col("Detail", (x) => h("span", { class: "trunk-detail" }, x.detail || "–")),
       col("Channel", (x) => h("span", { class: "trunk-channel" }, mhz(x.freq_hz),
         x.channel_name && [" · ", h("span", { class: "channel-name" }, x.channel_name)],
@@ -435,7 +440,9 @@ function activityRow(row, frames, full = false) {
   const base = {
     heard_at: row.t, system: row.system,
     ...(frames ? { frame_type: row.frame_type || "Unspecified" } : { activity: activityName(row.activity) }),
-    encrypted: Boolean(row.encrypted), freq_hz: row.freq_hz, slot: row.slot ?? null,
+    encrypted: Boolean(row.encrypted), protection: row.protection ?? null,
+    header_only: Boolean(row.header_only), ...(row.key_source != null && { key_source: row.key_source }),
+    freq_hz: row.freq_hz, slot: row.slot ?? null,
     grant_channel: row.activity === "grant" ? row.grant_channel ?? null : null,
     grant_slot: row.activity === "grant" ? row.grant_slot ?? null : null,
     ...(!frames && { seconds: row.kind === "call" ? row.seconds ?? null : null }),

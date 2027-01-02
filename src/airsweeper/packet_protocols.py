@@ -73,6 +73,18 @@ _CLEAR_BROADCASTS = (
 CLEAR_BROADCAST_RATES = {item.mode: item.device_rate for item in _CLEAR_BROADCASTS}
 
 
+_AERO_DATA_FIELDS = """variant packet_type packet_name bit_rate direction channel_type
+    aircraft_address mode registration flight flight_id ground_station label block_id ack more
+    application latitude longitude altitude_m position_format time timestamp revision_number
+    initial_seq_no_of_a2_31_partial initial_seq_no_of_a2_32_33_partial
+    initial_seq_no_of_a2_34_partial initial_seq_no_of_a2_31_complete
+    initial_seq_no_of_a2_32_33_complete initial_seq_no_of_a2_34_complete
+    has_eirp_table_complete has_eirp_table_partial has_spot_beam_series aes_id ges_id q_no ref_no
+    seq_no no_of_bytes_in_last_su incomplete payload_state payload_reason protected arinc622"""
+_AERO_C_FIELDS = """variant packet_type packet_name bit_rate direction channel_type incomplete
+    payload_state payload_reason protected"""
+
+
 PROTOCOLS = (
     *_CLEAR_BROADCASTS,
     PacketProtocol(
@@ -129,7 +141,15 @@ PROTOCOLS = (
     _device("hrpt", "space", 6000000, packet_view=False),
     _device("orbcomm", "space", 48000, packet_view=False),
     _device("inmarsat-c", "space", 12000, packet_view=True),
-    _device("inmarsat-aero-1200", "space", 50000, packet_view=False),
+    *(
+        _device(mode, "space", 50000, _AERO_DATA_FIELDS, packet_view=True)
+        for mode in (
+            "inmarsat-aero-600",
+            "inmarsat-aero-1200",
+            "inmarsat-aero-10500",
+        )
+    ),
+    _device("inmarsat-aero-8400", "space", 50000, _AERO_C_FIELDS, packet_view=True),
     _device("iridium", "space", 1000000, packet_view=False),
     _device("sat-telemetry", "space", 96000, packet_view=False),
     _device("beacon-406", "satellite", 48000, packet_view=False),
